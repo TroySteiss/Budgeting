@@ -34,18 +34,19 @@ import {
   type Lease, type CompWeights, type BaselineShape, type T12Adjust, type Contract, type FeeSchedule, type AllocOut,
   zero12, r2, sum, rollup, spreadMonthly, rotate12, CURVES, WAGE_GLS, ltlMonths, ltlModel, chargeGlMonthly,
   mergeFresh, overriddenWages, withHap, calMonthOf, calYearOf, daysInMonth, dateKey, leaseEndIndex, calendarSlice, foldCredits,
-  shapeSmells, smoothShape,
+  shapeSmells, smoothShape, mroundKeep, ruleMround,
 } from './domain.js';
 
 /** Bump whenever a formula or default changes what a (re)calculation produces. A budget is
     stamped with it on every full build (budgets.calc_version); the editor flags a budget
     calculated on an older one, because stored lines only move on Recalc. Every bump adds its
     line at the top of ENGINE_CHANGES (a test holds the two together). */
-export const ENGINE_VERSION = '2026-11-25b';
+export const ENGINE_VERSION = '2026-11-30a';
 
 /** What each formula version changed, newest first, in plain words. The Recalc review lists the entries newer than the
     budget's own calc_version ("Formula updates since this budget was built"). Versions before 2026-11-12b carried no note. */
 export const ENGINE_CHANGES: { v: string; what: string }[] = [
+  { v: '2026-11-30a', what: "Rounding: a formula set's rounding is at most $10 (no more $250), and rounded months keep the year on its growth (3% over the T12 lands at 3%, to the nearest $10)" },
   { v: '2026-11-25b', what: "Vacancy is a % of GPR + HAP (4994 + 4995 + 4996); that sum is the % row's base" },
   { v: '2026-11-25a', what: "Trash reimbursement never capped; typed recovery targets; the fee rate follows the income month; one-time spikes move the largest month only (row shapes keep their months); a row shape wins over a formula set's zero; collection fee without the delinquency chain; January GPR start; LTL as a % of GPR; fit toward flat; vacancy anchor switch" },
   { v: '2026-11-19e', what: "LTL market growth runs off the rent-roll GPR, not GPR net of HAP" },
@@ -749,7 +750,7 @@ export function tiltMonths(months: Months, drift: number, mult = 0): Months {
   if (!drift || !total) return months;
   const tilted = months.map((v, i) => v * (1 + drift * (i / 11 - 0.5)));
   const k = total / (sum(tilted) || total);                     // keep the year where it was
-  const out = tilted.map((v) => (mult > 0 ? Math.round((v * k) / mult) * mult : r2(v * k))) as Months;
+  const out = (mult > 0 ? mroundKeep(tilted.map((v) => v * k), mult) : tilted.map((v) => r2(v * k))) as Months;
   if (!(mult > 0)) { const d = r2(total - sum(out)); if (d) out[11] = r2(out[11] + d); }   // cent fix on the last month
   return out;
 }
@@ -794,7 +795,7 @@ export function fitToT12(months: Months, own: Months, f: number, mult = 0): Mont
   if (!hs) return null;
   const w = mine.map((v, i) => (ms ? ((1 - k) * v) / ms : (1 - k) / 12) + (k * hist[i]) / hs) as Months;
   let out = spreadMonthly(tot, w);
-  if (mult > 0) out = out.map((v) => r2(Math.round(v / mult) * mult)) as Months;
+  if (mult > 0) out = mroundKeep(out, mult);
   return out;
 }
 
@@ -842,7 +843,7 @@ export function annualBaseline(cal: Months, opts: { pct?: number; pcts?: Months 
   }
   m = rotate12(m, start);
   const mult = opts.mult || 0;
-  return m.map((v) => (mult > 0 ? Math.round(v / mult) * mult : r2(v))) as Months;
+  return mult > 0 ? mroundKeep(m, mult) : m.map((v) => r2(v)) as Months;
 }
 
 /** Lease expirations per budget month from unit-level leases. A lease ending between
@@ -2297,7 +2298,8 @@ export function generateAnnualLines(coaList: CoaAccount[], inputs: BudgetInputs,
       mk(a.code, zero12(), { method: 'dropped', t12: r2(baseTotal(a.code)), limit: 1000 } as any);
       return false;
     }
-    const mult = bl.glMround?.[a.code] ?? (bl.mround || rule?.mround || 0);
+    // a multiple picked on the row is taken as picked; the budget-wide / formula-set one is at most $10
+    const mult = bl.glMround?.[a.code] ?? ruleMround(bl.mround || rule?.mround || 0);
     // no fit on a GL that carries a contract: a formula under an 'add' contract keeps its own months too
     const fit = (sh === 'turns' || sh === 'curve') && !contractGls.has(a.code) ? Math.min(1, Math.max(0, bl.glFit?.[a.code] ?? rule?.fit ?? 0)) : 0;
     const fitFlat = bl.glFitTo?.[a.code] === 'flat';

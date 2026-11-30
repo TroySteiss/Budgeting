@@ -1483,6 +1483,26 @@ function summaryOf(lb: LoadedBudget, lines: BudgetLine[]) {
     cyBudgetLabel: fyb ? fyb.label : null,
     cyBudgetPeriod: fyb ? fyb.period : null,
     cyBudgetIsFy: fyb ? fyb.isFy : null,
+    // the workbook Summary's own extras, so the online panel and the email picture draw the same sheet (Troy 2026-11-30:
+    // "change the formatting of all of the budget sheets to look like this"): how the T12 was built, a companion's NOI
+    // counted in the return, and the draft's return by quarter (the quarter's NOI − interest − principal, × 4 ÷ capital)
+    basis: t12BasisText(lb),
+    companion: (() => {
+      const amt = Number(lb.companionNoi?.amount) || Number((lb.budget.inputs as any)?.allocOut?.cocNoi) || 0;
+      if (!amt) return null;
+      const to = String(lb.companionNoi?.to || (lb.budget.inputs as any)?.allocOut?.to || 'companion').toUpperCase();
+      return { label: `${to} NOI (counted in Return)${lb.companionNoi?.from === 't12' ? ' - T12' : ''}`, short: to, amount: r2(amt) };
+    })(),
+    quarters: (() => {
+      const cap = Number(lb.budget.inputs?.capital) || 0;
+      if (!cap || !lb.annual) return null;
+      const co = Number(lb.companionNoi?.amount) || Number((lb.budget.inputs as any)?.allocOut?.cocNoi) || 0;
+      const noi = totals.get('7280') || zero12();
+      const qs = (q: number, f: (i: number) => number) => f(q * 3) + f(q * 3 + 1) + f(q * 3 + 2);
+      const glSum = (lo: number, hi: number) => (i: number) => { let a = 0; for (const [g, m] of monthsMap) { const n = parseInt(g, 10); if (n >= lo && n <= hi) a += m[i] || 0; } return a; };
+      const prin = (i: number) => (monthsMap.get('3080')?.[i] || 0) + (monthsMap.get('3090')?.[i] || 0) + (monthsMap.get('3091')?.[i] || 0);
+      return [0, 1, 2, 3].map((q) => ((qs(q, (i) => noi[i] || 0) - qs(q, glSum(7300, 7314)) - Math.abs(qs(q, prin))) + co / 4) * 4 / cap);
+    })(),
   };
 }
 
@@ -2716,6 +2736,12 @@ router.post('/budgets/:id/copy-formulas', h(async (req, res) => {
     const moved = built.lines.filter((l) => { const o = before.get(l.gl_code); return !o ? l.months.some((v) => v) : o.months.some((v, i) => Math.abs(v - l.months[i]) >= 0.005); }).length;
     const locked = gls.filter((gl) => before.get(gl)?.override).length;
     Object.assign(row, { formulas: changed.length, lines: moved, locked, noiBefore: noiOf(t.lines), noiAfter: noiOf(built.lines), stale: t.budget.calc_version !== ENGINE_VERSION });
+    // the preview lists every line that moves, as the Recalc review (Troy 2026-11-30: "it should preview before I apply it")
+    if (dryRun) {
+      const rv = recalcReview(t.lines, built.lines);
+      Object.assign(row, { rows: rv.rows, income: rv.income, expense: rv.expense, refs: histRefs(t, rv.rows.map((x) => x.gl)),
+        monthLabels: monthLabels(Number(t.budget.year), Number(t.budget.inputs?.startMonth) || 1) });
+    }
     if (!dryRun && (changed.length || moved)) {
       await captureSnapshot(t, `Before formulas copied from ${from}`, user);
       await query('update budgets set inputs=$2, updated_at=now() where id=$1', [bid, JSON.stringify(inputs)]);

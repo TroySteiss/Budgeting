@@ -6,7 +6,7 @@ import {
   refFromCalendar, refColumn, annualBaseline, expirationsFromLeases, CORP_RATES, corpRatesFor, vacancyByMonth, budgetRefLabel, gprStepsForTarget, gprStepsSummary, lagMonths, TURN_EXPENSE_GLS, applyT12Adjust, applySmallT12, contractMonths, flatFeeFromSchedule, guidanceCheck, elevatedInsuranceRate, fitToT12, noiQuarters, qShiftTargets, normalizeGuidance, type TemplateData, type AnnualSources,
   refollowMgmtFee, allocFeeIncome, mgmtFeeFromMatrix,
 } from '../shared/annual.js';
-import { sum, zero12, rollup, CURVES, type CoaAccount, type Months, type BudgetLine } from '../shared/domain.js';
+import { sum, zero12, rollup, CURVES, mroundKeep, ruleMround, type CoaAccount, type Months, type BudgetLine } from '../shared/domain.js';
 import { parseYardiBudgetTemplate, parseRentRoll, parseMonarchStatement, detectUploadKind } from '../src/importers.js';
 import { loadAnnualRules } from '../src/annual-rules.js';
 
@@ -562,6 +562,24 @@ describe('parseYardiBudgetTemplate — GRKS RMC draft ties to its Summary', () =
   });
 });
 
+describe('rounding to the nearest $10 keeps the year on its growth (Troy 2026-11-30)', () => {
+  it('mroundKeep: every month on the multiple, the year the raw year to the nearest multiple', () => {
+    const raw = Array(12).fill(0).map((_, i) => 1234.56 + i * 37.3);
+    const out = mroundKeep(raw, 10);
+    expect(out.every((v) => v % 10 === 0)).toBe(true);
+    expect(sum(out)).toBe(Math.round(raw.reduce((a, b) => a + b, 0) / 10) * 10);
+    expect(mroundKeep(raw, 0)).toEqual(raw.map((v) => Math.round(v * 100) / 100));
+  });
+  it('a formula-set multiple over $10 is held to $10; 3% over the T12 lands at 3%', () => {
+    expect(ruleMround(250)).toBe(10); expect(ruleMround(50)).toBe(10); expect(ruleMround(5)).toBe(5); expect(ruleMround(0)).toBe(0);
+    const cal = [833, 790, 901, 655, 1020, 870, 760, 990, 845, 812, 930, 777] as Months;
+    const t12 = cal.reduce((a, b) => a + b, 0);
+    const m = annualBaseline(cal, { pct: 0.03, shape: 'actual', mult: 10 });
+    expect(Math.abs(sum(m) - t12 * 1.03)).toBeLessThanOrEqual(5);
+    expect(((sum(m) - t12) / t12 * 100).toFixed(1)).toBe('3.0');
+  });
+});
+
 describe('foundation rules (seed/annual-rules.json, extracted from the GRKS draft)', () => {
   const rules = loadAnnualRules();
   it('cover the chart with the four history methods', () => {
@@ -579,10 +597,11 @@ describe('foundation rules (seed/annual-rules.json, extracted from the GRKS draf
     const lines = generateAnnualLines(coaList, inputs, { actual, budget: null, lastMonth: 10, rules });
     expect(L(lines, '6702').months[0]).toBe(550);                    // flatT12 × 1.10 / 12
     expect((L(lines, '6702').driver as any).rule).toBe('flatT12');
-    const e = L(lines, '6604');                                        // wavg × 1.05 → MROUND 250; Jan/Dec plain × factor MROUND 10 (RMC's edges)
-    expect(e.months.slice(1, 11).every((v) => v % 250 === 0)).toBe(true);
+    const e = L(lines, '6604');                                        // wavg × 1.05; the rule's MROUND 250 is held to $10 (Troy 2026-11-30); Jan/Dec plain × factor MROUND 10 (RMC's edges)
+    expect(e.months.every((v) => v % 10 === 0)).toBe(true);
+    expect(e.months.slice(1, 11).some((v) => v % 250 !== 0)).toBe(true);
     expect(e.months[0]).toBe(Math.round((200 * 1.05) / 10) * 10);
-    expect(L(lines, '5165').months[0] % 50).toBe(0);                 // same, MROUND 50
+    expect(L(lines, '5165').months[0] % 10).toBe(0);                 // same, the rule's MROUND 50 held to $10
     expect(L(lines, '6302').months[0]).toBe(110);                    // same × 1.05 → MROUND 10 (100 → 105 → 110)
   });
   if (have('yardi-template-grks-draft.xlsm')) {
@@ -594,7 +613,7 @@ describe('foundation rules (seed/annual-rules.json, extracted from the GRKS draf
       const lines = generateAnnualLines(coaList, inputs, { actual, budget: null, lastMonth: 10, template: t, rules });
       expect(L(lines, '6604').months[0]).toBe(800);                  // Jan: PY × 1.05 → MROUND 10 (RMC: 800)
       expect(sum(L(lines, '6702').months)).toBeCloseTo(2092.2, 0);   // flatT12 × 1.10 (RMC: 2,092)
-      expect(L(lines, '5165').months[0]).toBe(1050);                 // PY Jan 1,030.65 → MROUND 50 (RMC: 1,050)
+      expect(L(lines, '5165').months[0]).toBe(1030);                 // PY Jan 1,030.65 → the rule's MROUND 50 held to $10 (RMC: 1,050; Troy 2026-11-30: nearest $10)
       // RE tax (Troy 2026-11-13): the current accrual — October repeats September, so 103,355 a year, RMC's own typed
       // annual — × 1.03, not the trailing-12's 101,839 that still carries last year's lower rate
       expect(sum(L(lines, '6116').months)).toBeCloseTo(103355.3 * 1.03, 0);
@@ -1051,7 +1070,7 @@ describe('saved formula sets (Troy 2026-11-09): the recipe of a budget, without 
     expect(sum(L(ls, '6332').months)).toBeCloseTo(12000 * 1.04, 0);  // flat x 4% on the TARGET's history
     expect((L(ls, '6332').driver as any).shape).toBe('flat');
     expect((L(ls, '6622').driver as any).shape).toBe('wavg');
-    expect((L(ls, '6622').driver as any).mult).toBe(50);
+    expect((L(ls, '6622').driver as any).mult).toBe(10);             // the set's MROUND 50, held to $10 (Troy 2026-11-30)
     expect((L(ls, '6920').driver as any).pct).toBeCloseTo(0.08, 6);
   });
   it('a set from a plan-run budget carries its off-plan lines; a set without them leaves the target\'s own (Troy 2026-11-13)', () => {

@@ -151,7 +151,7 @@ function drvMetaBase(l) {
   // HAP is GPR (Troy 2026-11-12): the HAP lines budget nothing, 4994 carries every unit at market rent
   if ((l.driver || {}).hapInGpr) return { cls: 'drv-rr', tag: 'IN GPR', label: 'HAP is rent: budgeted inside 4994 TENANT GROSS POTENTIAL (every unit at market rent), so this line is zero. The T12 and CY budget columns carry it inside 4994 too.' };
   switch (method) {
-    case 't3avg': return { cls: 'drv-comp', tag: 'T3', label: `T3 avg of ${l.driver.srcName || 'this GL'} × ${(((l.driver || {}).pct || 0)).toFixed(1)}% → MROUND $250` };
+    case 't3avg': return { cls: 'drv-comp', tag: 'T3', label: `T3 avg of ${l.driver.srcName || 'this GL'} × ${(((l.driver || {}).pct || 0)).toFixed(1)}% → MROUND $10` };
     case 'wavg': return { cls: l.driver.srcType === 'seller' ? 'drv-t12' : 'drv-comp', tag: 'WAVG', label: `1-2-1 weighted distribution of ${l.driver.basis === 'budget' ? 'the current-year budget for ' : ''}${l.driver.srcName || ''} × ${((l.driver.pct || 0)).toFixed(1)}%${l.driver.mult ? ` → MROUND $${l.driver.mult}` : ''}` };
     case 'gpr': return { cls: 'drv-rr', tag: l.driver.month0 ? 'GPR·START' : l.driver.hapIn ? 'UAD+HAP' : l.driver.hap ? 'UAD−HAP' : 'UAD', label: `GPR — steps: ${gprStepsSummary(((S.bv && S.bv.budget && S.bv.budget.inputs) || {}).gpr ? S.bv.budget.inputs.gpr.growthPct : null)}${l.driver.month0 ? ` · starts at the typed $${money(l.driver.month0)} in the first month and the steps run on from it (the UAD's level is replaced) — type 0 in the first month, or empty the box in the steps popover, to go back to the UAD` : ''}${l.driver.hapIn ? ` · every unit at market rent, HAP included ($${money(l.driver.hapIn)}/mo of it is HAP; 4995 / 4996 budget nothing)` : l.driver.hap ? ` · the UAD's GPR less HAP $${money(l.driver.hap)}/mo (4995 / 4996), so GPR + HAP = the UAD GPR ($${money(l.driver.gross || 0)} for the year)` : ''}` };
     case 'ltl': {
@@ -1363,7 +1363,7 @@ function renderEditor(el) {
   const windowLabel = start > 1 ? `${labels[0]} – ${labels[11]}` : `${b.year}`;
   const acts = bv.actualMonths || [];
   el.innerHTML = `
-    <div class="row" style="justify-content:space-between; margin-bottom:10px">
+    <div class="row bhead" style="justify-content:space-between; margin-bottom:10px">
       <div>
         <h2 style="margin:0">${esc(prop.name)} <span class="muted">(${esc(b.property_code)}) — ${bv.annual ? `${b.year} annual budget` : `Year 1 budget · ${windowLabel}`}</span></h2>
         <div class="meta">${bv.annual && acqRuns() ? (() => { const a = bv.y1Plan.acq; return ` <span class="badge" title="This year runs off the acquisition plan, tied to UW: each category n/12 of Year 1 and Year 2 by months, moved toward its pace since closing, months on the property's own history. The trailing-12 is mostly before Monarch owned it, so nothing here is built on it.">Acquisition plan · UW ${esc(String(bv.budget.year))}</span> <span class="badge" title="Months posted since closing (the start-up month left out) — what the pace is measured on">${a.liveMonths ?? a.postedMonths ?? 0} mo posted since closing${a.start ? ` (owned from ${esc(a.start)})` : ''}</span>`; })() : bv.annual ? (() => { const t12 = (bv.refs || []).find((r) => r.key === 'actual'); return t12 ? ` <span class="badge" title="The property's own trailing-12 actuals drive every PY-based line; last actual month = ${MONTHS[(bv.lastMonth || 10) - 1]}">T12 ${esc(t12.period)}</span>${(bv.t12Missing || []).length ? ` <span class="badge" style="color:var(--bad)" title="No statement on file covers ${esc(bv.t12Missing.join(', '))} — those months are ZERO in the trailing-12, so every same-month line is zero there. Upload last year's 12 Month Statement (Data page or ⬆ in New budget) or export the statement for ${esc(t12.period)} directly.">⚠ T12 missing ${esc(bv.t12Missing.join(', '))}</span>` : ''}${(bv.t12Dead || []).length ? ` <span class="badge" style="color:var(--warn)" title="${esc(bv.t12Dead.join(', '))} had no rent — the property was not operating (pre-acquisition). Those months are filled with each line's average over the ${bv.t12Live} live months, so the T12 column, the same-month rules and the chart all read as ${bv.t12Live} months annualized.">${bv.t12Live} mo annualized · ${esc(bv.t12Dead.join(', '))} pre-acquisition</span>` : ''}${(bv.t12Startup || []).length ? ` <span class="badge" style="color:var(--warn)" title="New acquisition: the first month${bv.t12Startup.length > 1 ? 's' : ''} of operations (${esc(bv.t12Startup.join(', '))}) ${bv.t12Startup.length > 1 ? 'are' : 'is'} LEFT OUT of the history — a partial month of rent, closing entries and catch-up bills. Filled with each line's average over the remaining months, like the pre-acquisition months. Change how many are left out under Assumptions.">start-up ${esc(bv.t12Startup.join(', '))} left out</span>` : ''}${(bv.t12Early || []).length ? ` <span class="badge" style="color:var(--bad)" title="${esc(bv.t12Early.join(' and '))} ${bv.t12Early.length > 1 ? 'are months' : 'is month'} 2-3 of operations and still IN the history${bv.t12Live <= 3 ? ` — and the whole history is only ${bv.t12Live} month${bv.t12Live === 1 ? '' : 's'}, annualized` : ''}. Early months often carry start-up noise (missing bills, one-time costs, light staffing). Check the lines against them before trusting the budget; leave them out too under Assumptions if they look off.">⚠ review ${esc(bv.t12Early.join(', '))} (month 2-3 of operations)</span>` : ''}` : ' <span class="badge" style="color:var(--warn)" title="No trailing-12 statement linked — upload the Yardi budget template or a 12 Month Statement">⚠ no T12 statement</span>'; })() + (bv.template ? ` <span class="badge" title="Yardi budget template on file: debt schedule, fee matrix, Conservice utility forecasts, corporate suggestions, lease expirations">template ${esc(String(bv.template.budgetYear || ''))}</span>` : '') : ''}${acts.length ? ` <span class="badge" title="Closed months budgeted 1:1 to posted actuals">✓ actuals: ${acts.map((a) => esc(a.period)).join(', ')}</span>` : ''}</div>
@@ -1760,6 +1760,10 @@ function renderEditor(el) {
     render();
   };
   const gridwrapEl = el.querySelector('.gridwrap');
+  /* THE BAR STAYS (Troy 2026-11-30: "I would like undo button/headers locked when scrolling"): the title row with Undo,
+     Recalc, More and Export sticks under the top bar; the grid and the side pane size themselves to the room under it */
+  const bhead = el.querySelector('.bhead');
+  if (bhead) document.documentElement.style.setProperty('--bhead-h', `${Math.ceil(bhead.getBoundingClientRect().height)}px`);
   el.querySelectorAll('td.m input').forEach((box) => {
     box.addEventListener('focus', () => {
       box.select();
@@ -3591,31 +3595,76 @@ function openCopyFormulasOut(b) {
     </div>
     <div id="fp-out" style="margin-top:10px; font-size:12.5px"></div>
     <div class="err" id="fp-err"></div>
-    <div class="row" style="justify-content:flex-end; margin-top:10px"><button class="btn sub" id="fp-x">Close</button> <button class="btn sub" id="fp-prev">Preview</button> <button class="btn" id="fp-go">Apply &amp; recalculate</button></div>`;
+    <div class="row" style="justify-content:flex-end; margin-top:10px"><span class="muted" id="fp-note" style="margin-right:auto; align-self:center; font-size:11.5px">Preview first: nothing changes until you apply what it shows.</span><button class="btn sub" id="fp-x">Close</button> <button class="btn" id="fp-prev">Preview changes</button> <button class="btn" id="fp-go" hidden>Apply &amp; recalculate</button></div>`;
+  dlg.style.width = 'min(1100px, 95vw)'; dlg.style.maxWidth = 'none';
   const q = (s) => dlg.querySelector(s), vals = (s) => [...dlg.querySelectorAll(s + ' input:checked')].map((i) => i.value);
   const setAll = (on, year) => dlg.querySelectorAll('#fp-buds input').forEach((i) => { i.checked = on && (!year || Number(i.dataset.year) === Number(year)); });
-  q('#fp-all').addEventListener('click', (e) => { e.preventDefault(); setAll(true, b.year); });
-  q('#fp-none').addEventListener('click', (e) => { e.preventDefault(); setAll(false); });
-  q('#fp-x').addEventListener('click', () => dlg.close());
-  const run = async (dryRun) => {
-    q('#fp-err').textContent = '';
-    const body = { sections: vals('#fp-secs'), budgetIds: vals('#fp-buds').map(Number), setIds: sets.length ? vals('#fp-sets').map(Number) : [], pct: q('#fp-pct').checked, dryRun };
-    if (!body.sections.length) { q('#fp-err').textContent = 'Tick at least one section.'; return; }
-    if (!body.budgetIds.length && !body.setIds.length) { q('#fp-err').textContent = 'Tick at least one budget or saved formula set.'; return; }
-    if (!dryRun && !confirm(`Change ${body.budgetIds.length} budget${body.budgetIds.length === 1 ? '' : 's'}${body.setIds.length ? ` and ${body.setIds.length} saved set${body.setIds.length === 1 ? '' : 's'}` : ''}? Each budget gets a save point first.`)) return;
-    q('#fp-out').innerHTML = '<span class="muted">Working…</span>';
-    try {
-      const r = await POST(`/budgets/${b.id}/copy-formulas`, body);
-      const d = (v) => (Math.abs(v) < 0.5 ? '—' : (v > 0 ? '+' : '−') + money(Math.abs(v)));
-      q('#fp-out').innerHTML = `<b>${dryRun ? 'Preview — nothing saved yet' : 'Done'}</b> · ${r.gls} line formulas from ${esc(r.from)}
-        ${r.budgets.length ? `<table class="list" style="margin-top:6px"><tr><th>Budget</th><th>Formulas changed</th><th>Lines that move</th><th>NOI before</th><th>NOI after</th><th>Change</th><th></th></tr>
-          ${r.budgets.map((x) => x.skipped ? `<tr><td>${esc(x.code)} ${x.year}</td><td colspan="6" class="muted">skipped — ${esc(x.skipped)}</td></tr>` : `<tr><td>${esc(x.code)} ${x.year}</td><td>${x.formulas}</td><td>${x.lines}</td><td>${money(x.noiBefore)}</td><td>${money(x.noiAfter)}</td><td>${d(x.noiAfter - x.noiBefore)}</td><td class="muted">${[x.locked ? `${x.locked} hand-typed line${x.locked === 1 ? '' : 's'} left alone` : '', x.stale ? 'was due a recalculation, so the change includes that' : ''].filter(Boolean).join('; ')}</td></tr>`).join('')}</table>` : ''}
-        ${r.sets.length ? `<div style="margin-top:6px">Saved sets: ${r.sets.map((x) => `${esc(x.name)} (${x.formulas} formula${x.formulas === 1 ? '' : 's'})`).join(' · ')}</div>` : ''}`;
-      if (!dryRun) await refreshState();
-    } catch (e) { q('#fp-out').innerHTML = ''; q('#fp-err').textContent = e.message; }
+  /* PREVIEW, THEN APPLY (Troy 2026-11-30: "it should preview before I apply it. Right now, it shows the preview after it
+     has been applied"): Apply shows only once a preview of the CURRENT ticks is on screen; changing a tick takes it away */
+  let previewed = null;
+  const bodyOf = () => ({ sections: vals('#fp-secs'), budgetIds: vals('#fp-buds').map(Number), setIds: sets.length ? vals('#fp-sets').map(Number) : [], pct: q('#fp-pct').checked });
+  const stale = () => {
+    if (!previewed) return;
+    previewed = null; q('#fp-go').hidden = true; q('#fp-prev').hidden = false;
+    q('#fp-out').innerHTML = '<span class="muted">The ticks changed: preview again to see what they would do.</span>';
+    q('#fp-note').textContent = 'Preview first: nothing changes until you apply what it shows.';
   };
-  q('#fp-prev').addEventListener('click', () => run(true));
-  q('#fp-go').addEventListener('click', () => run(false));
+  dlg.querySelectorAll('input').forEach((i) => i.addEventListener('change', stale));
+  q('#fp-all').addEventListener('click', (e) => { e.preventDefault(); setAll(true, b.year); stale(); });
+  q('#fp-none').addEventListener('click', (e) => { e.preventDefault(); setAll(false); stale(); });
+  q('#fp-x').addEventListener('click', () => dlg.close());
+  const table = (r, done) => {
+    const d = (v) => (Math.abs(v) < 0.5 ? '—' : (v > 0 ? '+' : '−') + money(Math.abs(v)));
+    const byId = new Map(((previewed && previewed.budgets) || []).map((x) => [x.id, x]));
+    return `<b>${done ? 'Applied' : 'Preview: nothing saved yet'}</b> · ${r.gls} line formulas from ${esc(r.from)}${done ? ' · each budget that changed has a save point named "Before formulas copied from …"' : ' · click a budget for every line it moves, then a line for its months'}
+      ${r.budgets.length ? `<div style="max-height:52vh; overflow:auto; margin-top:6px"><table class="list rc-many"><tr><th>Budget</th><th>Formulas changed</th><th>Lines that move</th><th>NOI before</th><th>NOI after</th><th>Change</th><th></th></tr>
+        ${r.budgets.map((x) => {
+          if (x.skipped) return `<tr><td>${esc(x.code)} ${x.year}</td><td colspan="6" class="muted">skipped — ${esc(x.skipped)}</td></tr>`;
+          const p = byId.get(x.id) || x;
+          const open = (p.rows || []).length > 0;
+          return `<tr class="${open ? 'rc-bud' : ''}" data-rcb="${x.id}" ${open ? 'title="Click for every line that moves"' : ''}><td>${open ? '<span class="rc-tw">▸</span> ' : ''}${esc(x.code)} ${x.year}</td><td>${x.formulas}</td><td>${x.lines}</td><td>${money(x.noiBefore)}</td><td>${money(x.noiAfter)}</td><td>${d(x.noiAfter - x.noiBefore)}</td><td class="muted">${[x.locked ? `${x.locked} hand-typed line${x.locked === 1 ? '' : 's'} left alone` : '', x.stale ? 'was due a recalculation, so the change includes that' : ''].filter(Boolean).join('; ')}</td></tr>
+            ${open ? `<tr class="rc-budlines" data-rcbl="${x.id}" hidden><td colspan="7"><div class="rc-sum" style="margin:2px 0 6px">${rcTotals({ income: p.income, expense: p.expense, noi: { before: p.noiBefore, after: p.noiAfter } })}</div>${recalcRowsHtml(p.rows, p.monthLabels || MONTHS, false, p.refs)}</td></tr>` : ''}`;
+        }).join('')}</table></div>` : ''}
+      ${r.sets.length ? `<div style="margin-top:6px">Saved sets: ${r.sets.map((x) => `${esc(x.name)} (${x.formulas} formula${x.formulas === 1 ? '' : 's'})`).join(' · ')}</div>` : ''}`;
+  };
+  const wire = () => {
+    dlg.querySelectorAll('tr.rc-bud').forEach((tr) => tr.addEventListener('click', () => {
+      const dd = dlg.querySelector(`tr.rc-budlines[data-rcbl="${tr.dataset.rcb}"]`);
+      if (!dd) return;
+      dd.hidden = !dd.hidden; tr.querySelector('.rc-tw').textContent = dd.hidden ? '▸' : '▾';
+    }));
+    wireRecalcRows(q('#fp-out'));
+  };
+  const check = (body) => {
+    if (!body.sections.length) { q('#fp-err').textContent = 'Tick at least one section.'; return false; }
+    if (!body.budgetIds.length && !body.setIds.length) { q('#fp-err').textContent = 'Tick at least one budget or saved formula set.'; return false; }
+    return true;
+  };
+  q('#fp-prev').addEventListener('click', async () => {
+    q('#fp-err').textContent = '';
+    const body = bodyOf();
+    if (!check(body)) return;
+    q('#fp-out').innerHTML = '<span class="muted">Working out what would change…</span>';
+    try {
+      const r = await POST(`/budgets/${b.id}/copy-formulas`, { ...body, dryRun: true });
+      previewed = { ...r, body: JSON.stringify(body) };
+      q('#fp-out').innerHTML = table(r, false); wire();
+      const n = r.budgets.filter((x) => !x.skipped && (x.formulas || x.lines)).length + r.sets.filter((x) => x.formulas).length;
+      q('#fp-go').hidden = !n; q('#fp-prev').hidden = !!n;
+      q('#fp-note').textContent = n ? 'Applying saves exactly what is shown here. Changing a tick clears this preview.' : 'Nothing would change.';
+    } catch (e) { q('#fp-out').innerHTML = ''; q('#fp-err').textContent = e.message; }
+  });
+  q('#fp-go').addEventListener('click', async () => {
+    const body = bodyOf();
+    if (!previewed || previewed.body !== JSON.stringify(body)) { stale(); return; }
+    const go = q('#fp-go'); go.disabled = true; go.textContent = 'Applying…';
+    try {
+      const r = await POST(`/budgets/${b.id}/copy-formulas`, { ...body, dryRun: false });
+      q('#fp-out').innerHTML = table(r, true); wire();
+      go.hidden = true; q('#fp-prev').hidden = true; q('#fp-note').textContent = '';
+      await refreshState();
+    } catch (e) { q('#fp-err').textContent = e.message; go.disabled = false; go.textContent = 'Apply & recalculate'; }
+  });
   dlg.showModal();
 }
 
@@ -5575,7 +5624,7 @@ function fcT3avg(bv, inp, srcGl, pct) {
   const monthly = shape.map((w) => (bv.compWeights[srcGl] * w) / wsum); // comp $ by calendar month
   const t3 = (monthly[9] + 2 * monthly[10] + monthly[11]) / 4;          // last 3, mid ×2
   const scaled = (t3 / bv.compUnits) * (inp.units || 0) * (1 + pct / 100);
-  const rounded = Math.round(scaled / 250) * 250;
+  const rounded = Math.round(scaled / 10) * 10;   // $10 (Troy 2026-11-30: rounding to the nearest $10, never $250)
   const a = S.state.coa.find((x) => x.code === srcGl) || {};
   return { months: Array(12).fill(rounded), driver: { method: 't3avg', pct, src: srcGl, srcName: (a.name || srcGl).slice(0, 30) } };
 }
@@ -5682,7 +5731,7 @@ function openRowTools(b, gl, anchorBtn) {
     <button data-act="zero">${dot('drv-int', 'zero')}Zero out row</button>
     ${S.bv.annual ? '' : `<button data-act="grow">${dot('drv-man', 'grow')}Start $ /mo + growth %/mo…</button>`}
     ${hasComp ? `<button data-act="minot">${dot('drv-comp', 'minot')}Minot $/unit × units (${money((S.bv.compWeights[gl] / S.bv.compUnits) * inp.units)}/yr, seasonal)</button>` : ''}
-    ${hasComp && S.bv.compShapes && S.bv.compShapes[gl] ? `<button data-act="t3avg" title="Weighted average of the comp's last 3 months (1-2-1), per-unit scaled, × (1+growth), rounded to $250 — your MROUND formula">${dot('drv-comp', 't3avg')}T3 actuals avg × growth → MROUND $250…</button>` : ''}
+    ${hasComp && S.bv.compShapes && S.bv.compShapes[gl] ? `<button data-act="t3avg" title="Weighted average of the comp's last 3 months (1-2-1), per-unit scaled, × (1+growth), rounded to $10">${dot('drv-comp', 't3avg')}T3 actuals avg × growth → MROUND $10…</button>` : ''}
     ${S.bv.annual ? `<button data-act="shape" title="Pick how this GL's own trailing-12 history becomes the budget: same month × factor (template), 1-2-1 weighted distribution, the turnover curve, or the T12 total on the GL's seasonal curve (GLs that have one). Flat is the first item of this menu: Flat + growth over T12">${dot('drv-base', 'shape')}Own T12 → shape × factor…</button>` : ''}
     ${S.bv.annual && acc.pcode && ['1', 'loss', '2', '3'].includes(acc.pcode) && gl !== '4994' ? `<button data-act="pctgpr" title="This line as a % of budget GPR">${dot('drv-base', 'pctgpr')}% of GPR…</button>` : ''}
     ${S.bv.annual && S.bv.template && S.bv.template.suggestions && S.bv.template.suggestions[gl] && S.bv.template.suggestions[gl].some((v) => v) ? `<button data-act="suggest" title="${esc((S.bv.template.suggestionNotes[gl] || []).join('; '))}">${dot('drv-corp', 'suggest')}Corporate suggestion (${money(S.bv.template.suggestions[gl].reduce((a, v) => a + v, 0))}/yr)…</button>` : ''}
@@ -5817,7 +5866,7 @@ function openRowTools(b, gl, anchorBtn) {
     }
     if (act === 't3avg') {
       // Troy's formula: T3 weighted average of a PICKABLE comp line,
-      // per-unit → subject units, × (1+increase), MROUND $250, flat.
+      // per-unit → subject units, × (1+increase), MROUND $10, flat.
       openCompT3Match(b, gl, acc, anchorBtn, put, inp);
       return;
     }
@@ -6213,7 +6262,7 @@ function openWavgMatch(b, gl, acc, anchorBtn, put, inp) {
     const g = parseFloat(String(prompt(`Increase factor % on "${r.name}" (the (1+$D)):`, '3') || '').replace(/,/g, ''));
     if (!Number.isFinite(g)) return;
     const estTotal = r.cal.reduce((a, x) => a + x, 0) * r.scale * (1 + g / 100);
-    const mult = parseFloat(String(prompt(`MROUND multiple ($, 0 = no rounding) — annual total lands at ≈ ${money(estTotal)}${r.scale !== 1 ? ` (Minot ${money(r.total)} scaled to ${inp.units || 0} units)` : ''}:`, '250') || '').replace(/,/g, ''));
+    const mult = parseFloat(String(prompt(`MROUND multiple ($, 0 = no rounding) — annual total lands at ≈ ${money(estTotal)}${r.scale !== 1 ? ` (Minot ${money(r.total)} scaled to ${inp.units || 0} units)` : ''}:`, '10') || '').replace(/,/g, ''));
     if (!Number.isFinite(mult) || mult < 0) return;
     const res = fcWavg(S.bv, inp, r, g, mult);
     await put(res.months, res.driver);
@@ -6367,8 +6416,8 @@ function openRoundDialog(b) {
     <h2>Bulk MROUND — standing rounding (not a lock)</h2>
     <p class="muted" style="margin:0 0 8px; font-size:12px">Sets a rounding multiple ON the selected lines: applies now and re-applies automatically whenever formulas regenerate. Lines stay live on their formulas. Multiple 0 clears rounding.</p>
     <div class="row">
-      <div class="fld"><label>Multiple $ (0 = clear)</label><input id="rd-mult" value="250" style="width:90px"></div>
-      ${[0, 100, 250, 300, 500, 1000].map((m) => `<button class="btn sub" data-preset="${m}">${m === 0 ? 'Clear' : '$' + m}</button>`).join('')}
+      <div class="fld"><label>Multiple $ (0 = clear)</label><input id="rd-mult" value="10" style="width:90px"></div>
+      ${[0, 5, 10, 25, 50, 100].map((m) => `<button class="btn sub" data-preset="${m}">${m === 0 ? 'Clear' : '$' + m}</button>`).join('')}
       <span class="spacer" style="flex:1"></span>
       <button class="btn sub" id="rd-sugg">Suggested</button>
       <button class="btn sub" id="rd-rounded">Currently rounded</button>
@@ -8099,7 +8148,6 @@ const SUM_OPTS = [
   { k: 'pu', t: 'Per unit / month', hint: 'The draft per unit per month' },
   { k: 't4gr', t: 'GR% over T4', hint: 'The draft\'s growth over the four months annualized, every row' },
   { k: 'maint', t: 'Maintenance subtotal', hint: 'In-House + Exterior / CAM + Contract Services + Rehab / Replace as a row, with its growth', row: true },
-  { k: 'sp', t: 'Special projects & return after SP', hint: 'Special projects (7500) per column, cash flow after them and the return after them', row: true },
 ];
 function sumOpts() { try { return JSON.parse(localStorage.getItem('bt-sumopts') || '{}') || {}; } catch { return {}; } }
 function setSumOpt(k, on) { const o = sumOpts(); if (on) o[k] = true; else delete o[k]; localStorage.setItem('bt-sumopts', JSON.stringify(o)); }
@@ -8109,9 +8157,11 @@ function summaryPanelHtml(title, s, opts = {}) {
   const maint = (col) => (col ? col.inHouse + col.exterior + col.contract + col.rehab : null);
   const spOf = (col) => (col === C ? s.sp?.t12 : col === D ? s.sp?.t4 : col === E ? s.sp?.bud : col === CY ? s.sp?.cy : null);
   // a row's value in a column: the summary line, or one of the optional rows
-  const v = (col, k) => (!col ? null : k === 'maint' ? maint(col) : k === 'sp' ? spOf(col) : k === 'cfsp' ? (spOf(col) == null ? null : col.cashFlow - spOf(col)) : col[k]);
-  const ret = (col) => (col && cap ? col.cashFlow / cap : null);
-  const retSp = (col) => (col && cap && spOf(col) != null ? (col.cashFlow - spOf(col)) / cap : null);
+  // a companion's NOI (TPNDC on TPND) counts in every column's return, as the workbook
+  const co = s.companion && s.companion.amount ? s.companion : null, coAmt = co ? co.amount : 0;
+  const v = (col, k) => (!col ? null : k === 'maint' ? maint(col) : k === 'co' ? coAmt : k === 'sp' ? spOf(col) : k === 'cfsp' ? (spOf(col) == null ? null : col.cashFlow - spOf(col) + coAmt) : col[k]);
+  const ret = (col) => (col && cap ? (col.cashFlow + coAmt) / cap : null);
+  const retSp = (col) => (col && cap && spOf(col) != null ? (col.cashFlow - spOf(col) + coAmt) / cap : null);
   // the optional columns, between the draft and GR% over T12
   const ext = [];
   if (CY) { ext.push({ k: 'cy', h: s.cyLabel || 'CY Budget', cls: 'xs-x xs-cy', cell: (k) => xsAcct(v(CY, k)) }); ext.push({ k: 'cygr', h: 'GR% over CY Bud.', cls: 'xs-x xs-pct xs-cy', gr: true, cell: (k) => xsPct(E ? xsGr(v(E, k), v(CY, k)) : null) }); }
@@ -8142,11 +8192,13 @@ function summaryPanelHtml(title, s, opts = {}) {
     <td class="xs-d2 ${o.plain ? '' : o.dBlue ? 'xs-blue' : 'xs-green'} ${o.dbl ? 'xs-dbl' : ''} ${o.dtop ? 'xs-dtop' : ''}">${o.noD ? '' : xsAcct(v(D, k))}</td>
     <td class="xs-e ${o.dbl ? 'xs-dbl' : ''}">${xsAcct(v(E, k))}</td>${xc(k, o.noF)}
     ${o.noF ? '<td class="xs-f0"></td>' : fpct(k, o.f || '')}${g(r)}</tr>`;
+  // a row outside the outline: the gap between the panel and its blocks underneath (workbook rows 35, 40)
+  const gap = `<tr class="xs-gap"><td colspan="${7 + ext.length}"></td></tr>`;
   const blank = (r) => `<tr class="xs-blank"><td class="xs-a"></td><td class="xs-b"></td><td class="xs-c"></td><td class="xs-d2"></td><td class="xs-e"></td>${xe}<td class="xs-f0"></td>${g(r)}</tr>`;
   const hdr = (k, cls) => `<td class="${cls} xs-h" ${opts.budgetId ? `data-xslabel="${k}" title="Click to rename this column header — for example the T12 you are comparing to"` : ''}>${esc(s.labels[k])}</td>`;
   return `<div class="xsum"><table>
     <tr><td class="xs-a"></td><td class="xs-b xs-title" colspan="${6 + ext.length}">${esc(title)}</td></tr>
-    <tr class="xs-blank"><td colspan="${7 + ext.length}"></td></tr>
+    <tr class="xs-blank"><td class="xs-a"></td><td class="xs-basis" colspan="${6 + ext.length}">${esc(s.basis || '')}</td></tr>
     <tr class="xs-hrow"><td class="xs-a"></td><td class="xs-b"></td>${hdr('t12', 'xs-c')}${hdr('t4', 'xs-d2 xs-left')}${hdr('draft', 'xs-e')}${xh}<td class="xs-f0"></td><td class="xs-g"></td></tr>
     <tr class="xs-blank"><td class="xs-a"></td><td class="xs-b"></td><td class="xs-c"></td><td class="xs-d2"></td><td class="xs-e"></td>${xe}<td class="xs-f0"></td><td class="xs-g"></td></tr>
     <tr><td class="xs-a"></td><td class="xs-b">Capital Contributed</td><td class="xs-c">${xsAcct(cap || null)}</td><td class="xs-d2">${xsAcct(cap || null)}</td><td class="xs-e">${xsAcct(cap || null)}</td>${xp(() => xsAcct(cap || null))}<td class="xs-f0"></td><td class="xs-g"></td></tr>
@@ -8178,11 +8230,15 @@ function summaryPanelHtml(title, s, opts = {}) {
     ${line(30, '3090', '2nd MTGE', 'mtg2', { dBlue: true, noF: true })}
     ${blank(31)}
     ${line(32, '', 'Cash Flow', 'cashFlow', { plain: true, f: 'xs-fbox' })}
-    ${o.sp && s.sp ? `${line('s1', '7500', 'Special Projects', 'sp', { dBlue: true, noF: true })}
-    ${line('s2', '', 'Cash Flow after SP', 'cfsp', { plain: true, f: 'xs-fbox' })}
-    <tr class="xs-ret xs-retsp"><td class="xs-a"></td><td class="xs-b">Return after SP</td><td class="xs-c xs-bold xs-r">${xsPct(retSp(C), 2)}</td><td class="xs-d2 xs-bold xs-r">${xsPct(retSp(D), 2)}</td><td class="xs-e xs-bold xs-r">${xsPct(retSp(E), 2)}</td>${xp(() => xsPct(retSp(CY), 2))}<td class="xs-f0"></td><td class="xs-g"></td></tr>` : ''}
     ${blank(33)}
-    <tr class="xs-ret"><td class="xs-a"></td><td class="xs-b">Return</td><td class="xs-c xs-bold xs-r">${xsPct(ret(C), 2)}</td><td class="xs-d2 xs-bold xs-r">${xsPct(ret(D), 2)}</td><td class="xs-e xs-bold xs-r">${xsPct(ret(E), 2)}</td>${xp(() => xsPct(ret(CY), 2))}<td class="xs-f0"></td>${g(34)}</tr>
+    <tr class="xs-ret"><td class="xs-a"></td><td class="xs-b">${co ? `Return (incl. ${esc(co.short)} NOI)` : 'Return'}</td><td class="xs-c xs-bold xs-r">${xsPct(ret(C), 2)}</td><td class="xs-d2 xs-bold xs-r">${xsPct(ret(D), 2)}</td><td class="xs-e xs-bold xs-r">${xsPct(ret(E), 2)}</td>${xp(() => xsPct(ret(CY), 2))}<td class="xs-f0"></td>${g(34)}</tr>
+    ${s.sp ? `${gap}
+    ${co ? line('co', '', esc(co.label), 'co', { noF: true, tr: 'xs-boxtop' }) : ''}
+    ${line('s1', '7500', 'Special Projects', 'sp', { f: 'xs-ftop xs-fl', tr: co ? '' : 'xs-boxtop' })}
+    ${line('s2', '', 'Cash Flow after SP', 'cfsp', { plain: true, f: 'xs-fbot xs-fl', tr: 'xs-thintop' })}
+    <tr class="xs-ret"><td class="xs-a"></td><td class="xs-b">Return after SP</td><td class="xs-c xs-bold xs-r">${xsPct(retSp(C), 2)}</td><td class="xs-d2 xs-bold xs-r">${xsPct(retSp(D), 2)}</td><td class="xs-e xs-bold xs-r">${xsPct(retSp(E), 2)}</td>${xp(() => xsPct(retSp(CY), 2))}<td class="xs-f0"></td><td class="xs-g"></td></tr>` : ''}
+    ${Array.isArray(s.quarters) && s.quarters.length === 4 ? `${gap}
+    ${s.quarters.map((qv, i) => `<tr class="xs-q${i === 0 ? ' xs-qtop' : ''}${i === 3 ? ' xs-qbot' : ''}"><td class="xs-a"></td><td class="xs-b"></td><td class="xs-qlab" colspan="2">Q${i + 1} Return (annualized)</td><td class="xs-e xs-r">${xsPct(qv, 2)}</td>${ext.map(() => '<td></td>').join('')}<td class="xs-f0"></td><td class="xs-g"></td></tr>`).join('')}` : ''}
   </table></div>`;
 }
 /* THE SUMMARY PANEL AS A PICTURE (Troy 2026-11-20: "Add in a screenshot of this" — the budget summary email): the same
@@ -8192,7 +8248,14 @@ function summaryPanelPng(title, s) {
   const C = s.t12, D = s.t4, E = s.bud, cap = s.capital || 0;
   const SC = 2, W = 1086, RH = 23;
   const X = { b: 18, c: 278, d: 418, e: 558, f: 702, g: 784 }, WD = { c: 140, d: 140, e: 140, f: 76, g: 286 };
-  const rows = 34, top = 10, H = top + 40 + (rows - 1) * RH + 14;
+  // the blocks under Return, as the workbook (Troy 2026-11-30): a companion's NOI, special projects, cash flow and return
+  // after them (rows 36+), then the draft's return by quarter in a box of its own
+  const co = s.companion && s.companion.amount ? s.companion : null, coAmt = co ? co.amount : 0;
+  const sp = s.sp || null;
+  const coR = sp && co ? 36 : null, spR = sp ? (co ? 37 : 36) : null, cfR = sp ? spR + 1 : null, raR = sp ? spR + 2 : null;
+  const qs = Array.isArray(s.quarters) && s.quarters.length === 4 ? s.quarters : null;
+  const q0 = qs ? (raR ? raR + 2 : 36) : null;
+  const rows = qs ? q0 + 3 : raR || 34, top = 10, H = top + 40 + (rows - 1) * RH + 14;
   const cv = document.createElement('canvas'); cv.width = W * SC; cv.height = H * SC;
   const x = cv.getContext('2d'); x.scale(SC, SC);
   x.fillStyle = '#fff'; x.fillRect(0, 0, W, H);
@@ -8200,7 +8263,7 @@ function summaryPanelPng(title, s) {
   const yOf = (r) => top + 40 + (r - 2) * RH;                    // row r's top (row 1 = the title)
   const BLUE = '#DDEBF7', GREEN = '#E2EFDA';
   const fill = (col, r, color) => { x.fillStyle = color; x.fillRect(X[col], yOf(r), WD[col], RH); };
-  const text = (t, px, r, o = {}) => { x.font = `${o.bold ? 'bold ' : ''}${o.size || 14}px ${FONT}`; x.fillStyle = '#000'; x.textAlign = o.align || 'left'; x.textBaseline = 'middle'; x.fillText(t, px, yOf(r) + RH / 2 + 1); };
+  const text = (t, px, r, o = {}) => { x.font = `${o.italic ? 'italic ' : ''}${o.bold ? 'bold ' : ''}${o.size || 14}px ${FONT}`; x.fillStyle = o.color || '#000'; x.textAlign = o.align || 'left'; x.textBaseline = 'middle'; x.fillText(t, px, yOf(r) + RH / 2 + 1); };
   const acct = (col, r, v, bold) => {
     if (v == null) return;
     const n = Math.round(v);
@@ -8214,6 +8277,7 @@ function summaryPanelPng(title, s) {
   const maint = (c) => (c ? c.inHouse + c.exterior + c.contract + c.rehab : null);
   // title + column headers
   x.font = `bold 24px ${FONT}`; x.fillStyle = '#000'; x.textAlign = 'left'; x.textBaseline = 'middle'; x.fillText(title, X.b, top + 18);
+  if (s.basis) text(s.basis, X.b, 2, { italic: true, size: 11, color: '#505050' });
   [['c', s.labels.t12], ['d', s.labels.t4], ['e', s.labels.draft]].forEach(([k, t]) => text(t, X[k] + WD[k] / 2, 3, { bold: true, align: 'center' }));
   // the rows (workbook row numbers, as summaryPanelHtml)
   const R = [
@@ -8236,9 +8300,29 @@ function summaryPanelPng(title, s) {
     if (!o.debt) { fill('f', r, BLUE); text(pct(E && C ? gr(E[k], C[k]) : null), X.f + WD.f / 2, r, { align: 'center' }); box(X.f, yOf(r), WD.f, RH, o.plain ? 2 : 1); }
   }
   text('GR% Over', X.f + WD.f / 2, 6, { bold: true, align: 'center' }); text('T12', X.f + WD.f / 2, 7, { bold: true, align: 'center' }); box(X.f, yOf(6), WD.f, RH * 2, 2);
-  // the return row
-  text('Return', X.b, 34, { bold: true });
-  [['c', C], ['d', D], ['e', E]].forEach(([c, col]) => text(pct(col && cap ? col.cashFlow / cap : null, 2), X[c] + WD[c] - 8, 34, { bold: true, align: 'right' }));
+  // the return row (a companion's NOI counts in it, as the workbook)
+  text(co ? `Return (incl. ${co.short} NOI)` : 'Return', X.b, 34, { bold: true });
+  [['c', C], ['d', D], ['e', E]].forEach(([c, col]) => text(pct(col && cap ? (col.cashFlow + coAmt) / cap : null, 2), X[c] + WD[c] - 8, 34, { bold: true, align: 'right' }));
+  if (sp) {
+    const spv = { c: sp.t12, d: sp.t4, e: sp.bud }, colOf = { c: C, d: D, e: E };
+    const cfsp = (c) => (colOf[c] && spv[c] != null ? colOf[c].cashFlow - spv[c] + coAmt : null);
+    if (coR) { fill('c', coR, BLUE); fill('d', coR, GREEN); text(co.label, X.b, coR, { bold: true }); ['c', 'd', 'e'].forEach((c) => acct(c, coR, coAmt)); }
+    fill('c', spR, BLUE); fill('d', spR, GREEN);
+    text('Special Projects', X.b, spR, { bold: true }); ['c', 'd', 'e'].forEach((c) => acct(c, spR, spv[c]));
+    fill('f', spR, BLUE); text(pct(gr(spv.e, spv.c)), X.f + WD.f / 2, spR, { align: 'center' });
+    text('Cash Flow after SP', X.b, cfR, { bold: true }); ['c', 'd', 'e'].forEach((c) => acct(c, cfR, cfsp(c)));
+    line(X.c, yOf(cfR), X.e + WD.e, yOf(cfR), 1);
+    fill('f', cfR, BLUE); text(pct(gr(cfsp('e'), cfsp('c'))), X.f + WD.f / 2, cfR, { align: 'center' });
+    box(X.f, yOf(spR), WD.f, RH * 2, 2);
+    text('Return after SP', X.b, raR, { bold: true });
+    ['c', 'd', 'e'].forEach((c) => { const v = cfsp(c); text(pct(v != null && cap ? v / cap : null, 2), X[c] + WD[c] - 8, raR, { bold: true, align: 'right' }); });
+    const b0 = coR || spR;
+    box(X.c, yOf(b0), WD.c + WD.d, yOf(raR + 1) - yOf(b0), 2); box(X.e, yOf(b0), WD.e, yOf(raR + 1) - yOf(b0), 2);
+  }
+  if (qs) {
+    qs.forEach((v, i) => { text(`Q${i + 1} Return (annualized)`, X.d + WD.d - 8, q0 + i, { italic: true, align: 'right' }); text(pct(v, 2), X.e + WD.e - 8, q0 + i, { align: 'right' }); });
+    box(X.c, yOf(q0), WD.c + WD.d, RH * 4, 2); box(X.e, yOf(q0), WD.e, RH * 4, 2);
+  }
   // the column frames: T12 + T4 together, the draft on its own, header to the return row
   box(X.c, yOf(3) - 6, WD.c + WD.d, yOf(35) - yOf(3) + 6, 2); box(X.e, yOf(3) - 6, WD.e, yOf(35) - yOf(3) + 6, 2);
   // the notes on the right: a label row, then its figure (green over T4, blue over T12)

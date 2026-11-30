@@ -232,23 +232,29 @@ export function fillSummaryPanel(ws: ExcelJS.Worksheet, spec: PanelSpec): void {
   { const b = ws.getCell(`B${raR}`); b.value = 'Return after SP'; b.font = bold; }
   for (const c of ['C', 'D', 'E'] as ColL[]) { const v = cfVal(c); const x = put(`${c}${raR}`, `IF(${c}5<>0,${c}${cfR}/${c}5,"")`, v != null && cap ? v / cap : '', PCT2); x.font = bold; }
   rowsUsed.push(raR); r += 1;
-  // the draft's return by quarter (annualized: the quarter's cash flow x 4 / capital)
+  // the panel's three-column outline around the block
+  const outline = (a: number, z: number) => {
+    for (let k = a; k <= z; k++) {
+      addBorder(`C${k}`, { left: MED, ...(k === a ? { top: MED } : {}), ...(k === z ? { bottom: MED } : {}) });
+      addBorder(`D${k}`, { right: MED, ...(k === a ? { top: MED } : {}), ...(k === z ? { bottom: MED } : {}) });
+      addBorder(`E${k}`, { right: MED, ...(k === a ? { top: MED } : {}), ...(k === z ? { bottom: MED } : {}) });
+    }
+  };
+  outline(first, raR);
+  addBorder(`F${spR}`, { top: MED, right: MED, left: MED }); addBorder(`F${cfR}`, { bottom: MED, right: MED, left: MED });
+  // the draft's return by quarter (annualized: the quarter's cash flow x 4 / capital), in a box of its own with the
+  // labels right-aligned beside the draft column (Troy 2026-11-30, the Summary as he laid it out)
   if (X.quarters && X.quarters.length === 4) {
     r += 1;
+    const q0 = r;
     X.quarters.forEach((q, k) => {
-      const b = ws.getCell(`B${r}`); b.value = `Q${k + 1} Return (annualized)`; b.font = { ...bold, bold: false, italic: true };
+      // in D, right-aligned: Excel lets it run left over the empty C cell (no merge, so the outline stays plain borders)
+      const b = ws.getCell(`D${r}`); b.value = `Q${k + 1} Return (annualized)`; b.font = { ...bold, bold: false, italic: true }; b.alignment = { horizontal: 'right' };
       put(`E${r}`, q.formula, q.value, PCT2);
       rowsUsed.push(r); r += 1;
     });
+    outline(q0, r - 1);
   }
-  const last = r - 1;
-  // the panel's three-column outline around the block
-  for (let k = first; k <= last; k++) {
-    addBorder(`C${k}`, { left: MED, ...(k === first ? { top: MED } : {}), ...(k === last ? { bottom: MED } : {}) });
-    addBorder(`D${k}`, { right: MED, ...(k === first ? { top: MED } : {}), ...(k === last ? { bottom: MED } : {}) });
-    addBorder(`E${k}`, { right: MED, ...(k === first ? { top: MED } : {}), ...(k === last ? { bottom: MED } : {}) });
-  }
-  addBorder(`F${spR}`, { top: MED, right: MED, left: MED }); addBorder(`F${cfR}`, { bottom: MED, right: MED, left: MED });
 }
 
 /* ---------------- the Schedule ---------------- */

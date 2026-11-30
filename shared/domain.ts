@@ -33,12 +33,30 @@ export interface BudgetLine {
   round?: number;
 }
 
+/** ROUNDING THAT KEEPS THE YEAR (Troy 2026-11-30: "any rounding is set to be to the nearest $10 by default, not $250
+    ever... 3% growth should result in T12 3% growth"): every month on a multiple of `mult`, the year landing on the raw
+    year rounded to the nearest `mult` (largest-remainder: the months closest to rounding up take the spare multiples),
+    so rounding never drifts the year more than half a multiple. `mult` 0 = cents. Pure. */
+export function mroundKeep(raw: number[], mult: number): Months {
+  if (!(mult > 0)) return raw.map((v) => r2(v)) as Months;
+  const units = raw.map((v) => v / mult);
+  const target = Math.round(units.reduce((a, b) => a + b, 0));
+  const out = units.map((u) => Math.floor(u + 1e-9));
+  let left = target - out.reduce((a, b) => a + b, 0);
+  const order = units.map((u, i) => [u - out[i], i] as [number, number]).sort((a, b) => (left > 0 ? b[0] - a[0] : a[0] - b[0]));
+  for (let k = 0; left !== 0 && k < order.length * 4; k++) { const i = order[k % order.length][1]; out[i] += left > 0 ? 1 : -1; left += left > 0 ? -1 : 1; }
+  return out.map((u) => r2(u * mult) || 0) as Months;
+}
+/** The rounding multiple a formula set or template rule carries is at most $10 (Troy 2026-11-30: "not $250 ever"). */
+export const MAX_RULE_MROUND = 10;
+export const ruleMround = (m: number | null | undefined): number => { const v = Number(m) || 0; return v > 0 ? Math.min(v, MAX_RULE_MROUND) : 0; };
+
 /** Apply each line's standing MROUND to its months (the final pipeline step —
     ties run first, so rounding drift shows as small honest variance). */
 export function applyRounding(lines: BudgetLine[]): BudgetLine[] {
   return lines.map((l) => {
     if (!l.round || l.round <= 0) return l;
-    return { ...l, months: l.months.map((v) => r2(Math.round(v / l.round!) * l.round!)) };
+    return { ...l, months: mroundKeep(l.months, l.round) };
   });
 }
 
@@ -866,7 +884,7 @@ export function foldCredits(months: Months, sign: 1 | -1, mult = 0): { months: M
   if (tot * sign <= 0) return { months: zero12(), folded: bad };
   const keep = months.map((v) => (v * sign > 0 ? v : 0));
   const k = tot / sum(keep as Months);
-  const out = keep.map((v) => (mult ? r2(Math.round((v * k) / mult) * mult) : r2(v * k))) as Months;
+  const out = (mult ? mroundKeep(keep.map((v) => v * k), mult) : keep.map((v) => r2(v * k))) as Months;
   if (!mult) {
     const d = r2(tot - sum(out));
     if (d) { let bi = 0; out.forEach((v, i) => { if (Math.abs(v) > Math.abs(out[bi])) bi = i; }); out[bi] = r2(out[bi] + d); }
