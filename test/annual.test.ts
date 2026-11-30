@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { readFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import {
-  generateAnnualLines, regenerateAnnual, defaultAnnualInputs, tiltMonths, COST_DRIFT_DEFAULT, formulaSetFromBudget, applyFormulaSet, formulaOverride, acqTieKeysOf, corpGuidanceLine, mgmtFeeRates, summaryColumn, sumSummaryCols, summaryLabels, stmtCalendar, stmtLastMonth, stmtAnnualized, trailing12, annualizedFromCal,
+  generateAnnualLines, regenerateAnnual, clearRowFormula, defaultAnnualInputs, tiltMonths, COST_DRIFT_DEFAULT, formulaSetFromBudget, applyFormulaSet, formulaOverride, acqTieKeysOf, corpGuidanceLine, mgmtFeeRates, summaryColumn, sumSummaryCols, summaryLabels, stmtCalendar, stmtLastMonth, stmtAnnualized, trailing12, annualizedFromCal,
   refFromCalendar, refColumn, annualBaseline, expirationsFromLeases, CORP_RATES, corpRatesFor, vacancyByMonth, budgetRefLabel, gprStepsForTarget, gprStepsSummary, lagMonths, TURN_EXPENSE_GLS, applyT12Adjust, applySmallT12, contractMonths, flatFeeFromSchedule, guidanceCheck, elevatedInsuranceRate, fitToT12, noiQuarters, qShiftTargets, normalizeGuidance, type TemplateData, type AnnualSources,
   refollowMgmtFee, allocFeeIncome, mgmtFeeFromMatrix,
 } from '../shared/annual.js';
@@ -3274,5 +3274,24 @@ describe('budget tool notes thread (Kara / Riley, 2026-11-23/24)', () => {
     const one = generateAnnualLines(coaList, inputs, { ...src, template: { ...tpl, debt: { ...tpl.debt, principalByGl: undefined } } });
     expect(L(one, '3090').months[0]).toBe(-900);
     expect(L(one, '3080').months[0]).toBe(0);
+  });
+});
+
+describe('reset to engine formula (Troy 2026-11-30: "Cant reset the formula for Management fee if changed")', () => {
+  const actual = synthetic();
+  it("a shape picked on the fee row is cleared, so the fee is back on % of income; the row's % and rounding stay", () => {
+    const b = baseInputs(2026, 10, actual, null, coaList, null, 10);
+    const tpl = { lastActual: { month: 10, year: 2025 }, units: 10, mgmtFee: { actualPct: 0.04, actualFee: 0, actualIncome: 0, matrix: {}, override: null, notes: '' } } as any;
+    const shaped = { ...b, mgmtPct: 0.04, baseline: { ...(b.baseline || {}), glShape: { '6112': 'flat', '6702': 'flat' }, glFit: { '6112': 0.5 }, glGrowth: { '6112': 0.03 }, glMround: { '6112': 10 } } } as any;
+    const gen = (inp: any) => L(generateAnnualLines(coaList, inp, { actual, budget: null, lastMonth: 10, template: tpl }), '6112');
+    expect((gen(shaped).driver as any).method).toBe('baseline');
+    const r = clearRowFormula(shaped, '6112');
+    expect(r.changed).toBe(true);
+    expect((r.inputs.baseline as any).glShape).toEqual({ '6702': 'flat' });   // only this row
+    expect((r.inputs.baseline as any).glFit).toEqual({});
+    expect((r.inputs.baseline as any).glGrowth).toEqual({ '6112': 0.03 });
+    expect((r.inputs.baseline as any).glMround).toEqual({ '6112': 10 });
+    expect((gen(r.inputs).driver as any).method).toBe('mgmtPct');
+    expect(clearRowFormula(r.inputs, '6112').changed).toBe(false);
   });
 });

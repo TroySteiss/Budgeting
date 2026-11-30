@@ -10,7 +10,7 @@ import { parseUwBook, parseUad, parseComparison, parseSellerT12, parsePayrollMod
 import {
   generateAnnualLines, regenerateAnnual, defaultAnnualInputs, copyFormulas, sectionFormulaSource, applyY1Plan, clearY1Plan, y1Check, type Y1Plan, stmtCalendar, trailing12, annualizedFromCal,
   acqCalendarPlan, applyPlanSlice, postedSinceClosing, type AcqHistory, sellerFillT12, dqChain, fitToT12, acqDelinquency, applyT12Adjust, FIXED_ANNUAL_GLS, y1MonthsIn, uwCheck, sinceClosing, contractLine, ACQ_FIT_DEFAULT, TURN_EXPENSE_GLS, expirationsFromLeases, lagMonths, type AcqPlan,
-  refFromCalendar, refColumn, ENGINE_VERSION, changesSince, effectiveRules, followsDefaults, builtinShape, shapeRule, ruleShapeOf, isEngineRule, CORP_RATES, type AnnualRule, budgetRefLabel, formulaSetFromBudget, applyFormulaSet, formulaOverride, formulaSetGls, corpGuidanceLine, scalePlanLines, taxFloor, uwDqBundle, fillCalMonths, mgmtFeeOnIncome, mgmtFeeRates, vacancyMonthOverride, fillDeadMonths, capUtilityRecovery, timingDefaultsFromRules, flatFeeBilling, applyShapeFrom, summaryColumn, summaryLabels, type SummaryCol, type FormulaSet, type TemplateData, type StmtData, type AnnualSources, gprStepsForTarget, gprStepsSummary, FLAT_FEE_PROPERTIES, ALLOC_OUT_DEFAULTS, allocOutFor, guidanceCheck, DEFAULT_GUIDANCE, normalizeGuidance, elevatedInsuranceRate, type BudgetGuidance, noiQuarters, refollowMgmtFee, spikeShare, isFyBudgetStmt } from '../shared/annual.js';
+  refFromCalendar, refColumn, ENGINE_VERSION, changesSince, effectiveRules, followsDefaults, builtinShape, shapeRule, ruleShapeOf, isEngineRule, CORP_RATES, type AnnualRule, budgetRefLabel, formulaSetFromBudget, applyFormulaSet, formulaOverride, formulaSetGls, corpGuidanceLine, scalePlanLines, taxFloor, uwDqBundle, fillCalMonths, mgmtFeeOnIncome, mgmtFeeRates, vacancyMonthOverride, fillDeadMonths, capUtilityRecovery, timingDefaultsFromRules, flatFeeBilling, applyShapeFrom, summaryColumn, summaryLabels, type SummaryCol, type FormulaSet, type TemplateData, type StmtData, type AnnualSources, gprStepsForTarget, gprStepsSummary, FLAT_FEE_PROPERTIES, ALLOC_OUT_DEFAULTS, allocOutFor, guidanceCheck, DEFAULT_GUIDANCE, normalizeGuidance, elevatedInsuranceRate, type BudgetGuidance, noiQuarters, refollowMgmtFee, spikeShare, isFyBudgetStmt, clearRowFormula } from '../shared/annual.js';
 import { loadAnnualRules } from './annual-rules.js';
 import { reviewCell, normalizeReviewRules, DEFAULT_REVIEW_RULES, REVIEW_KINDS, REVIEW_FIX_KINDS, type ReviewRule, type ReviewResult } from '../shared/review.js';
 import { planApply, refileReviewLine, type ApplyRow, type ApplyPlan } from '../shared/reviewApply.js';
@@ -2281,6 +2281,17 @@ router.put('/budgets/:id/lines/:gl', h(async (req, res) => {
     if (!wasOverride || Array.isArray(prev.hard) || smoothed) (existing.driver as any).hard = [...new Set<number>([...(wasOverride && Array.isArray(prev.hard) ? prev.hard : []), ...changed])].sort((a, b) => a - b);
   }
   if (typeof override === 'boolean') existing.override = override;
+  /* RESET TO ENGINE FORMULA (Troy 2026-11-30: "Cant reset the formula for Management fee if changed"): back to the
+     engine's own formula means the formula picked on this row goes too — its shape (T12 / 12, same month...), its fit to
+     T12 and a curve borrowed from another GL — not only the hand-typed flag. A row shape kept the fee on that shape
+     instead of % of income. The row's typed increase % and rounding are separate knobs and stay. */
+  if (req.body?.reset === true) {
+    existing.override = false;
+    const { revised: _r, hard: _h, ...d0 } = (existing.driver || {}) as any;
+    existing.driver = d0;
+    const cr = clearRowFormula(lb.budget.inputs || {}, gl);
+    if (cr.changed) { await query('update budgets set inputs=$2, updated_at=now() where id=$1', [id, JSON.stringify(cr.inputs)]); lb.budget.inputs = cr.inputs; }
+  }
   if (typeof note === 'string') existing.note = note;
   if (driver) existing.driver = driver;
   await query(

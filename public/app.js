@@ -5781,7 +5781,7 @@ function openRowTools(b, gl, anchorBtn) {
     ${line && line.months.some((v) => v) && !(line.driver && line.driver.method === 'contract') ? `<button data-act="smooth" title="Gentle: only the months that are wrong move. A spike gives its excess to the low months next to it and a credit month is netted against the nearest high month; ordinary months are not touched. A line with nothing wrong is left alone unless you ask for a light pass. No negative months; every month rounded to $5, so the total can move by a few dollars. The line keeps its formula chip and gains a SMOOTH chip.">${dot('drv-t12', 'smooth')}Smooth missed bills — spikes into surrounding months</button>` : ''}
     ${line && (line.driver || {}).method === 'recovery' ? `<button data-act="recmap" title="Pick exactly which utility expense lines this reimbursement recovers (recovery % × their prior month). Claims are exclusive — a line you take here is released by whichever reim had it.">${dot('drv-t12', 'recmap')}Edit what this reim recovers…</button>` : ''}
     ${((S.bv.sellerT12 || []).length || hasComp) ? `<button data-act="wavg" title="Troy's distribution formula: each month = (2×that month + prior + next)/4 of the source actuals, × (1+growth), MROUND to a multiple">${dot('drv-comp', 'wavg')}Weighted avg distribution (1-2-1) × growth → MROUND…</button>` : ''}
-    <button data-act="reset">${dot('drv-uw', 'reset')}Reset to engine formula (clear override)</button>`;
+    <button data-act="reset" title="Back to the engine's own formula: clears hand-typed months and any formula picked on this row (shape, fit to T12, a borrowed curve). The row's increase % and rounding stay.">${dot('drv-uw', 'reset')}Reset to engine formula (clear override)</button>`;
   const r = anchorBtn.getBoundingClientRect();
   menu.style.left = `${r.left + window.scrollX}px`;
   menu.style.top = `${r.bottom + window.scrollY + 2}px`;
@@ -5956,7 +5956,8 @@ Apply a light overall smoothing anyway? (each month moves half way toward the av
     }
     if (act === 'reset') {
       pushUndo();
-      S.bv = await PUT(`/budgets/${b.id}/lines/${gl}`, { override: false });
+      // reset also drops a formula picked on this row (Troy 2026-11-30: the management fee stayed on a row shape)
+      S.bv = await PUT(`/budgets/${b.id}/lines/${gl}`, { override: false, reset: true });
       // a typed first month on loss to lease / GPR is part of the override: reset clears it too (Kara 2026-11-23:
       // "the 'reset to engine' button doesn't work")
       if (gl === '5003' && inp.ltl && inp.ltl.month0 != null) S.bv = await PUT(`/budgets/${b.id}`, { inputs: { ltl: { ...inp.ltl, month0: null } } });

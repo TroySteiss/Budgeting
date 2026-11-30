@@ -1206,6 +1206,20 @@ export function followsDefaults(inputs: BudgetInputs | null | undefined): boolea
 }
 /** Is this GL's formula the engine's own business (corporate rate, fee, payroll, a deliberate zero)? */
 export const isEngineRule = (r: AnnualRule | null | undefined): boolean => !!r && ENGINE_RULE.has(r.method);
+/** RESET TO ENGINE FORMULA (Troy 2026-11-30: "Cant reset the formula for Management fee if changed"): the inputs with
+    the formula picked on one row taken away — its shape, its fit to T12 (and toward-flat) and a curve borrowed from
+    another GL. The row's typed increase % and rounding are separate knobs and stay. `changed` = anything was removed. */
+export function clearRowFormula(inputs: BudgetInputs, gl: string): { inputs: BudgetInputs; changed: boolean } {
+  const inp: any = { ...(inputs || {}) };
+  const bl: any = { ...(inp.baseline || {}) };
+  let changed = false;
+  for (const k of ['glShape', 'glFit', 'glFitTo']) {
+    if (bl[k] && bl[k][gl] != null) { bl[k] = { ...bl[k] }; delete bl[k][gl]; changed = true; }
+  }
+  if (changed) inp.baseline = bl;
+  if (inp.shapeFromGl && inp.shapeFromGl[gl]) { inp.shapeFromGl = { ...inp.shapeFromGl }; delete inp.shapeFromGl[gl]; changed = true; }
+  return { inputs: inp as BudgetInputs, changed };
+}
 export function effectiveRules(inputs: BudgetInputs, fallback: Record<string, AnnualRule> | null, defaults: Record<string, AnnualRule> | null | undefined): Record<string, AnnualRule> {
   const base = ((inputs.rules as Record<string, AnnualRule> | undefined) ?? fallback ?? {});
   if (!defaults || !Object.keys(defaults).length || !followsDefaults(inputs)) return base;
