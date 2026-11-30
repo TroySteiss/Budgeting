@@ -1373,6 +1373,14 @@ function uwReturnsOf(u: any): any {
 /** A new acquisition's scorecard (Troy 2026-11-12: "an annualized T12 means nothing"): the budget against the UW for
     the calendar year, Year-1 NOI, cash-on-cash weighted between UW Years 1 and 2 by months, and NOI posted since
     closing vs the plan (shared/annual.ts uwCheck). Replaces the T12 guidance for a budget whose year runs off its plan. */
+/** The budget's guidance scorecard, as its Guidance panel shows it: a plan-run acquisition's UW scorecard, else the T12
+    guidance (shared/annual.ts guidanceCheck). Also read by the summary email (Troy 2026-11-30). */
+function budgetGuide(lb: LoadedBudget, lines: BudgetLine[]) {
+  if (!lb.annual) return null;
+  if (acqPlanOn(lb.budget.inputs, lb.y1Plan)) return uwGuide(lb, lines);
+  return guidanceCheck({ lines, coaList: lb.coa, t12: lb.actualCal, cyBudget: lb.fyBudget?.rawCal ?? lb.budgetCal, lastMonth: lb.lastMonth || 10,
+    startMonth: Number(lb.budget.inputs?.startMonth) || 1, units: Number(lb.budget.inputs?.units) || 0, capital: Number(lb.budget.inputs?.capital) || 0, guidance: lb.guidance, insurancePerUnit: uwInsuranceRate(lb) });
+}
 function uwGuide(lb: LoadedBudget, lines: BudgetLine[]) {
   const plan = lb.y1Plan!; const year = Number(lb.budget.year);
   const h = acqHistoryOf(plan, lb.actualCal, lb.t12End, lb.acquisition?.start);
@@ -1620,8 +1628,7 @@ function budgetView(lb: LoadedBudget) {
     // the exec team's 2027 guidance as a scorecard: growth vs the October T12, NOI vs the current budget,
     // March vs October rental income, insurance / taxes / payroll / SP (shared/annual.ts guidanceCheck)
     // a new acquisition's year runs off its plan: the UW scorecard, not the T12 guidance (Troy 2026-11-12)
-    guide: lb.annual ? (acqPlanOn(lb.budget.inputs, lb.y1Plan) ? uwGuide(lb, lines) : guidanceCheck({ lines, coaList: lb.coa, t12: lb.actualCal, cyBudget: lb.fyBudget?.rawCal ?? lb.budgetCal, lastMonth: lb.lastMonth || 10,
-      startMonth: start, units: Number(lb.budget.inputs?.units) || 0, capital: Number(lb.budget.inputs?.capital) || 0, guidance: lb.guidance, insurancePerUnit: uwInsuranceRate(lb) })) : null,
+    guide: budgetGuide(lb, lines),
     guidance: lb.guidance,
     // the site's own UW insurance $/unit (the insurance target when above the guidance rate)
     uwInsurance: uwInsuranceRate(lb),
@@ -3674,6 +3681,9 @@ const summaryEmailRoute = h(async (req, res) => {
     dist: distQ,
     fee: { pct: Number(inputs.mgmtPct || feeD.pct || 0), byQuarter: Array.isArray(feeD.byQuarter) ? feeD.byQuarter : null },
     sp, taxBasis, sender: sender ? { name: sender.name, title: sender.title, email: sender.email } : null,
+    // every guidance line item, as the budget's Guidance panel shows it (Troy 2026-11-30: "touch on all of the guidance
+    // line items in the email to Andy")
+    guide: (() => { const g = budgetGuide(lb, lines); return g && Array.isArray((g as any).items) ? { items: (g as any).items, spreadMax: normalizeGuidance(lb.guidance as any).spreadMax } : null; })(),
   }, { imageCid: png ? 'budget-summary@nd-budget-tool' : null, imageWidth: png ? pngW : undefined });
   const wb = await buildReviewWorkbook(reviewArgs(lb, prop, compName));
   await captureExportPoint(lb, req.session.username || '');
