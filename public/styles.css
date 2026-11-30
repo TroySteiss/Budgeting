@@ -874,3 +874,6 @@ table.irtbl tr.refrow td.irref { padding-left: 22px; white-space: nowrap; font-s
 .ir-tw { cursor: pointer; color: var(--dim); display: inline-block; width: 1em; }
 .ir-tw:hover { color: var(--accent); }
 button.chip.hist-all.on { color: var(--accent); border-color: var(--accent); }
+/* the review's "Rounding only" group (old MROUND → $10): folded under the real changes */
+details.rc-round { margin-top: 8px; border-top: 1px dashed var(--line); padding-top: 6px; font-size: 12.5px; }
+details.rc-round > summary { cursor: pointer; }

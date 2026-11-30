@@ -2432,8 +2432,10 @@ router.post('/budgets-recalc', h(async (req, res) => {
     const rv = recalcReview(lb.lines, built.lines);
     // each moving line's reference rows (the budget grid's per-GL dropdown: prior T12, CY budget), for its months view
     const refs = dryRun ? histRefs(lb, rv.rows.map((x) => x.gl)) : null;
-    const top = rv.rows.slice(0, 3).map((x) => ({ gl: x.gl, d: r2(sum(x.after) - sum(x.before)) }));
-    out.push({ id, code: String(lb.budget.property_code).toUpperCase(), year: Number(lb.budget.year), type: lb.annual ? 'annual' : 'acquisition', lines: rv.rows.length, noiBefore: rv.noi.before, noiAfter: rv.noi.after, top,
+    // a line only re-rounded (old MROUND → $10) is counted apart, not as a line that moves
+    const real = rv.rows.filter((x) => !x.rounding);
+    const top = real.slice(0, 3).map((x) => ({ gl: x.gl, d: r2(sum(x.after) - sum(x.before)) }));
+    out.push({ id, code: String(lb.budget.property_code).toUpperCase(), year: Number(lb.budget.year), type: lb.annual ? 'annual' : 'acquisition', lines: real.length, rounding: rv.rows.length - real.length, noiBefore: rv.noi.before, noiAfter: rv.noi.after, top,
                stale: lb.budget.calc_version !== ENGINE_VERSION,
                ...(dryRun ? { rows: rv.rows, refs, income: rv.income, expense: rv.expense, monthLabels: monthLabels(Number(lb.budget.year), Number(lb.budget.inputs?.startMonth) || 1) } : {}) });
     if (!dryRun && rv.rows.length) {
@@ -2733,12 +2735,13 @@ router.post('/budgets/:id/copy-formulas', h(async (req, res) => {
     }
     const built = buildLines({ ...t, budget: { ...t.budget, inputs } }, inputs, t.lines);
     const before = new Map(t.lines.map((l) => [l.gl_code, l]));
-    const moved = built.lines.filter((l) => { const o = before.get(l.gl_code); return !o ? l.months.some((v) => v) : o.months.some((v, i) => Math.abs(v - l.months[i]) >= 0.005); }).length;
+    const rvAll = recalcReview(t.lines, built.lines);
+    const moved = rvAll.rows.filter((x) => !x.rounding).length, rounding = rvAll.rows.length - moved;
     const locked = gls.filter((gl) => before.get(gl)?.override).length;
-    Object.assign(row, { formulas: changed.length, lines: moved, locked, noiBefore: noiOf(t.lines), noiAfter: noiOf(built.lines), stale: t.budget.calc_version !== ENGINE_VERSION });
+    Object.assign(row, { formulas: changed.length, lines: moved, rounding, locked, noiBefore: noiOf(t.lines), noiAfter: noiOf(built.lines), stale: t.budget.calc_version !== ENGINE_VERSION });
     // the preview lists every line that moves, as the Recalc review (Troy 2026-11-30: "it should preview before I apply it")
     if (dryRun) {
-      const rv = recalcReview(t.lines, built.lines);
+      const rv = rvAll;
       Object.assign(row, { rows: rv.rows, income: rv.income, expense: rv.expense, refs: histRefs(t, rv.rows.map((x) => x.gl)),
         monthLabels: monthLabels(Number(t.budget.year), Number(t.budget.inputs?.startMonth) || 1) });
     }

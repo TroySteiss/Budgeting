@@ -1555,12 +1555,30 @@ export interface RecalcReviewRow {
   methodAfter: string;
   /** hand-typed (locked) line: a recalculation keeps its months, so it only shows here if something else moved it */
   override: boolean;
+  /** nothing about the line's formula changed but its rounding multiple (the old $50-$300 MROUND going to $10): the
+      review folds these away from the real changes */
+  rounding?: boolean;
 }
 export interface RecalcReview {
   rows: RecalcReviewRow[];
   income: { before: number; after: number };
   expense: { before: number; after: number };
   noi: { before: number; after: number };
+}
+/* ROUNDING-ONLY MOVES (Troy 2026-11-30: "a bunch of previously applied WAVG formula cards carrying the old mrounds. That
+   shows as a 'change' when I reset it"): the same formula (every driver field equal but the multiple), a rounding
+   multiple on the line (changed, or the same one re-rounded to keep the year), and no month moving by more than the
+   larger multiple — the line is only re-rounded. */
+export function roundingOnly(o: BudgetLine, n: BudgetLine, before: number[], after: number[]): boolean {
+  const { mult: mb, ...db } = (o.driver || {}) as any, { mult: ma, ...da } = (n.driver || {}) as any;
+  const xb = Number(mb) || 0, xa = Number(ma) || 0;
+  // the same multiple counts too when it is a real one: months re-rounded so the year keeps its growth (mroundKeep)
+  if ((xb === xa && !(xa > 0)) || !!o.override !== !!n.override) return false;
+  // key order does not count, at any depth (a saved driver comes back from Postgres jsonb with its keys reordered)
+  const canon = (v: any): any => (Array.isArray(v) ? v.map(canon) : v && typeof v === 'object' ? Object.keys(v).sort().map((k) => [k, canon(v[k])]) : v);
+  if (JSON.stringify(canon(db)) !== JSON.stringify(canon(da))) return false;
+  const lim = Math.max(xb, xa, 1) + 0.005;
+  return before.every((v, i) => Math.abs(v - after[i]) <= lim);
 }
 export function recalcReview(beforeLines: BudgetLine[], afterLines: BudgetLine[]): RecalcReview {
   const b = new Map(beforeLines.map((l) => [l.gl_code, l]));
@@ -1571,7 +1589,8 @@ export function recalcReview(beforeLines: BudgetLine[], afterLines: BudgetLine[]
     const before = (o?.months || zero12()).map((v) => Number(v) || 0);
     const after = (n?.months || zero12()).map((v) => Number(v) || 0);
     if (!before.some((v, i) => Math.abs(v - after[i]) >= 0.005)) continue;
-    rows.push({ gl, before, after, methodBefore: String(o?.driver?.method || ''), methodAfter: String(n?.driver?.method || ''), override: !!(n || o)?.override });
+    rows.push({ gl, before, after, methodBefore: String(o?.driver?.method || ''), methodAfter: String(n?.driver?.method || ''), override: !!(n || o)?.override,
+      ...(o && n && roundingOnly(o, n, before, after) ? { rounding: true } : {}) });
   }
   rows.sort((x, y) => Math.abs(sum(y.after) - sum(y.before)) - Math.abs(sum(x.after) - sum(x.before)) || x.gl.localeCompare(y.gl));
   const tot = (lines: BudgetLine[]) => rollup(new Map(lines.map((l) => [l.gl_code, l.months])));

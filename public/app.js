@@ -3377,8 +3377,18 @@ const rcDelta = (v) => (Math.abs(v) < 0.5 ? '—' : `${v > 0 ? '+' : '−'}$${mo
 /** rows: [{gl, before, after, methodBefore, methodAfter, override, driverBefore?, driverAfter?}]; labels: 12 month headers;
     chips: show the formula chip (the budget's own page only: chips read the open budget); hist: the budget's reference
     months ({ t12, budget }) for the dropdown */
+/* lines only re-rounded (the old $50-$300 MROUND moving to $10: Troy 2026-11-30, "carrying the old mrounds. That shows as
+   a 'change'") fold into their own group under the real changes */
+const rcReal = (rows) => (rows || []).filter((x) => !x.rounding);
+const rcRounding = (rows) => (rows || []).filter((x) => x.rounding);
 function recalcRowsHtml(rows, labels, chips, hist) {
-  if (!rows.length) return '<p class="muted" style="margin:6px 0">No line moves.</p>';
+  const real = rcReal(rows), rnd = rcRounding(rows);
+  if (!real.length && !rnd.length) return '<p class="muted" style="margin:6px 0">No line moves.</p>';
+  const yrs = rnd.reduce((a, x) => a + Math.abs(sumM(x.after) - sumM(x.before)), 0);
+  return `${real.length ? recalcRowsTable(real, labels, chips, hist, 0) : '<p class="muted" style="margin:6px 0">No formula change moves a line.</p>'}
+    ${rnd.length ? `<details class="rc-round"><summary><b>Rounding only: ${rnd.length} line${rnd.length === 1 ? '' : 's'}</b> <span class="muted">— same formula, the old MROUND multiple now $10; each month moves by less than the old multiple (${rcUsd(yrs)} across their years)</span></summary>${recalcRowsTable(rnd, labels, chips, hist, real.length)}</details>` : ''}`;
+}
+function recalcRowsTable(rows, labels, chips, hist, k0) {
   const chip = (x, side) => {
     if (!chips) return '';
     try {
@@ -3386,7 +3396,8 @@ function recalcRowsHtml(rows, labels, chips, hist) {
       return `<span class="drv ${m.cls}" title="${esc(m.label)}">${esc(m.tag)}</span>`;
     } catch { return ''; }
   };
-  const body = rows.map((x, k) => {
+  const body = rows.map((x, ki) => {
+    const k = k0 + ki;
     const yb = sumM(x.before), ya = sumM(x.after);
     const moved = x.before.filter((v, i) => Math.abs(v - x.after[i]) >= 0.5).length;
     const fx = x.methodBefore !== x.methodAfter
@@ -3437,15 +3448,15 @@ async function openRecalcReview(b) {
     ? `<p class="muted" style="font-size:12px; margin:4px 0 8px">On today's formulas (${esc(r.engineVersion)}): anything below moves because an input, a default, a contract or an upload changed since it was last calculated${r.calcAt ? ` (${esc(new Date(r.calcAt).toLocaleString())})` : ''}.</p>`
     : `<details class="rc-why" ${ch.list.length <= 4 ? 'open' : ''}><summary><b>Formula updates since this budget was built</b> <span class="muted">(${ch.list.length}${ch.older ? '+' : ''}; built on ${esc(r.calcVersion || 'an untracked version')}, now ${esc(r.engineVersion)}. Changed inputs, defaults and contracts can move lines too.)</span></summary>
         <ul>${ch.list.map((c) => `<li><span class="muted">${esc(c.v)}</span> ${esc(c.what)}</li>`).join('')}${ch.older ? '<li class="muted">… and earlier changes, from before notes were kept</li>' : ''}</ul></details>`;
-  const n = r.rows.length;
+  const n = rcReal(r.rows).length, nr = rcRounding(r.rows).length;
   dlg.innerHTML = `<h2>Recalculate ${name} — review</h2>
     <p class="muted" style="font-size:12px; margin:0 0 6px">Nothing is saved yet. Every formula re-runs on today's defaults and inputs; hand-typed months stay. Click a line for its twelve months.</p>
     ${why}
-    <div class="rc-sum"><b>${n} line${n === 1 ? '' : 's'} move${n === 1 ? 's' : ''}</b>${rcTotals(r)}</div>
+    <div class="rc-sum"><b>${n} line${n === 1 ? '' : 's'} move${n === 1 ? 's' : ''}</b>${nr ? ` <span class="muted">+ ${nr} rounding only</span>` : ''}${rcTotals(r)}</div>
     <div style="max-height:56vh; overflow:auto; margin-top:6px">${recalcRowsHtml(r.rows, S.bv.monthLabels || MONTHS, true, S.bv.hist)}</div>
     <div class="row" style="justify-content:space-between; margin-top:10px">
-      <span class="muted" style="font-size:11.5px">${n ? 'One Undo puts every line back.' : stale ? 'Saving only records that it is on today\'s formulas.' : ''}</span>
-      <span><button class="btn sub" id="rr-x">${n || stale ? 'Cancel' : 'Close'}</button>${n || stale ? ` <button class="btn" id="rr-go">${n ? 'Recalculate &amp; save' : 'Mark as on today\'s formulas'}</button>` : ''}</span>
+      <span class="muted" style="font-size:11.5px">${n || nr ? 'One Undo puts every line back.' : stale ? 'Saving only records that it is on today\'s formulas.' : ''}</span>
+      <span><button class="btn sub" id="rr-x">${n || nr || stale ? 'Cancel' : 'Close'}</button>${n || nr || stale ? ` <button class="btn" id="rr-go">${n || nr ? 'Recalculate &amp; save' : 'Mark as on today\'s formulas'}</button>` : ''}</span>
     </div>`;
   wireRecalcRows(dlg);
   dlg.querySelector('#rr-x').addEventListener('click', () => dlg.close());
@@ -3457,7 +3468,7 @@ async function openRecalcReview(b) {
       pushUndo();
       S.bv = await POST(`/budgets/${b.id}/recalc`);
       dlg.close(); render();
-      if (n) toastMsg(`Recalculated: ${n} line${n === 1 ? '' : 's'} moved. Undo puts them back.`);
+      if (n || nr) toastMsg(`Recalculated: ${n} line${n === 1 ? '' : 's'} moved${nr ? `, ${nr} re-rounded to $10` : ''}. Undo puts them back.`);
     } catch (e) { go.disabled = false; go.textContent = label; alert(e.message || String(e)); }
   });
 }
@@ -3478,7 +3489,7 @@ async function openRecalcMany(ids) {
         ${r.budgets.map((x) => {
           const p = byId.get(x.id) || x;
           const open = (p.rows || []).length > 0;
-          return `<tr class="${open ? 'rc-bud' : ''}" data-rcb="${x.id}" ${open ? 'title="Click for every line that moves"' : ''}><td>${open ? '<span class="rc-tw">▸</span> ' : ''}${esc(x.code)} ${x.year}${x.type === 'annual' ? '' : ' <span class="muted">Y1</span>'}${p.stale ? ' <span class="muted" title="Built on older formulas">· older formulas</span>' : ''}</td><td>${x.lines}</td><td>${money(x.noiBefore)}</td><td>${money(x.noiAfter)}</td><td style="white-space:nowrap">${rcDelta(x.noiAfter - x.noiBefore)}</td><td class="muted" style="font-size:11.5px">${x.top.map((t) => `${t.gl} ${esc(glName(t.gl).slice(0, 18))} ${rcDelta(t.d)}`).join(' · ')}</td></tr>
+          return `<tr class="${open ? 'rc-bud' : ''}" data-rcb="${x.id}" ${open ? 'title="Click for every line that moves"' : ''}><td>${open ? '<span class="rc-tw">▸</span> ' : ''}${esc(x.code)} ${x.year}${x.type === 'annual' ? '' : ' <span class="muted">Y1</span>'}${p.stale ? ' <span class="muted" title="Built on older formulas">· older formulas</span>' : ''}</td><td>${x.lines}${x.rounding ? ` <span class="muted" title="Same formula, re-rounded from the old MROUND to $10">+ ${x.rounding} rounding</span>` : ''}</td><td>${money(x.noiBefore)}</td><td>${money(x.noiAfter)}</td><td style="white-space:nowrap">${rcDelta(x.noiAfter - x.noiBefore)}</td><td class="muted" style="font-size:11.5px">${x.top.map((t) => `${t.gl} ${esc(glName(t.gl).slice(0, 18))} ${rcDelta(t.d)}`).join(' · ')}</td></tr>
             ${open ? `<tr class="rc-budlines" data-rcbl="${x.id}" hidden><td colspan="6"><div class="rc-sum" style="margin:2px 0 6px">${rcTotals({ income: p.income, expense: p.expense, noi: { before: p.noiBefore, after: p.noiAfter } })}</div>${recalcRowsHtml(p.rows, p.monthLabels || MONTHS, false, p.refs)}</td></tr>` : ''}`;
         }).join('')}</table></div>` : '<span class="muted">Working…</span>'}
       <div class="err" id="rc-err"></div>
@@ -3625,7 +3636,7 @@ function openCopyFormulasOut(b) {
           if (x.skipped) return `<tr><td>${esc(x.code)} ${x.year}</td><td colspan="6" class="muted">skipped — ${esc(x.skipped)}</td></tr>`;
           const p = byId.get(x.id) || x;
           const open = (p.rows || []).length > 0;
-          return `<tr class="${open ? 'rc-bud' : ''}" data-rcb="${x.id}" ${open ? 'title="Click for every line that moves"' : ''}><td>${open ? '<span class="rc-tw">▸</span> ' : ''}${esc(x.code)} ${x.year}</td><td>${x.formulas}</td><td>${x.lines}</td><td>${money(x.noiBefore)}</td><td>${money(x.noiAfter)}</td><td>${d(x.noiAfter - x.noiBefore)}</td><td class="muted">${[x.locked ? `${x.locked} hand-typed line${x.locked === 1 ? '' : 's'} left alone` : '', x.stale ? 'was due a recalculation, so the change includes that' : ''].filter(Boolean).join('; ')}</td></tr>
+          return `<tr class="${open ? 'rc-bud' : ''}" data-rcb="${x.id}" ${open ? 'title="Click for every line that moves"' : ''}><td>${open ? '<span class="rc-tw">▸</span> ' : ''}${esc(x.code)} ${x.year}</td><td>${x.formulas}</td><td>${x.lines}${x.rounding ? ` <span class="muted" title="Same formula, re-rounded from the old MROUND to $10">+ ${x.rounding} rounding</span>` : ''}</td><td>${money(x.noiBefore)}</td><td>${money(x.noiAfter)}</td><td>${d(x.noiAfter - x.noiBefore)}</td><td class="muted">${[x.locked ? `${x.locked} hand-typed line${x.locked === 1 ? '' : 's'} left alone` : '', x.stale ? 'was due a recalculation, so the change includes that' : ''].filter(Boolean).join('; ')}</td></tr>
             ${open ? `<tr class="rc-budlines" data-rcbl="${x.id}" hidden><td colspan="7"><div class="rc-sum" style="margin:2px 0 6px">${rcTotals({ income: p.income, expense: p.expense, noi: { before: p.noiBefore, after: p.noiAfter } })}</div>${recalcRowsHtml(p.rows, p.monthLabels || MONTHS, false, p.refs)}</td></tr>` : ''}`;
         }).join('')}</table></div>` : ''}
       ${r.sets.length ? `<div style="margin-top:6px">Saved sets: ${r.sets.map((x) => `${esc(x.name)} (${x.formulas} formula${x.formulas === 1 ? '' : 's'})`).join(' · ')}</div>` : ''}`;
@@ -6632,7 +6643,7 @@ function fcReplay(bv, gl, d) {
     else why = d.basis === 'budget' ? 'no current-year budget for this GL on this budget' : `no seller line named "${d.name || '?'}" on this budget's T12`;
   } else if (d.method === 't12curve') {
     const row = d.basis === 'budget' ? fcBudgetRow(bv, gl) : fcFindSeller(bv, d.name);
-    if (row) res = fcT12Curve(bv, tinp, row, d.pct || 0, d.shape, gl, d.mult || 0, d.weights || null);
+    if (row) res = fcT12Curve(bv, tinp, row, d.pct || 0, d.shape, gl, Math.min(d.mult || 0, 10), d.weights || null);   // an old MROUND is held to $10
     else why = `no seller line named "${d.name || '?'}" on this budget's T12`;
   } else if (d.method === 'linkLine') {
     // live on the server: seed the months from this budget's own source line
@@ -6656,7 +6667,7 @@ function fcReplay(bv, gl, d) {
       row = rows.find((r) => r.srcType === 'comp' && r.glCode === glCode);
       if (!row) why = `no Minot comp line ${glCode || '?'} on this budget`;
     }
-    if (row) res = fcWavg(bv, tinp, row, d.pct || 0, d.mult || 0);
+    if (row) res = fcWavg(bv, tinp, row, d.pct || 0, Math.min(d.mult || 0, 10));   // an old MROUND is held to $10 (Troy 2026-11-30)
   } else why = `unknown formula ${d.method || '?'}`;
   return { res, why };
 }

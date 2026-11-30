@@ -57,3 +57,35 @@ describe('ENGINE_CHANGES', () => {
     expect(changesSince('2026-11-10a').older).toBe(true);
   });
 });
+
+describe('rounding-only moves (Troy 2026-11-30: "previously applied WAVG formula cards carrying the old mrounds")', () => {
+  const withDrv = (gl: string, months: Months, driver: Record<string, unknown>): BudgetLine =>
+    ({ gl_code: gl, months, driver: driver as any, override: false, note: '' } as BudgetLine);
+  it('same formula, multiple $250 → $10, months within the old multiple: flagged rounding, not a real change', () => {
+    const b = withDrv('6604', [250, 500, 250, 500, 250, 500, 250, 500, 250, 500, 250, 500] as Months, { method: 'baseline', shape: 'wavg', pct: 0.05, mult: 250, base: 4000 });
+    const a = withDrv('6604', [310, 430, 300, 440, 320, 420, 310, 430, 300, 440, 320, 430] as Months, { method: 'baseline', shape: 'wavg', pct: 0.05, mult: 10, base: 4000 });
+    const r = recalcReview([b], [a]);
+    expect(r.rows).toHaveLength(1);
+    expect(r.rows[0].rounding).toBe(true);
+  });
+  it('a formula that changed too (another %, another shape) is a real change', () => {
+    const b = withDrv('6604', flat(500), { method: 'baseline', shape: 'wavg', pct: 0.05, mult: 250 });
+    const a = withDrv('6604', flat(510), { method: 'baseline', shape: 'wavg', pct: 0.07, mult: 10 });
+    expect(recalcReview([b], [a]).rows[0].rounding).toBeUndefined();
+    const a2 = withDrv('6604', flat(510), { method: 'baseline', shape: 'flat', pct: 0.05, mult: 10 });
+    expect(recalcReview([b], [a2]).rows[0].rounding).toBeUndefined();
+  });
+  it('same multiple but the months moved (new data): a real change', () => {
+    const b = withDrv('6604', flat(500), { method: 'baseline', shape: 'wavg', pct: 0.05, mult: 10 });
+    const a = withDrv('6604', flat(520), { method: 'baseline', shape: 'wavg', pct: 0.05, mult: 10 });
+    expect(recalcReview([b], [a]).rows[0].rounding).toBeUndefined();
+  });
+});
+describe('rounding-only: key order', () => {
+  it('a nested driver object with its keys reordered (as Postgres returns it) is still the same formula', () => {
+    const mk = (months: Months, driver: Record<string, unknown>): BudgetLine => ({ gl_code: '6614', months, driver: driver as any, override: false, note: '' } as BudgetLine);
+    const b = mk(flat(500), { method: 'baseline', shape: 'actual', mult: 250, billSmooth: { filled: [], refill: 0, spread: [{ to: [9], from: 10, amount: 1 }] } });
+    const a = mk(flat(510), { billSmooth: { spread: [{ from: 10, to: [9], amount: 1 }], filled: [], refill: 0 }, mult: 10, shape: 'actual', method: 'baseline' });
+    expect(recalcReview([b], [a]).rows[0].rounding).toBe(true);
+  });
+});
