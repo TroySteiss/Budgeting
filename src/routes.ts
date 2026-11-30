@@ -24,7 +24,7 @@ import {
   calendarSlice, monthLabels, applyRounding, zero12, r2, sum, rollup, rotate12, CURVES, WAGE_GLS, type Lease, type SellerUtilRow,
   actualizeFromComparison, applyActuals, injectPreStartActuals, ownershipIndexOf, actualKey, parseActualKey, type ActualizedMonth,
   calYearOf, calMonthOf,
- companionNoiOf, recalcReview,
+ companionNoiOf, recalcReview, draftChangedMonths, stillChanging,
 } from '../shared/domain.js';
 
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 50 * 1024 * 1024 } });
@@ -190,7 +190,9 @@ router.get('/state', h(async (_req, res) => {
       refLabel,
       guide,
       // an imported draft still held for its GL-by-GL review: GLs waiting (+1 for a capital change) — the dashboard's note
-      importWaiting: (b.inputs?.importReview?.rows?.length || 0) + (b.inputs?.importReview?.capital ? 1 : 0),
+      // (only rows that still change something against the budget as it stands, as on the review itself)
+      importWaiting: (b.inputs?.importReview?.rows?.length ? liveReviewRows(b.inputs.importReview.rows, ls.map((l: any) => ({ gl_code: l.gl_code, months: (l.months as any[]).map(Number) })) as BudgetLine[]).length : 0)
+        + (b.inputs?.importReview?.capital ? 1 : 0),
     };
     delete b.inputs;   // keep /state light
   }
@@ -3835,12 +3837,13 @@ async function draftChanges(lb: LoadedBudget, parsed: ReviewDraft, filename: str
   // months closed to actuals are not plan months
   const actIdx = closedMonthIdx(lb);
   const byGl = new Map(lb.lines.map((l) => [l.gl_code, l]));
+  // what the budget has now: a month the file shares with it changes nothing (Troy 2026-11-30)
+  const nowBy = new Map(effectiveLines(lb).map((l) => [l.gl_code, l.months]));
   const out = new Map<string, ImportReviewRow>();
   for (const [gl, m] of Object.entries(parsed.glMonths)) {
     const a = lb.coaMap.get(gl);
     if (!a || a.kind !== 'detail') continue;
-    const b0 = base[gl] || [];
-    const typed = m.map((v, i) => (!actIdx.has(i) && Math.abs((Number(v) || 0) - (Number(b0[i]) || 0)) >= 0.01 ? i : -1)).filter((i) => i >= 0);
+    const typed = draftChangedMonths(m, base[gl], nowBy.get(gl), actIdx);
     if (!typed.length) continue;
     out.set(gl, { gl, months: m.map((v) => r2(Number(v) || 0)), typed, note: null, status: 'pending' });
   }
@@ -3889,14 +3892,25 @@ function applyDraftRows(lb: LoadedBudget, rows: ImportReviewRow[]): { changed: n
   }
   return { changed, cells, notes };
 }
+/** Held review rows against the budget as it stands now (Troy 2026-11-30: "A lot of items being flagged that are not
+    changing at all"): each row keeps only the months the budget does not already have; a row left with none and no
+    note changes nothing and drops out (it was held before the budget moved, or before this check existed). */
+function liveReviewRows(rows: ImportReviewRow[], lines: BudgetLine[]): ImportReviewRow[] {
+  const now = new Map(lines.map((l) => [l.gl_code, l.months]));
+  return rows.map((r) => ({ ...r, typed: stillChanging(r.typed || [], r.months, now.get(r.gl)) }))
+    .filter((r) => r.typed.length || r.note != null);
+}
 /** The held import review, GL by GL, for the editor card: the file's months and year, the current model's, the T12's. */
 function importReviewView(lb: LoadedBudget, lines?: BudgetLine[]) {
   const ir = lb.budget.inputs?.importReview as ImportReview | undefined;
   if (!ir || (!ir.rows?.length && !ir.capital)) return null;
-  const eff = new Map((lines || effectiveLines(lb)).map((l) => [l.gl_code, l]));
+  const effLines = lines || effectiveLines(lb);
+  const eff = new Map(effLines.map((l) => [l.gl_code, l]));
+  const live = liveReviewRows(ir.rows || [], effLines);
+  if (!live.length && !ir.capital) return null;
   const start = Number(lb.budget.inputs?.startMonth) || 1;
   const yr = (m: number[] | null | undefined) => (m ? r2(m.reduce((a, v) => a + (Number(v) || 0), 0)) : null);
-  const rows = ir.rows.map((r) => {
+  const rows = live.map((r) => {
     const a = lb.coaMap.get(r.gl);
     const model = eff.get(r.gl)?.months || zero12();
     const t12 = lb.annual && lb.actualCal?.[r.gl] ? rotate12(lb.actualCal[r.gl], start) : null;
@@ -3926,7 +3940,7 @@ async function holdDraft(lb: LoadedBudget, parsed: ReviewDraft, filename: string
   const d = await draftChanges(lb, parsed, filename);
   const prev = lb.budget.inputs?.importReview as ImportReview | undefined;
   const fresh = new Set(d.rows.map((r) => r.gl));
-  const kept = (prev?.rows || []).filter((r) => !fresh.has(r.gl)).map((r) => ({ ...r, file: r.file || prev!.file }));
+  const kept = liveReviewRows((prev?.rows || []).filter((r) => !fresh.has(r.gl)), effectiveLines(lb)).map((r) => ({ ...r, file: r.file || prev!.file }));
   const file = filename.slice(0, 120);
   const review: ImportReview = { file, at: new Date().toISOString(), by: user, base: d.base,
     capital: d.capital || prev?.capital || null, rows: [...d.rows.map((r) => ({ ...r, file })), ...kept] };
@@ -4060,8 +4074,11 @@ router.post('/budgets/:id/import-review', h(async (req, res) => {
   if (!ir) return res.status(400).json({ error: 'No import waiting for review on this budget' });
   const dec: Record<string, string> = req.body?.decisions || {};
   const capDec = String(req.body?.capital || '');
-  const accept = ir.rows.filter((r) => dec[r.gl] === 'accept');
-  const keep = ir.rows.filter((r) => dec[r.gl] !== 'accept' && dec[r.gl] !== 'deny').map((r) => (dec[r.gl] === 'flag' ? { ...r, status: 'flagged' as const } : r));
+  // only the months the budget does not already have: Accept never hard-codes a month to the number it already holds,
+  // and a row with nothing left to change is not kept waiting (Troy 2026-11-30)
+  const live = liveReviewRows(ir.rows || [], effectiveLines(lb));
+  const accept = live.filter((r) => dec[r.gl] === 'accept');
+  const keep = live.filter((r) => dec[r.gl] !== 'accept' && dec[r.gl] !== 'deny').map((r) => (dec[r.gl] === 'flag' ? { ...r, status: 'flagged' as const } : r));
   const user = req.session.username || '';
   const capAccept = !!ir.capital && capDec === 'accept';
   if (accept.length || capAccept) await captureSnapshot(lb, `before import review ${String(ir.file || '').slice(0, 30)}`, user);

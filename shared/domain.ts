@@ -1561,3 +1561,26 @@ export function recalcReview(beforeLines: BudgetLine[], afterLines: BudgetLine[]
   const pair = (code: string) => ({ before: sum(tb.get(code) || zero12()), after: sum(ta.get(code) || zero12()) });
   return { rows, income: pair('5500'), expense: pair('7279'), noi: pair('7280') };
 }
+
+/* ---------------- import review: which months of a draft line are a change (Troy 2026-11-30: "A lot of items being
+   flagged that are not changing at all") ----------------
+   A month counts only when the file differs from what it was exported with (someone typed it) AND from what the budget
+   has now. A budget that moved since the export (a recalc, an earlier import accepted, a line typed in the tool) can
+   already hold the file's number: that month changes nothing, so it is not flagged and Accept does not hard-code it.
+   Months closed to actuals never count. */
+export function draftChangedMonths(file: number[], exported: number[] | undefined | null, now: number[] | undefined | null, closed: Set<number> = new Set()): number[] {
+  const n = (v: unknown) => Number(v) || 0;
+  const out: number[] = [];
+  for (let i = 0; i < 12; i++) {
+    if (closed.has(i)) continue;
+    const f = n(file[i]);
+    if (Math.abs(f - n(exported?.[i])) < 0.01) continue;
+    if (Math.abs(f - n(now?.[i])) < 0.01) continue;
+    out.push(i);
+  }
+  return out;
+}
+/** A held review row's months that still change the budget as it stands now (the budget can have moved since it was held). */
+export function stillChanging(typed: number[], file: number[], now: number[] | undefined | null): number[] {
+  return typed.filter((i) => Math.abs((Number(file[i]) || 0) - (Number(now?.[i]) || 0)) >= 0.01);
+}
