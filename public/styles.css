@@ -822,6 +822,23 @@ table.rftbl .rfm { display: inline-block; margin: 0 10px 2px 0; white-space: now
 table.rftbl .rfo { margin-top: 4px; font-size: 11.5px; }
 #rvfix-dlg { width: min(1150px, 96vw); max-width: 96vw; }
 table.rftbl td:nth-child(3) { min-width: 520px; }
+/* Recalc review (Troy 2026-11-30) */
+table.rctbl { border-collapse: collapse; width: 100%; font-size: 12.5px; }
+table.rctbl > tbody > tr > th, table.rctbl > tbody > tr > td { padding: 5px 8px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+table.rctbl > tbody > tr > th { position: sticky; top: 0; background: var(--panel); z-index: 1; }
+table.rctbl .r { text-align: right; white-space: nowrap; }
+table.rctbl tr.rc-row { cursor: pointer; }
+table.rctbl tr.rc-row:hover td { background: color-mix(in srgb, var(--accent) 6%, var(--panel)); }
+table.rctbl tr.rc-mo > td { background: color-mix(in srgb, var(--ink) 3%, var(--panel)); }
+table.rc-months { border-collapse: collapse; font-size: 11.5px; line-height: 1.55; }
+table.rc-months th, table.rc-months td { padding: 3px 7px; border: 0; }
+table.rc-months td.rc-hit { background: color-mix(in srgb, var(--warn) 14%, transparent); font-weight: 600; }
+.rc-tw { display: inline-block; width: 1em; color: var(--dim); }
+.rc-sum { display: flex; flex-wrap: wrap; gap: 6px 18px; align-items: baseline; font-size: 12.5px; }
+.rc-tot .good { color: var(--good); } .rc-tot .bad { color: var(--bad); }
+details.rc-why { margin: 4px 0 8px; font-size: 12px; }
+details.rc-why ul { margin: 6px 0 0; padding-left: 18px; max-height: 18vh; overflow: auto; }
+table.rc-many tr.rc-bud { cursor: pointer; }
 table.rvtbl .rvbtns { display: flex; gap: 4px; justify-content: center; flex-wrap: wrap; }
 table.rvtbl .rvnab { color: var(--dim); }
 table.rvtbl td.rv-marked { background: color-mix(in srgb, var(--dim) 8%, var(--panel)); color: var(--dim); }
@@ -830,3 +847,16 @@ table.grid tr.returns.dist td, table.grid tr.returns.dist td.code, table.grid tr
 /* the More menu's group headings (Troy 2026-11-20) */
 .rowmenu .rm-grp-head { margin-top: 6px; font-weight: 700; text-transform: uppercase; letter-spacing: .4px; font-size: 10px; }
 .rowmenu .rm-grp-head:first-child { margin-top: 0; }
+/* Import edited Budget Drafts (dashboard): the drop zone */
+.impd-drop { display: block; border: 2px dashed var(--line, #cbd5e1); border-radius: 8px; padding: 22px; text-align: center; cursor: pointer; }
+.impd-drop:hover, .impd-drop.on { border-color: var(--accent, #2563eb); background: rgba(37, 99, 235, 0.06); }
+/* the GL dropdown on the review screens (Recalc review, Recalculate many, import review): the grid's reference rows */
+.dpc { font-size: 10px; color: var(--dim); font-weight: normal; line-height: 1.2; }
+tr.refrow th.rc-lbl { text-align: left; font-weight: normal; white-space: nowrap; padding-right: 10px; }
+tr.refrow.isref td, tr.refrow.isref th { background: repeating-linear-gradient(135deg, var(--soft) 0 5px, var(--panel) 5px 11px); color: var(--dim); font-style: italic; }
+table.rc-months tr.refrow td, table.rc-months tr.refrow th { border-top: 1px dashed var(--line); }
+table.irtbl tr.refrow td { font-size: 11px; color: var(--dim); }
+table.irtbl tr.refrow td.irref { padding-left: 22px; white-space: nowrap; font-style: italic; }
+.ir-tw { cursor: pointer; color: var(--dim); display: inline-block; width: 1em; }
+.ir-tw:hover { color: var(--accent); }
+button.chip.hist-all.on { color: var(--accent); border-color: var(--accent); }

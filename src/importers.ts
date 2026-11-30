@@ -730,11 +730,33 @@ export function parseReviewDraft(buf: Buffer): { code: string | null; year: numb
   /** each line's note as exported (the Formulas sheet's column Z); null = an export without it */
   exportedNotes: Record<string, string> | null } {
   const all = grids(buf);
-  // "Budget Worksheet" (the Yardi-template layout, 2026-11-18), "Budget" (earlier exports), "CWND Budget" (all-sites)
-  const bSheet = all.find((x) => x.name.trim().toLowerCase() === 'budget worksheet')
-    || all.find((x) => x.name.trim().toLowerCase() === 'budget')
-    || all.find((x) => / budget$/i.test(x.name.trim()));
+  const bSheet = draftBudgetSheets(all)[0];
   if (!bSheet) throw new Error('No "Budget" tab found — is this a review-workbook draft?');
+  return parseDraftSite(all, bSheet);
+}
+export type ReviewDraft = ReturnType<typeof parseReviewDraft>;
+
+/** The Budget tabs of a draft workbook: "Budget Worksheet" (the Yardi-template layout, 2026-11-18), "Budget" (earlier
+    exports), "CWND Budget" (all-sites, one per site). */
+function draftBudgetSheets(all: ReturnType<typeof grids>): ReturnType<typeof grids> {
+  const one = all.find((x) => x.name.trim().toLowerCase() === 'budget worksheet') || all.find((x) => x.name.trim().toLowerCase() === 'budget');
+  return one ? [one] : all.filter((x) => / budget( worksheet)?$/i.test(x.name.trim()));
+}
+
+/** EVERY site in a draft workbook (Troy 2026-11-30: "a way to drop in / import multiple budgets at the same time"): a
+    one-property draft gives one; an all-sites workbook gives one per "<CODE> Budget" tab, each read with its own
+    Formulas and Summary tabs. A tab that cannot be read comes back with its error instead of stopping the others. */
+export function parseReviewDrafts(buf: Buffer): ({ sheet: string } & ({ draft: ReviewDraft; error?: undefined } | { draft?: undefined; error: string }))[] {
+  const all = grids(buf);
+  const sheets = draftBudgetSheets(all);
+  if (!sheets.length) throw new Error('No "Budget" tab found — is this a review-workbook draft?');
+  return sheets.map((b) => {
+    try { return { sheet: b.name, draft: parseDraftSite(all, b) }; }
+    catch (e) { return { sheet: b.name, error: (e as Error).message }; }
+  });
+}
+
+function parseDraftSite(all: ReturnType<typeof grids>, bSheet: ReturnType<typeof grids>[number]) {
   const g = bSheet.g;
   const code = (s(g[0]?.[2]).match(/\(([a-z0-9]{3,6})\)/i)?.[1] || '').toLowerCase() || null;
   // title reads "Year 1 Budget · Sep-26 – Aug-27" — the first month label's
@@ -770,7 +792,9 @@ export function parseReviewDraft(buf: Buffer): { code: string | null; year: numb
     }
   }
   if (!Object.keys(glMonths).length) throw new Error('Budget tab has no GL rows');
-  const sSheet = all.find((x) => x.name.trim().toLowerCase() === 'summary') || all.find((x) => / summary$/i.test(x.name.trim()));
+  // this site's Summary (same prefix in an all-sites workbook)
+  const sSheet = all.find((x) => x.name.trim().toLowerCase() === `${prefix}summary`.trim().toLowerCase())
+    || (prefix.trim() ? undefined : all.find((x) => / summary$/i.test(x.name.trim())));
   let capital: number | null = null;
   if (sSheet) {
     // the Capital Contributions row (template layout: C51; earlier exports: D27): the first number right of its label

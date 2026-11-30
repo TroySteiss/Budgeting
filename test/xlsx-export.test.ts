@@ -326,3 +326,27 @@ describe('export → edit → upload round trip (Troy 2026-11-16: "it needs to u
     expect(typed.map((x) => `${x.gl}:${x.i}:${x.v}`)).toEqual(['6604:2:999', '6604:4:1234']);
   });
 });
+
+import { parseReviewDrafts } from '../src/importers.js';
+describe('several drafts at once (Troy 2026-11-30: "a way to drop in / import multiple budgets at the same time")', () => {
+  it('a one-property draft is one site, the same as the single import reads', async () => {
+    const buf = await buildReviewWorkbook(args('tst'));
+    const sites = parseReviewDrafts(buf);
+    expect(sites).toHaveLength(1);
+    expect(sites[0].draft).toEqual(parseReviewDraft(buf));
+  });
+  it('an all-sites workbook gives one site per "<CODE> Budget" tab, each with its own Formulas and Summary', async () => {
+    const wb = await load(await buildPortfolioWorkbook([args('aaa'), args('bbb')], 'Test portfolio'));
+    const r = rowOfCode(wb.getWorksheet('BBB Budget')!, '6604');
+    wb.getWorksheet('BBB Budget')!.getCell(r, 7).value = 4321;      // an edit on the second site only
+    const sites = parseReviewDrafts(Buffer.from(await wb.xlsx.writeBuffer() as ArrayBuffer));
+    expect(sites.map((s) => s.sheet)).toEqual(['AAA Budget', 'BBB Budget']);
+    expect(sites.map((s) => s.draft?.code)).toEqual(['aaa', 'bbb']);
+    const [a, b] = sites.map((s) => s.draft!);
+    expect(a.exported).not.toBeNull();
+    expect(b.exported).not.toBeNull();
+    expect(b.glMonths['6604'][2]).toBe(4321);
+    expect(a.glMonths['6604'][2]).not.toBe(4321);
+    expect(b.exported!['6604'][2]).not.toBe(4321);                  // its own Formulas sheet, not the first site's
+  });
+});

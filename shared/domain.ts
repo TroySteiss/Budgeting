@@ -1523,3 +1523,41 @@ export function rebalanceCategory(lines: BudgetLine[], coa: Map<string, CoaAccou
   }
   return lines.map((l) => (scaled.has(l.gl_code) ? { ...l, months: scaled.get(l.gl_code)! } : l));
 }
+
+/* ---------------- recalculation review (Troy 2026-11-30: "a good way to review what all changes are being made
+   before a recalc") ----------------
+   Saved lines vs what a recalculation would build: every GL whose months move (by half a cent or more in any month,
+   GLs on either side), largest year change first, plus income / expense / NOI before and after. Pure; nothing saved. */
+export interface RecalcReviewRow {
+  gl: string;
+  before: Months;
+  after: Months;
+  /** the line's formula before / after (driver.method); differs when the recalculation changes how the line is built */
+  methodBefore: string;
+  methodAfter: string;
+  /** hand-typed (locked) line: a recalculation keeps its months, so it only shows here if something else moved it */
+  override: boolean;
+}
+export interface RecalcReview {
+  rows: RecalcReviewRow[];
+  income: { before: number; after: number };
+  expense: { before: number; after: number };
+  noi: { before: number; after: number };
+}
+export function recalcReview(beforeLines: BudgetLine[], afterLines: BudgetLine[]): RecalcReview {
+  const b = new Map(beforeLines.map((l) => [l.gl_code, l]));
+  const a = new Map(afterLines.map((l) => [l.gl_code, l]));
+  const rows: RecalcReviewRow[] = [];
+  for (const gl of new Set([...b.keys(), ...a.keys()])) {
+    const o = b.get(gl), n = a.get(gl);
+    const before = (o?.months || zero12()).map((v) => Number(v) || 0);
+    const after = (n?.months || zero12()).map((v) => Number(v) || 0);
+    if (!before.some((v, i) => Math.abs(v - after[i]) >= 0.005)) continue;
+    rows.push({ gl, before, after, methodBefore: String(o?.driver?.method || ''), methodAfter: String(n?.driver?.method || ''), override: !!(n || o)?.override });
+  }
+  rows.sort((x, y) => Math.abs(sum(y.after) - sum(y.before)) - Math.abs(sum(x.after) - sum(x.before)) || x.gl.localeCompare(y.gl));
+  const tot = (lines: BudgetLine[]) => rollup(new Map(lines.map((l) => [l.gl_code, l.months])));
+  const tb = tot(beforeLines), ta = tot(afterLines);
+  const pair = (code: string) => ({ before: sum(tb.get(code) || zero12()), after: sum(ta.get(code) || zero12()) });
+  return { rows, income: pair('5500'), expense: pair('7279'), noi: pair('7280') };
+}

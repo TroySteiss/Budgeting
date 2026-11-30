@@ -613,7 +613,7 @@ function renderDash(el) {
         <td>${c.budget}</td>
         <td class="st pclick" data-p="${esc(p.code)}">${k === 0 ? repsPill(r) : ''}</td>
         ${c.figs}
-        <td>${esc(b.status || 'draft')}</td>
+        <td>${esc(b.status || 'draft')}${irWaiting(b) ? `<div class="gout" style="font-size:10.5px; white-space:nowrap" title="An imported draft is held on this budget: open it to accept, flag or deny each GL">⇪ ${irWaiting(b)} GL${irWaiting(b) === 1 ? '' : 's'} to review</div>` : ''}</td>
         <td class="muted">${new Date(b.updated_at).toLocaleDateString()}</td>
         <td class="go" style="white-space:nowrap">${S.auth.isAdmin ? `<button class="rb" data-del="${b.id}" title="Delete this budget">🗑</button>` : ''}</td></tr>`;
     }).join('') + detail;
@@ -664,6 +664,7 @@ function renderDash(el) {
     popMenu(e.currentTarget, `
       <div class="rm-head">${n ? `${n} ticked budget${n === 1 ? '' : 's'}` : `All ${yearBudgets.length} of ${year}'s budgets`}</div>
       <button data-x="pf" title="One Budget Draft workbook per property — the same file each budget's own export gives. One budget downloads as its workbook; several come as a zip of separate files in one folder per region (never one combined workbook)">⬇ Budget Draft workbooks (one per property)</button>
+      <button data-x="imp" title="Bring edited Budget Draft workbooks back in, several at once: pick or drop the .xlsx files (or the drafts zip). Each goes to its budget's import review, where every GL is accepted, flagged or denied — nothing changes before that.">⇪ Import edited drafts…</button>
       <button data-x="zip" title="ZIP of every export: one folder per region (Minot, Williston-Watford, Bismarck-Jamestown), each with its Yardi Uploads per year + Budget Drafts — each budget saved as an iteration">⬇ All exports (zip)</button>
       <button data-x="recalc" title="Re-run every formula on the ticked budgets (all of the year's when none is ticked), so a changed default or formula reaches each one. Shows NOI before and after per budget first; hand-typed lines stay; each budget gets a save point.">↻ Recalculate…</button>
       <button data-x="act" title="Partial-month rule off the budget as it sits in Yardi: upload the month-end Property Comparison (Cash) + each property's budget CSV — every CSV comes back with the closed month set 1:1 to what posted">✓ Actualize from Yardi CSVs…</button>`, (menu) => {
@@ -676,6 +677,7 @@ function renderDash(el) {
       });
       menu.querySelector('[data-x="zip"]').addEventListener('click', () => { const ids = selectedIds(); const all = ids.length ? ids : shownIds(); if (all.length) window.open(rUrl(`/api/export/bundle.zip?ids=${all.join(',')}`), '_blank'); });
       menu.querySelector('[data-x="act"]').addEventListener('click', () => openActualizeCsv());
+      menu.querySelector('[data-x="imp"]').addEventListener('click', () => openImportDrafts());
     });
   });
 }
@@ -1368,7 +1370,7 @@ function renderEditor(el) {
       </div>
       <div class="row">
         <button class="btn sub" id="undo-btn" ${S.undo.budgetId === b.id && S.undo.stack.length ? '' : 'disabled'}>↶ Undo${S.undo.budgetId === b.id && S.undo.stack.length ? ` (${S.undo.stack.length})` : ''}</button>
-        <button class="btn sub" id="recalc" title="Re-run every formula line on the current inputs (overrides kept)">↻ Recalc</button>
+        <button class="btn sub" id="recalc" title="Re-run every formula line on the current inputs (overrides kept). Shows every line that would move first; nothing saves until you confirm.">↻ Recalc…</button>
         <button class="btn sub" id="more-btn">⋯ More ▾</button>
         <button class="btn sub" id="ex-btn">⬇ Export ▾</button>
         <button class="btn" id="assump-open">⚙ Assumptions</button>
@@ -1568,8 +1570,9 @@ function renderEditor(el) {
     e.target.value = '';
   });
   wireImportReview(el, b);
-  document.getElementById('recalc').addEventListener('click', async () => { pushUndo(); S.bv = await POST(`/budgets/${b.id}/recalc`); render(); });
-  { const sr = document.getElementById('stale-recalc'); if (sr) sr.addEventListener('click', async () => { pushUndo(); S.bv = await POST(`/budgets/${b.id}/recalc`); render(); }); }
+  // review every change first (Troy 2026-11-30); the dialog's button saves
+  document.getElementById('recalc').addEventListener('click', () => openRecalcReview(b));
+  { const sr = document.getElementById('stale-recalc'); if (sr) sr.addEventListener('click', () => openRecalcReview(b)); }
   { const tk = document.getElementById('tag-key'); if (tk) tk.addEventListener('click', openTagKey); }
   // quarter shift: the NOI row's share boxes → the lever picker with a preview
   const qsTargets = () => [0, 1, 2, 3].map((q) => { const box = el.querySelector(`input.qs-in[data-qs="${q}"]`); const v = box ? parseFloat(String(box.value).replace(/[%\s]/g, '')) : NaN; return Number.isFinite(v) ? v / 100 : null; });
@@ -3245,19 +3248,241 @@ async function openDefaultFormulas(focusSection) {
   });
 }
 
-/* ---- recalculate many budgets at once (dashboard): preview NOI before / after, then apply ---- */
+/* ---- several edited Budget Drafts at once (Troy 2026-11-30: "a way to drop in / import multiple budgets at the same
+   time … like draft workbooks"). Pick or drop the files (or the drafts zip); each site is matched to its budget (change
+   it in the list), then held on that budget's import review — the same GL-by-GL accept / flag / deny as one import. ---- */
+const irWaiting = (b) => Number(b && b.dash && b.dash.importWaiting) || 0;
+function openImportDrafts() {
+  const dlg = ensureDlg('impd-dlg');
+  dlg.style.width = 'min(980px, 95vw)';
+  let files = [];
+  const pickHtml = `<label class="impd-drop" id="impd-drop"><input type="file" id="impd-f" accept=".xlsx,.zip" multiple hidden>
+      <b>Drop Budget Draft workbooks here</b> or click to pick them<div class="muted" style="font-size:11.5px">Several .xlsx at once, or the zip the Export menu gives</div></label>`;
+  const foot = (btns) => `<div class="err" id="impd-err"></div><div class="row" style="justify-content:space-between; align-items:center; margin-top:10px"><span class="muted" id="impd-n"></span><span>${btns}</span></div>`;
+  const start = () => {
+    dlg.innerHTML = `<h2>Import edited Budget Drafts</h2>
+      <p class="muted" style="font-size:12px; margin:0 0 8px">Each workbook goes to its budget's import review: the GLs it changed, compared with what it was exported with. Nothing changes on a budget until you accept GLs there.</p>
+      ${pickHtml}${foot('<button class="btn sub" id="impd-x">Close</button>')}`;
+    dlg.querySelector('#impd-x').addEventListener('click', () => dlg.close());
+    const drop = dlg.querySelector('#impd-drop');
+    dlg.querySelector('#impd-f').addEventListener('change', (e) => { if (e.target.files.length) preview([...e.target.files]); });
+    ['dragenter', 'dragover'].forEach((t) => drop.addEventListener(t, (e) => { e.preventDefault(); drop.classList.add('on'); }));
+    ['dragleave', 'drop'].forEach((t) => drop.addEventListener(t, (e) => { e.preventDefault(); drop.classList.remove('on'); }));
+    drop.addEventListener('drop', (e) => { const fs = [...(e.dataTransfer.files || [])]; if (fs.length) preview(fs); });
+  };
+  const send = (assign, dryRun) => {
+    const fd = new FormData();
+    files.forEach((f) => fd.append('files', f));
+    if (dryRun) fd.append('dryRun', '1');
+    if (assign) fd.append('assign', JSON.stringify(assign));
+    return POST('/import-drafts', fd);
+  };
+  const where = (x) => `${esc(x.file)}${x.sheet ? ` <span class="muted">· ${esc(x.sheet)}</span>` : ''}`;
+  const skippedHtml = (r) => (r.skipped || []).map((s) => `<tr class="muted"><td></td><td>${esc(s.file)}</td><td colspan="2">${esc(s.error)}</td></tr>`).join('');
+  async function preview(fs) {
+    files = fs;
+    dlg.querySelector('#impd-n').textContent = `Reading ${fs.length} file${fs.length === 1 ? '' : 's'}…`;
+    let r;
+    try { r = await send(null, true); } catch (e) { dlg.querySelector('#impd-err').textContent = e.message; dlg.querySelector('#impd-n').textContent = ''; return; }
+    const what = (p) => !p ? '' : !p.gls && !p.capital ? '<span class="muted">nothing differs from the export</span>'
+      : `${p.gls} GL${p.gls === 1 ? '' : 's'} · ${p.cells} month${p.cells === 1 ? '' : 's'}${p.notes ? ` · ${p.notes} note${p.notes === 1 ? '' : 's'}` : ''}${p.capital ? ` · capital ${money(p.capital.from)} → ${money(p.capital.to)}` : ''}
+         <div class="muted" style="font-size:11px">compared with ${esc(p.base)}${p.waiting ? ` · ${p.waiting} GL${p.waiting === 1 ? '' : 's'} already waiting there (the same GLs are replaced)` : ''}</div>`;
+    const rows = r.items.map((x) => `<tr data-k="${esc(x.key)}">
+        <td><input type="checkbox" data-ik="${esc(x.key)}" ${x.error || !x.match ? '' : 'checked'} ${x.error ? 'disabled' : ''}></td>
+        <td>${where(x)}</td>
+        <td>${x.error ? '' : `<select data-to="${esc(x.key)}"><option value="0">— pick a budget —</option>${x.options.map((o) => `<option value="${o.id}" ${o.id === x.match ? 'selected' : ''}>${esc(o.code)} ${o.year} ${o.type === 'annual' ? 'annual' : 'acquisition'}${o.label ? ` · ${esc(o.label)}` : ''}</option>`).join('')}</select>`}</td>
+        <td>${x.error ? `<span class="gout">${esc(x.error)}</span>` : `${x.warn ? `<div class="gout" style="font-size:11.5px">${esc(x.warn)}</div>` : ''}<span data-what="${esc(x.key)}">${what(x.preview)}</span>`}</td></tr>`).join('');
+    dlg.innerHTML = `<h2>Import edited Budget Drafts</h2>
+      <p class="muted" style="font-size:12px; margin:0 0 8px">Check which budget each workbook goes to. The ticked ones are held on that budget's import review, where you accept, flag or deny each GL. Nothing changes on a budget before that.</p>
+      <div style="max-height:56vh; overflow:auto"><table class="rftbl"><tr><th></th><th>Workbook</th><th>Goes to</th><th>What it changed</th></tr>${rows}${skippedHtml(r)}</table></div>
+      ${foot('<button class="btn sub" id="impd-back">Pick other files</button> <button class="btn sub" id="impd-x">Cancel</button> <button class="btn" id="impd-go">Hold for review</button>')}`;
+    const keyed = (k) => r.items.find((x) => x.key === k);
+    const count = () => {
+      const n = [...dlg.querySelectorAll('input[data-ik]:checked')].filter((c) => Number(dlg.querySelector(`select[data-to="${c.dataset.ik}"]`)?.value)).length;
+      dlg.querySelector('#impd-n').textContent = `${n} of ${r.items.filter((x) => !x.error).length} ticked`;
+      const go = dlg.querySelector('#impd-go'); go.disabled = !n; go.textContent = `Hold ${n} for review`;
+    };
+    dlg.querySelectorAll('select[data-to]').forEach((s) => s.addEventListener('change', () => {
+      const k = s.dataset.to, x = keyed(k);
+      const box = dlg.querySelector(`input[data-ik="${k}"]`); box.checked = Number(s.value) > 0;
+      // the counts were worked out against the matched budget
+      const w = dlg.querySelector(`[data-what="${k}"]`); if (w) w.innerHTML = Number(s.value) === x.match ? what(x.preview) : '<span class="muted">worked out when held</span>';
+      count();
+    }));
+    dlg.querySelectorAll('input[data-ik]').forEach((c) => c.addEventListener('change', count));
+    count();
+    dlg.querySelector('#impd-x').addEventListener('click', () => dlg.close());
+    dlg.querySelector('#impd-back').addEventListener('click', start);
+    dlg.querySelector('#impd-go').addEventListener('click', async () => {
+      const assign = {};
+      for (const x of r.items) {
+        const on = dlg.querySelector(`input[data-ik="${x.key}"]`);
+        assign[x.key] = on && on.checked ? Number(dlg.querySelector(`select[data-to="${x.key}"]`)?.value) || 0 : 0;
+      }
+      const go = dlg.querySelector('#impd-go'); go.disabled = true; go.textContent = 'Holding…';
+      try { done(await send(assign, false)); await refreshState(); render(); }
+      catch (e) { dlg.querySelector('#impd-err').textContent = e.message; count(); }
+    });
+  }
+  function done(r) {
+    const held = r.items.filter((x) => x.held);
+    const rows = r.items.map((x) => `<tr>
+        <td>${where(x)}</td>
+        <td>${x.held ? `<b>${esc((x.options.find((o) => o.id === x.budgetId) || {}).code || '')} ${(x.options.find((o) => o.id === x.budgetId) || {}).year || ''}</b>` : ''}</td>
+        <td>${x.error ? `<span class="gout">${esc(x.error)}</span>` : x.held ? (x.held.gls || x.held.capital ? `${x.held.gls} GL${x.held.gls === 1 ? '' : 's'} · ${x.held.cells} month${x.held.cells === 1 ? '' : 's'}${x.held.capital ? ' · capital' : ''} <span class="muted">(${x.held.held} waiting in all)</span>` : '<span class="muted">nothing differs from the export</span>') : '<span class="muted">left out</span>'}</td>
+        <td>${x.held && (x.held.held || x.held.capital) ? `<button class="btn sm" data-openb="${x.budgetId}">Review →</button>` : ''}</td></tr>`).join('');
+    dlg.innerHTML = `<h2>Held for review</h2>
+      <p class="muted" style="font-size:12px; margin:0 0 8px">${held.length} workbook${held.length === 1 ? '' : 's'} held. Open each budget to accept, flag or deny its GLs (the dashboard shows "GLs to review" on each one until it is done).</p>
+      <div style="max-height:56vh; overflow:auto"><table class="rftbl"><tr><th>Workbook</th><th>Budget</th><th>Held</th><th></th></tr>${rows}${skippedHtml(r)}</table></div>
+      ${foot('<button class="btn sub" id="impd-x">Close</button>')}`;
+    dlg.querySelector('#impd-x').addEventListener('click', () => dlg.close());
+    dlg.querySelectorAll('[data-openb]').forEach((b) => b.addEventListener('click', async () => { dlg.close(); await openBudget(Number(b.dataset.openb)); }));
+  }
+  start();
+  dlg.showModal();
+}
+
+/* ---- the Recalc review (Troy 2026-11-30: "I need a good way to review what all changes are being made before a recalc").
+   One table, used by the budget's ↻ Recalc and by Recalculate many: every line that moves, its year before → after,
+   and a click opens its twelve months before → after. Nothing is saved until the button under the table. ---- */
+/* THE GL DROPDOWN FOR THE REVIEW SCREENS (Troy 2026-11-30: "For reviewing changes from recalc or import, I would like to
+   have the option of the same dropdown as in the budget, where I can see what the distribution and amounts looked like
+   prior as well as on T12"): the grid's reference rows under a GL (prior T12, current-year budget), each month's amount
+   with its share of the year under it, used by the Recalc review, Recalculate many and the import review. */
+/** the reference series for a GL out of a budget's `hist` (budgetView, or /budgets-recalc `refs`) — as the grid's histFor */
+const glRefSeries = (gl, hist) => [hist && hist.t12, hist && hist.budget].filter((s) => s && s.cal && s.cal[gl] && s.cal[gl].some((v) => v))
+  .map((s) => ({ label: s.label, period: s.period, months: s.cal[gl].map((v) => Number(v) || 0), ref: true }));
+/** one month's amount with its share of the year under it (pctOnly: the share alone) */
+function distCell(months, i, { pctOnly = false, cls = '' } = {}) {
+  const tot = sumM(months), v = Number(months[i]) || 0;
+  const share = tot && Math.abs(tot) >= 0.5 ? `${((v / tot) * 100).toFixed(1)}%` : '';
+  return `<td class="r ${cls}${v < 0 ? ' neg' : ''}">${pctOnly ? `<span class="dpc">${share}</span>` : `${v ? money(v) : '<span class="muted">0</span>'}<div class="dpc">${share}</div>`}</td>`;
+}
+/** a dropdown row: label, then the twelve months (amount + share) and the year. `lead` = cells before the months */
+function distRowHtml(s, n, { lead = '', tail = '', attrs = '' } = {}) {
+  const yr = sumM(s.months);
+  return `<tr class="refrow${s.ref ? ' isref' : ''}" ${attrs}>${lead.replace('{label}', `${s.ref ? '<span class="histtag">reference</span>' : ''}${esc(s.label)}${s.period ? ` <span class="muted">${esc(s.period)}</span>` : ''}`)}
+    ${Array.from({ length: n }, (_, i) => distCell(s.months, i, { pctOnly: !!s.pctOnly, cls: (s.hit || []).includes(i) ? 'rc-hit' : '' })).join('')}
+    ${s.yearCell === false ? '' : `<td class="r${yr < 0 ? ' neg' : ''}"><b>${s.pctOnly ? '' : money(yr)}</b></td>`}${tail}</tr>`;
+}
+const rcUsd = (v) => `${v < 0 ? '−' : ''}$${money(Math.abs(Math.round(v)))}`;
+const rcDelta = (v) => (Math.abs(v) < 0.5 ? '—' : `${v > 0 ? '+' : '−'}$${money(Math.abs(Math.round(v)))}`);
+/** rows: [{gl, before, after, methodBefore, methodAfter, override, driverBefore?, driverAfter?}]; labels: 12 month headers;
+    chips: show the formula chip (the budget's own page only: chips read the open budget); hist: the budget's reference
+    months ({ t12, budget }) for the dropdown */
+function recalcRowsHtml(rows, labels, chips, hist) {
+  if (!rows.length) return '<p class="muted" style="margin:6px 0">No line moves.</p>';
+  const chip = (x, side) => {
+    if (!chips) return '';
+    try {
+      const m = drvMeta({ gl_code: x.gl, months: x[side], driver: x[side === 'before' ? 'driverBefore' : 'driverAfter'] || {}, override: x.override });
+      return `<span class="drv ${m.cls}" title="${esc(m.label)}">${esc(m.tag)}</span>`;
+    } catch { return ''; }
+  };
+  const body = rows.map((x, k) => {
+    const yb = sumM(x.before), ya = sumM(x.after);
+    const moved = x.before.filter((v, i) => Math.abs(v - x.after[i]) >= 0.5).length;
+    const fx = x.methodBefore !== x.methodAfter
+      ? (chips ? `${chip(x, 'before')} → ${chip(x, 'after')}` : '<span class="muted" title="Open the budget and use its ↻ Recalc… to see the formula chips">formula changes</span>')
+      : chip(x, 'after');
+    // the dropdown: now and after recalc (amounts + share of the year), the change, then the GL's T12 / CY budget
+    const hit = labels.map((l, i) => i).filter((i) => Math.abs(x.after[i] - x.before[i]) >= 0.5);
+    const lead = '<th class="l rc-lbl">{label}</th>';
+    const mo = [
+      distRowHtml({ label: 'Now', months: x.before }, labels.length, { lead }),
+      distRowHtml({ label: 'After recalc', months: x.after, hit }, labels.length, { lead }),
+      `<tr class="refrow"><th class="l rc-lbl">Change</th>${labels.map((l, i) => `<td class="r muted">${rcDelta(x.after[i] - x.before[i])}</td>`).join('')}<td class="r"><b>${rcDelta(ya - yb)}</b></td></tr>`,
+      ...glRefSeries(x.gl, hist).map((s) => distRowHtml(s, labels.length, { lead })),
+    ].join('');
+    return `<tr class="rc-row" data-rck="${k}" title="Click for the twelve months">
+        <td><span class="rc-tw">▸</span> <b>${esc(x.gl)}</b> ${esc(glName(x.gl))}${x.override ? ' <span class="muted" title="Hand-typed: its months stay as typed unless the line follows another one">(typed)</span>' : ''}</td>
+        <td>${fx}</td><td class="r">${rcUsd(yb)}</td><td class="r">${rcUsd(ya)}</td><td class="r"><b>${rcDelta(ya - yb)}</b></td><td class="r muted">${moved}</td></tr>
+      <tr class="rc-mo" data-rcm="${k}" hidden><td colspan="6"><div style="overflow-x:auto"><table class="rc-months"><tr><th></th>${labels.map((l) => `<th class="r">${esc(l)}</th>`).join('')}<th class="r">Year</th></tr>
+        ${mo}</table></div></td></tr>`;
+  }).join('');
+  return `<table class="rctbl"><tr><th>Line</th><th>Formula</th><th class="r">Year now</th><th class="r">After recalc</th><th class="r">Change</th><th class="r" title="Months that move">Mo</th></tr>${body}</table>`;
+}
+function wireRecalcRows(root) {
+  root.querySelectorAll('tr.rc-row').forEach((tr) => tr.addEventListener('click', () => {
+    const m = tr.parentElement.querySelector(`tr.rc-mo[data-rcm="${tr.dataset.rck}"]`);
+    if (!m) return;
+    m.hidden = !m.hidden;
+    tr.querySelector('.rc-tw').textContent = m.hidden ? '▸' : '▾';
+  }));
+}
+const rcTotals = (r) => [['Income', r.income], ['Expense', r.expense], ['NOI', r.noi]].filter(([, p]) => p)
+  .map(([k, p]) => { const dv = p.after - p.before; const cls = k !== 'NOI' ? 'muted' : dv > 0.5 ? 'good' : dv < -0.5 ? 'bad' : 'muted';
+    return `<span class="rc-tot"><span class="muted">${k}</span> ${rcUsd(p.before)} → <b>${rcUsd(p.after)}</b> <span class="${cls}">(${rcDelta(dv)})</span></span>`; }).join('');
+
+/* the budget's own ↻ Recalc (and the "older formulas" bar): review first, then save */
+async function openRecalcReview(b) {
+  const dlg = ensureDlg('rcrev-dlg');
+  dlg.style.width = 'min(1100px, 95vw)'; dlg.style.maxWidth = 'none';
+  const name = `${esc(String(b.property_code).toUpperCase())} ${esc(String(b.year))}`;
+  dlg.innerHTML = `<h2>Recalculate ${name}</h2><p class="muted">Working out what a recalculation would change…</p>`;
+  dlg.showModal();
+  let r;
+  try { r = await POST(`/budgets/${b.id}/recalc`, { dryRun: true }); }
+  catch (e) { dlg.innerHTML = `<h2>Recalculate ${name}</h2><p class="err">${esc(e.message || String(e))}</p><div class="row" style="justify-content:flex-end"><button class="btn sub" id="rr-x">Close</button></div>`; dlg.querySelector('#rr-x').addEventListener('click', () => dlg.close()); return; }
+  const stale = r.calcVersion !== r.engineVersion;
+  const ch = r.changes || { list: [], older: false };
+  const why = !stale
+    ? `<p class="muted" style="font-size:12px; margin:4px 0 8px">On today's formulas (${esc(r.engineVersion)}): anything below moves because an input, a default, a contract or an upload changed since it was last calculated${r.calcAt ? ` (${esc(new Date(r.calcAt).toLocaleString())})` : ''}.</p>`
+    : `<details class="rc-why" ${ch.list.length <= 4 ? 'open' : ''}><summary><b>Formula updates since this budget was built</b> <span class="muted">(${ch.list.length}${ch.older ? '+' : ''}; built on ${esc(r.calcVersion || 'an untracked version')}, now ${esc(r.engineVersion)}. Changed inputs, defaults and contracts can move lines too.)</span></summary>
+        <ul>${ch.list.map((c) => `<li><span class="muted">${esc(c.v)}</span> ${esc(c.what)}</li>`).join('')}${ch.older ? '<li class="muted">… and earlier changes, from before notes were kept</li>' : ''}</ul></details>`;
+  const n = r.rows.length;
+  dlg.innerHTML = `<h2>Recalculate ${name} — review</h2>
+    <p class="muted" style="font-size:12px; margin:0 0 6px">Nothing is saved yet. Every formula re-runs on today's defaults and inputs; hand-typed months stay. Click a line for its twelve months.</p>
+    ${why}
+    <div class="rc-sum"><b>${n} line${n === 1 ? '' : 's'} move${n === 1 ? 's' : ''}</b>${rcTotals(r)}</div>
+    <div style="max-height:56vh; overflow:auto; margin-top:6px">${recalcRowsHtml(r.rows, S.bv.monthLabels || MONTHS, true, S.bv.hist)}</div>
+    <div class="row" style="justify-content:space-between; margin-top:10px">
+      <span class="muted" style="font-size:11.5px">${n ? 'One Undo puts every line back.' : stale ? 'Saving only records that it is on today\'s formulas.' : ''}</span>
+      <span><button class="btn sub" id="rr-x">${n || stale ? 'Cancel' : 'Close'}</button>${n || stale ? ` <button class="btn" id="rr-go">${n ? 'Recalculate &amp; save' : 'Mark as on today\'s formulas'}</button>` : ''}</span>
+    </div>`;
+  wireRecalcRows(dlg);
+  dlg.querySelector('#rr-x').addEventListener('click', () => dlg.close());
+  const go = dlg.querySelector('#rr-go');
+  if (go) go.addEventListener('click', async () => {
+    const label = go.textContent;
+    go.disabled = true; go.textContent = 'Recalculating…';
+    try {
+      pushUndo();
+      S.bv = await POST(`/budgets/${b.id}/recalc`);
+      dlg.close(); render();
+      if (n) toastMsg(`Recalculated: ${n} line${n === 1 ? '' : 's'} moved. Undo puts them back.`);
+    } catch (e) { go.disabled = false; go.textContent = label; alert(e.message || String(e)); }
+  });
+}
+
+/* ---- recalculate many budgets at once (dashboard): the same review per budget (click a budget for every line it
+   moves, then a line for its months), then apply ---- */
 async function openRecalcMany(ids) {
   let dlg = document.getElementById('recalc-dlg');
-  if (!dlg) { dlg = document.createElement('dialog'); dlg.id = 'recalc-dlg'; dlg.style.width = 'min(820px, 94vw)'; document.body.appendChild(dlg); }
-  const coaName = new Map(S.state.coa.map((a) => [a.code, a.name]));
-  const d = (v) => (Math.abs(v) < 0.5 ? '—' : (v > 0 ? '+' : '−') + money(Math.abs(v)));
+  if (!dlg) { dlg = document.createElement('dialog'); dlg.id = 'recalc-dlg'; document.body.appendChild(dlg); }
+  dlg.style.width = 'min(1100px, 95vw)'; dlg.style.maxWidth = 'none';
+  let preview = null;
   const paint = (r, done) => {
+    // after saving, the save's own result has no line lists: keep the preview's
+    const byId = new Map(((preview && preview.budgets) || []).map((x) => [x.id, x]));
     dlg.innerHTML = `<h2>Recalculate ${ids.length} budget${ids.length === 1 ? '' : 's'}</h2>
-      <p class="muted" style="font-size:12px; margin:0 0 8px">${done ? 'Done. Each budget that changed has a save point named "Before recalculating all".' : 'Preview: nothing is saved yet. Every formula is re-run on the current defaults and inputs; hand-typed lines stay as they are.'}</p>
-      ${r ? `<div style="max-height:52vh; overflow:auto"><table class="list"><tr><th>Budget</th><th>Lines that move</th><th>NOI before</th><th>NOI after</th><th>Change</th><th>Biggest moves</th></tr>
-        ${r.budgets.map((x) => `<tr><td>${esc(x.code)} ${x.year}${x.type === 'annual' ? '' : ' <span class="muted">Y1</span>'}</td><td>${x.lines}</td><td>${money(x.noiBefore)}</td><td>${money(x.noiAfter)}</td><td>${d(x.noiAfter - x.noiBefore)}</td><td class="muted" style="font-size:11.5px">${x.top.map((t) => `${t.gl} ${esc(String(coaName.get(t.gl) || '').slice(0, 18))} ${d(t.d)}`).join(' · ')}</td></tr>`).join('')}</table></div>` : '<span class="muted">Working…</span>'}
+      <p class="muted" style="font-size:12px; margin:0 0 8px">${done ? 'Done. Each budget that changed has a save point named "Before recalculating all".' : 'Preview: nothing is saved yet. Every formula is re-run on the current defaults and inputs; hand-typed lines stay as they are. Click a budget for every line it moves, then a line for its months.'}</p>
+      ${r ? `<div style="max-height:60vh; overflow:auto"><table class="list rc-many"><tr><th>Budget</th><th>Lines that move</th><th>NOI before</th><th>NOI after</th><th>Change</th><th>Biggest moves</th></tr>
+        ${r.budgets.map((x) => {
+          const p = byId.get(x.id) || x;
+          const open = (p.rows || []).length > 0;
+          return `<tr class="${open ? 'rc-bud' : ''}" data-rcb="${x.id}" ${open ? 'title="Click for every line that moves"' : ''}><td>${open ? '<span class="rc-tw">▸</span> ' : ''}${esc(x.code)} ${x.year}${x.type === 'annual' ? '' : ' <span class="muted">Y1</span>'}${p.stale ? ' <span class="muted" title="Built on older formulas">· older formulas</span>' : ''}</td><td>${x.lines}</td><td>${money(x.noiBefore)}</td><td>${money(x.noiAfter)}</td><td style="white-space:nowrap">${rcDelta(x.noiAfter - x.noiBefore)}</td><td class="muted" style="font-size:11.5px">${x.top.map((t) => `${t.gl} ${esc(glName(t.gl).slice(0, 18))} ${rcDelta(t.d)}`).join(' · ')}</td></tr>
+            ${open ? `<tr class="rc-budlines" data-rcbl="${x.id}" hidden><td colspan="6"><div class="rc-sum" style="margin:2px 0 6px">${rcTotals({ income: p.income, expense: p.expense, noi: { before: p.noiBefore, after: p.noiAfter } })}</div>${recalcRowsHtml(p.rows, p.monthLabels || MONTHS, false, p.refs)}</td></tr>` : ''}`;
+        }).join('')}</table></div>` : '<span class="muted">Working…</span>'}
       <div class="err" id="rc-err"></div>
       <div class="row" style="justify-content:flex-end; margin-top:10px"><button class="btn sub" id="rc-x">Close</button>${r && !done ? ' <button class="btn" id="rc-go">Recalculate &amp; save</button>' : ''}</div>`;
+    dlg.querySelectorAll('tr.rc-bud').forEach((tr) => tr.addEventListener('click', () => {
+      const d = dlg.querySelector(`tr.rc-budlines[data-rcbl="${tr.dataset.rcb}"]`);
+      if (!d) return;
+      d.hidden = !d.hidden;
+      tr.querySelector('.rc-tw').textContent = d.hidden ? '▸' : '▾';
+    }));
+    wireRecalcRows(dlg);
     dlg.querySelector('#rc-x').addEventListener('click', () => dlg.close());
     const go = dlg.querySelector('#rc-go');
     if (go) go.addEventListener('click', async () => {
@@ -3267,7 +3492,7 @@ async function openRecalcMany(ids) {
     });
   };
   paint(null, false); dlg.showModal();
-  try { paint(await POST('/budgets-recalc', { ids, dryRun: true }), false); }
+  try { preview = await POST('/budgets-recalc', { ids, dryRun: true }); paint(preview, false); }
   catch (e) { paint(null, false); dlg.querySelector('#rc-err').textContent = e.message; }
 }
 
@@ -3473,16 +3698,25 @@ function importReviewHtml(bv) {
       ? `<td class="l irnote irchg" title="${esc(`Note from the file${r.curNote ? `; the line's note now: ${r.curNote}` : ''}`)}">${r.note ? esc(r.note) : '<i>(note cleared)</i>'}</td>`
       : `<td class="l irnote muted" title="The line's note now (not changed in the file)">${esc(r.curNote || '')}</td>`;
     const months = r.months.map((v, i) => irMonthCell(ir, r, i)).join('');
+    // the GL dropdown (as the budget grid's): current model, the revised share of the year, prior T12, CY budget
+    const open = S.irAll || (S.irOpen && S.irOpen.has(r.gl));
+    const lead = '<td class="l stick irref">{label}</td><td colspan="5"></td>';
+    const drop = open ? [
+      { label: 'Current model', months: r.model.map((v) => Number(v) || 0) },
+      { label: 'Revised (Excel) — share of the year', months: r.months.map((v) => Number(v) || 0), pctOnly: true },
+      ...(r.t12 ? [{ label: (S.bv.hist && S.bv.hist.t12 && S.bv.hist.t12.label) || 'Prior T12', period: (S.bv.hist && S.bv.hist.t12 && S.bv.hist.t12.period) || '', months: r.t12.map((v) => Number(v) || 0), ref: true }] : []),
+      ...glRefSeries(r.gl, { budget: S.bv.hist && S.bv.hist.budget }),
+    ].map((s) => distRowHtml({ ...s, yearCell: false }, 12, { lead, tail: '<td></td>' })).join('') : '';
     return `<tr class="${r.status === 'flagged' ? 'irflag' : ''}">
-      <td class="l stick"><b>${esc(r.gl)}</b> ${esc(r.name)}${r.status === 'flagged' ? ' <span class="badge irflagb">flagged</span>' : ''}${r.file && r.file !== ir.file ? `<div class="muted" style="font-size:10.5px">from ${esc(r.file)}</div>` : ''}</td>
+      <td class="l stick"><span class="ir-tw" data-irtw="${esc(r.gl)}" title="Show the current model, the prior T12 and the CY budget for this GL by month, with each month's share of the year">${open ? '▾' : '▸'}</span> <b>${esc(r.gl)}</b> ${esc(r.name)}${r.status === 'flagged' ? ' <span class="badge irflagb">flagged</span>' : ''}${r.file && r.file !== ir.file ? `<div class="muted" style="font-size:10.5px">from ${esc(r.file)}</div>` : ''}</td>
       ${noteCell}
       <td>${r.t12Year == null ? '<span class="muted">—</span>' : money(r.t12Year)}</td>
       <td>${money(r.modelYear || 0)}</td>
       <td class="${r.typed && r.typed.length ? 'irchg' : ''}" data-iryr="${esc(r.gl)}"><b>${money(r.fileYear || 0)}</b></td>
       <td class="${d < 0 ? 'neg' : ''}" data-irdelta="${esc(r.gl)}">${d === '' || Math.abs(d) < 1 ? '<span class="muted">—</span>' : money(d)}</td>
       ${months}
-      <td>${seg(r.gl)}</td></tr>`;
-  }).join('');
+      <td>${seg(r.gl)}</td></tr>${drop}`;
+  }).join('\u0001');
   const capRow = ir.capital ? `<tr><td class="l stick"><b>Capital</b> (Summary D27)</td><td class="l irnote muted">Cash on cash divides by it</td><td></td><td>${money(ir.capital.from)}</td><td class="irchg"><b>${money(ir.capital.to)}</b></td><td>${money(ir.capital.to - ir.capital.from)}</td><td colspan="12"></td>
       <td><span class="edseg irseg"><button class="${S.irDec.cap === 'accept' ? 'on' : ''}" data-ircap="accept">Accept</button><button class="${S.irDec.cap === '' ? 'on' : ''}" data-ircap="" title="Hold it">Flag</button><button class="${S.irDec.cap === 'deny' ? 'on' : ''}" data-ircap="deny">Deny</button></span></td></tr>` : '';
   const nDec = Object.values(D).filter(Boolean).length + (S.irDec.cap ? 1 : 0);
@@ -3491,7 +3725,8 @@ function importReviewHtml(bv) {
   const coaBy = new Map((S.state.coa || []).map((a) => [a.code, a]));
   const secOf = (gl) => (coaBy.get(gl) || {}).section || 'other';
   const ordered = ir.rows.map((r, i) => ({ r, i, sec: secOf(r.gl), ord: (S.state.coa || []).findIndex((a) => a.code === r.gl) })).sort((x, y) => (x.ord < 0 ? 1e9 : x.ord) - (y.ord < 0 ? 1e9 : y.ord));
-  const rowHtml = rows.split('</tr>');
+  // one block per GL (its row and any dropdown rows under it)
+  const rowHtml = rows.split('\u0001');
   const grouped = (() => {
     const out = []; let last = null;
     const secs = {};
@@ -3502,7 +3737,7 @@ function importReviewHtml(bv) {
         out.push(`<tr class="irsec"><td class="l stick" colspan="6"><b>${esc(sec.replace(/_/g, ' '))}</b> <span class="muted">${secs[sec]} GL${secs[sec] === 1 ? '' : 's'}</span></td><td colspan="12"></td>
           <td><span class="edseg irseg">${['accept', 'flag', 'deny'].map((v) => `<button data-irsec="${esc(sec)}" data-v="${v}" title="${v === 'accept' ? 'Accept' : v === 'flag' ? 'Flag' : 'Deny'} every GL in this section">${v === 'accept' ? 'Accept' : v === 'flag' ? 'Flag' : 'Deny'} section</button>`).join('')}</span></td></tr>`);
       }
-      out.push(rowHtml[i] + '</tr>');
+      out.push(rowHtml[i]);
     }
     return out.join('');
   })();
@@ -3511,6 +3746,7 @@ function importReviewHtml(bv) {
       <div><b>Import review</b> <span class="badge">${ir.rows.length} GL${ir.rows.length === 1 ? '' : 's'}${flagged ? ` · ${flagged} flagged` : ''}</span>
         <span class="muted" style="font-size:11.5px"> · ${esc(ir.file)} · ${ir.by ? `${esc(ir.by)}, ` : ''}${new Date(ir.at).toLocaleString()} · changes vs ${esc(ir.base)}</span></div>
       <div class="row" style="gap:6px; align-items:center">
+        <button class="chip hist-all${S.irAll ? ' on' : ''}" id="ir-refall" title="Unfold under every GL: the current model, the revised share of the year, the prior T12 and the CY budget by month (click a GL's ▸ for one)">${S.irAll ? '▾' : '▸'} Model &amp; T12 under every GL</button>
         <button class="btn sub sm" data-irall="accept">Accept all</button><button class="btn sub sm" data-irall="flag">Flag all</button><button class="btn sub sm" data-irall="deny">Deny all</button>
         <button class="btn sm" id="ir-apply" ${nDec ? '' : 'disabled'} title="Apply the accepted GLs, drop the denied ones; flagged and undecided GLs stay here">Apply decisions${nDec ? ` (${nDec})` : ''}</button>
       </div>
@@ -3526,6 +3762,15 @@ function importReviewHtml(bv) {
 function wireImportReview(el, b) {
   const ir = S.bv && S.bv.importReview;
   if (!ir) return;
+  el.querySelectorAll('[data-irtw]').forEach((x) => x.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (!S.irOpen) S.irOpen = new Set();
+    const g = x.dataset.irtw;
+    if (S.irAll) { S.irAll = false; S.irOpen = new Set(ir.rows.map((r) => r.gl).filter((c) => c !== g)); }
+    else if (S.irOpen.has(g)) S.irOpen.delete(g); else S.irOpen.add(g);
+    render();
+  }));
+  { const ra = el.querySelector('#ir-refall'); if (ra) ra.addEventListener('click', () => { S.irAll = !S.irAll; if (!S.irAll) S.irOpen = new Set(); render(); }); }
   el.querySelectorAll('[data-irdec]').forEach((x) => x.addEventListener('click', () => { const g = x.dataset.irdec; S.irDec.d[g] = S.irDec.d[g] === x.dataset.v ? '' : x.dataset.v; render(); }));
   el.querySelectorAll('[data-irall]').forEach((x) => x.addEventListener('click', () => { for (const r of ir.rows) S.irDec.d[r.gl] = x.dataset.irall; if (ir.capital) S.irDec.cap = x.dataset.irall === 'flag' ? '' : x.dataset.irall; render(); }));
   el.querySelectorAll('[data-irsec]').forEach((x) => x.addEventListener('click', () => {
@@ -3672,7 +3917,7 @@ function staleBannerHtml(bv) {
   if (!staleCalc(bv)) return '';
   const when = bv.budget.calc_at ? `last calculated ${new Date(bv.budget.calc_at).toLocaleString()}` : 'calculated before formula versions were tracked';
   return `<div class="stalebar" title="Stored lines only move when a budget is recalculated. Formulas or defaults have changed since this one was built, so some lines would come out different today.">
-    ⚠ This budget was ${when}, on older formulas. Overrides are kept. <button class="btn sm" id="stale-recalc">↻ Recalc now</button></div>`;
+    ⚠ This budget was ${when}, on older formulas. Overrides are kept. <button class="btn sm" id="stale-recalc">↻ Review &amp; recalc</button></div>`;
 }
 
 /* ---- the defaults this budget is running on ---- */

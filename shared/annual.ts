@@ -39,36 +39,57 @@ import {
 
 /** Bump whenever a formula or default changes what a (re)calculation produces. A budget is
     stamped with it on every full build (budgets.calc_version); the editor flags a budget
-    calculated on an older one, because stored lines only move on Recalc. */
-export const ENGINE_VERSION = '2026-11-25b';   // b: vacancy on GPR + HAP (4994 + 4995 + 4996), the % row's base; a: trash reim never capped; typed recovery targets; fee rate follows the income month; one-time spikes move the largest month only (row shapes keep their months); a row shape wins over a set's zero; collection fee without the chain; January GPR start; LTL % of GPR; fit toward flat; vacancy anchor switch
-// (2026-11-19e: LTL market growth off the rent roll GPR, not GPR net of HAP)
-// 2026-11-19d: 5157 = move-ins × setup fee ($150) + VCR admin fees
-// 2026-11-19c: per-move-in income follows turnover from the T12
-// 2026-11-19b: no fit on a line that carries a contract
-// 2026-11-19a:   // a: TPND review — utility cap on the gross bill at a split property, an annual bill on "last month" no longer drops, RE tax MF share shown
-// 2026-11-18e:   // e: no curve or T12 fit ever on a corporate formula
-// d:   // d: November gift cards = $500 x allocated employees
-// c:   // c: review-checklist defaults (one-time months, even bonus quarters, fixed fees, 5110 T12, gap fill)
-// b: % increase over contract cost (inputs.contractPct)
-// a: TPND split adds 6924; fee on combined TPND + TPNDC income; final fee keeps the split
-// earlier: 2026-11-17a:   // a: another property's curve on every formula (applied again at the end of a build)
-// earlier: 2026-11-16e:   // e: no $0 month on a recurring line (acquisitions); utility recovery capped by group
-// earlier: 2026-11-16d: a vacancy % typed for a month overrides the formula
-// earlier: 2026-11-16c: the % of income fee rebuilt on the final prior-month income
-// earlier: 2026-11-16b: a new acquisition's collection rate falls back to the T12 / plan when nothing posted
-// earlier: 2026-11-16a:   // a: a new acquisition's DQ defaults to the UW vacancy + DQ (Y1/Y2 by months) less vacancy
-// earlier: 2026-11-13g: taxes at least the T12 x 1.03, never down
-// earlier: f: a new acquisition's typed DQ / collection / recovery / fee % win
-// earlier: e: pest fee per occupied unit (spec §5.2)
-// earlier: d: months from another property's curve (shapeFromGl); fee off the acquisition plan
-// earlier: c: RE tax from the bill inputs (spec §2), accrual as the fallback
-// earlier: b: RE taxes from the current accrual; formula-set growth % no longer pulls plan lines
-// earlier: a: new acquisitions' delinquency chain from the posted months
-// earlier: h: fit to T12 / section picks work on plan-run acquisitions
-// earlier: g: lines with a formula picked on the row are not laid over by the acquisition plan
-// earlier: f: an acquisition's rent-roll GPR / LTL keep their own months (steps)
-// earlier: e: delinquency chain (PPC on DQ, recovery on 60-day uncollected, collection fee 50%); HAP back on 4995 / 4996
-// earlier: d: acquisition levels move toward the pace since closing (fit), T12 fill follows the seller; c: HAP inside GPR (4994); b: new acquisitions weighted Y1/Y2 by months, shaped by history
+    calculated on an older one, because stored lines only move on Recalc. Every bump adds its
+    line at the top of ENGINE_CHANGES (a test holds the two together). */
+export const ENGINE_VERSION = '2026-11-25b';
+
+/** What each formula version changed, newest first, in plain words. The Recalc review lists the entries newer than the
+    budget's own calc_version ("Formula updates since this budget was built"). Versions before 2026-11-12b carried no note. */
+export const ENGINE_CHANGES: { v: string; what: string }[] = [
+  { v: '2026-11-25b', what: "Vacancy is a % of GPR + HAP (4994 + 4995 + 4996); that sum is the % row's base" },
+  { v: '2026-11-25a', what: "Trash reimbursement never capped; typed recovery targets; the fee rate follows the income month; one-time spikes move the largest month only (row shapes keep their months); a row shape wins over a formula set's zero; collection fee without the delinquency chain; January GPR start; LTL as a % of GPR; fit toward flat; vacancy anchor switch" },
+  { v: '2026-11-19e', what: "LTL market growth runs off the rent-roll GPR, not GPR net of HAP" },
+  { v: '2026-11-19d', what: "5157 = move-ins × setup fee ($150) + VCR admin fees" },
+  { v: '2026-11-19c', what: "Per-move-in income follows turnover from the T12" },
+  { v: '2026-11-19b', what: "No T12 fit on a line that carries a contract" },
+  { v: '2026-11-19a', what: "TPND review: utility cap on the gross bill at a split property; an annual bill on “last month” no longer drops; RE tax MF share shown" },
+  { v: '2026-11-18e', what: "No curve or T12 fit ever on a corporate formula" },
+  { v: '2026-11-18d', what: "November gift cards = $500 × allocated employees" },
+  { v: '2026-11-18c', what: "Review-checklist defaults: one-time months, even bonus quarters, fixed fees, 5110 from the T12, gap fill" },
+  { v: '2026-11-18b', what: "% increase over contract cost (contract %)" },
+  { v: '2026-11-18a', what: "TPND split adds 6924; fee on combined TPND + TPNDC income; the final fee keeps the split" },
+  { v: '2026-11-17b', what: "Gutter contracts bill in March and November" },
+  { v: '2026-11-17a', what: "Another property's curve can shape any formula (applied again at the end of a build)" },
+  { v: '2026-11-16e', what: "No $0 month on a recurring line (acquisitions); utility recovery capped by group" },
+  { v: '2026-11-16d', what: "A vacancy % typed for a month overrides the formula" },
+  { v: '2026-11-16c', what: "The % of income fee is rebuilt on the final prior-month income" },
+  { v: '2026-11-16b', what: "A new acquisition's collection rate falls back to the T12 / plan when nothing has posted" },
+  { v: '2026-11-16a', what: "A new acquisition's DQ defaults to the UW vacancy + DQ (Y1/Y2 by months) less vacancy" },
+  { v: '2026-11-13g', what: "Taxes at least the T12 × 1.03, never down" },
+  { v: '2026-11-13f', what: "A new acquisition's typed DQ / collection / recovery / fee % win" },
+  { v: '2026-11-13e', what: "Pest fee per occupied unit (spec §5.2)" },
+  { v: '2026-11-13d', what: "Months from another property's curve (shape from another GL); fee off the acquisition plan" },
+  { v: '2026-11-13c', what: "RE tax from the bill inputs (spec §2), the accrual as the fallback" },
+  { v: '2026-11-13b', what: "RE taxes from the current accrual; a formula set's growth % no longer pulls plan lines" },
+  { v: '2026-11-13a', what: "New acquisitions' delinquency chain from the posted months" },
+  { v: '2026-11-12h', what: "Fit to T12 / section picks work on plan-run acquisitions" },
+  { v: '2026-11-12g', what: "Lines with a formula picked on the row are not laid over by the acquisition plan" },
+  { v: '2026-11-12f', what: "An acquisition's rent-roll GPR / LTL keep their own months (steps)" },
+  { v: '2026-11-12e', what: "Delinquency chain (PPC on DQ, recovery on 60-day uncollected, collection fee 50%); HAP back on 4995 / 4996" },
+  { v: '2026-11-12d', what: "Acquisition levels move toward the pace since closing (fit); T12 fill follows the seller" },
+  { v: '2026-11-12c', what: "HAP inside GPR (4994)" },
+  { v: '2026-11-12b', what: "New acquisitions weighted Y1/Y2 by months, shaped by history" },
+];
+
+/** The formula updates a budget built on `calcVersion` has not had yet, newest first. `older` = it was built before the
+    oldest note (or before versions were tracked), so there are earlier, unlisted changes too. */
+export function changesSince(calcVersion: string | null | undefined): { list: { v: string; what: string }[]; older: boolean } {
+  if (calcVersion === ENGINE_VERSION) return { list: [], older: false };
+  const cv = String(calcVersion || '');
+  const list = ENGINE_CHANGES.filter((c) => !cv || c.v > cv);
+  const oldest = ENGINE_CHANGES[ENGINE_CHANGES.length - 1].v;
+  return { list, older: !cv || cv < oldest };
+}
 
 /** Header label for a budget statement used as a reference column: a calendar year reads
     "2026 budget"; anything else names its real window ("budget Nov-25–Oct-26") — the Yardi

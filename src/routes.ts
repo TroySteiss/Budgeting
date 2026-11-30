@@ -6,11 +6,11 @@ import multer from 'multer';
 import { query, tx, inRegion, regionOfRequest, currentRegion } from './db.js';
 import { logChange, withChangeCtx, changeLabel, noteLineDiffs, trackingChanges, diffLines, flushChangeLog } from './change-log.js';
 import { requireAuth, requireAdmin, login, logout, status } from './auth.js';
-import { parseUwBook, parseUad, parseComparison, parseSellerT12, parsePayrollModel, parseReviewDraft, parseComparisonActuals, parseBudgetCsvBlocks, budgetCsvBlockText, parseMonarchStatement, parseYardiBudgetTemplate, parsePayrollTemplate, detectUploadKind, parseReviewApply, type BudgetCsvParsed } from './importers.js';
+import { parseUwBook, parseUad, parseComparison, parseSellerT12, parsePayrollModel, parseReviewDraft, parseReviewDrafts, type ReviewDraft, parseComparisonActuals, parseBudgetCsvBlocks, budgetCsvBlockText, parseMonarchStatement, parseYardiBudgetTemplate, parsePayrollTemplate, detectUploadKind, parseReviewApply, type BudgetCsvParsed } from './importers.js';
 import {
   generateAnnualLines, regenerateAnnual, defaultAnnualInputs, copyFormulas, sectionFormulaSource, applyY1Plan, clearY1Plan, y1Check, type Y1Plan, stmtCalendar, trailing12, annualizedFromCal,
   acqCalendarPlan, applyPlanSlice, postedSinceClosing, type AcqHistory, sellerFillT12, dqChain, fitToT12, acqDelinquency, applyT12Adjust, FIXED_ANNUAL_GLS, y1MonthsIn, uwCheck, sinceClosing, contractLine, ACQ_FIT_DEFAULT, TURN_EXPENSE_GLS, expirationsFromLeases, lagMonths, type AcqPlan,
-  refFromCalendar, refColumn, ENGINE_VERSION, effectiveRules, followsDefaults, builtinShape, shapeRule, ruleShapeOf, isEngineRule, CORP_RATES, type AnnualRule, budgetRefLabel, formulaSetFromBudget, applyFormulaSet, formulaOverride, formulaSetGls, corpGuidanceLine, scalePlanLines, taxFloor, uwDqBundle, fillCalMonths, mgmtFeeOnIncome, mgmtFeeRates, vacancyMonthOverride, fillDeadMonths, capUtilityRecovery, timingDefaultsFromRules, flatFeeBilling, applyShapeFrom, summaryColumn, summaryLabels, type SummaryCol, type FormulaSet, type TemplateData, type StmtData, type AnnualSources, gprStepsForTarget, gprStepsSummary, FLAT_FEE_PROPERTIES, ALLOC_OUT_DEFAULTS, allocOutFor, guidanceCheck, DEFAULT_GUIDANCE, normalizeGuidance, elevatedInsuranceRate, type BudgetGuidance, noiQuarters, refollowMgmtFee, spikeShare, isFyBudgetStmt } from '../shared/annual.js';
+  refFromCalendar, refColumn, ENGINE_VERSION, changesSince, effectiveRules, followsDefaults, builtinShape, shapeRule, ruleShapeOf, isEngineRule, CORP_RATES, type AnnualRule, budgetRefLabel, formulaSetFromBudget, applyFormulaSet, formulaOverride, formulaSetGls, corpGuidanceLine, scalePlanLines, taxFloor, uwDqBundle, fillCalMonths, mgmtFeeOnIncome, mgmtFeeRates, vacancyMonthOverride, fillDeadMonths, capUtilityRecovery, timingDefaultsFromRules, flatFeeBilling, applyShapeFrom, summaryColumn, summaryLabels, type SummaryCol, type FormulaSet, type TemplateData, type StmtData, type AnnualSources, gprStepsForTarget, gprStepsSummary, FLAT_FEE_PROPERTIES, ALLOC_OUT_DEFAULTS, allocOutFor, guidanceCheck, DEFAULT_GUIDANCE, normalizeGuidance, elevatedInsuranceRate, type BudgetGuidance, noiQuarters, refollowMgmtFee, spikeShare, isFyBudgetStmt } from '../shared/annual.js';
 import { loadAnnualRules } from './annual-rules.js';
 import { reviewCell, normalizeReviewRules, DEFAULT_REVIEW_RULES, REVIEW_KINDS, REVIEW_FIX_KINDS, type ReviewRule, type ReviewResult } from '../shared/review.js';
 import { planApply, refileReviewLine, type ApplyRow, type ApplyPlan } from '../shared/reviewApply.js';
@@ -24,7 +24,7 @@ import {
   calendarSlice, monthLabels, applyRounding, zero12, r2, sum, rollup, rotate12, CURVES, WAGE_GLS, type Lease, type SellerUtilRow,
   actualizeFromComparison, applyActuals, injectPreStartActuals, ownershipIndexOf, actualKey, parseActualKey, type ActualizedMonth,
   calYearOf, calMonthOf,
- companionNoiOf,
+ companionNoiOf, recalcReview,
 } from '../shared/domain.js';
 
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 50 * 1024 * 1024 } });
@@ -189,6 +189,8 @@ router.get('/state', h(async (_req, res) => {
       ltlMode: b.inputs?.ltl?.mode === 'ramp' ? 'ramp' : 'leases',
       refLabel,
       guide,
+      // an imported draft still held for its GL-by-GL review: GLs waiting (+1 for a capital change) — the dashboard's note
+      importWaiting: (b.inputs?.importReview?.rows?.length || 0) + (b.inputs?.importReview?.capital ? 1 : 0),
     };
     delete b.inputs;   // keep /state light
   }
@@ -2383,21 +2385,36 @@ router.post('/budgets/:id/restore', h(async (req, res) => {
 /* Recalculate many budgets at once (dashboard): how a changed default or formula reaches every
    budget. { ids, dryRun } - each budget gets a save point first; hand-typed lines stay. Returns
    NOI before / after and the lines that moved, per budget. */
+/** An annual budget's per-GL reference months on its own month order — the trailing-12 actuals and the CY budget, as
+    the grid's dropdown under a GL shows them (budgetView `hist`) — only for `gls`. Null for an acquisition. */
+function histRefs(lb: LoadedBudget, gls: string[]) {
+  if (!lb.annual) return null;
+  const start = lb.budget.inputs?.startMonth || 1;
+  const pick = (cal: Record<string, number[]> | null | undefined) => Object.fromEntries(gls.filter((g) => cal?.[g]).map((g) => [g, rotate12(cal![g], start)]));
+  const ref = (key: string, dflt: string) => ({ label: lb.refs.find((r) => r.key === key)?.label || dflt, period: lb.refs.find((r) => r.key === key)?.period || '' });
+  return {
+    t12: lb.actualCal ? { ...ref('actual', 'T12 actuals'), cal: pick(lb.actualCal) } : null,
+    budget: lb.budgetCal ? { ...ref('budget', 'CY budget'), cal: pick(lb.budgetRefCal || lb.budgetCal) } : null,
+  };
+}
 router.post('/budgets-recalc', h(async (req, res) => {
   const ids: number[] = [...new Set<number>((Array.isArray(req.body?.ids) ? req.body.ids : []).map(Number).filter((n: number) => Number.isFinite(n)))];
   const dryRun = req.body?.dryRun === true;
   if (!ids.length) return res.status(400).json({ error: 'Pick at least one budget' });
-  const noiOf = (lines: BudgetLine[]) => r2(sum(rollup(new Map(lines.map((l) => [l.gl_code, l.months]))).get('7280') || zero12()));
   const out: any[] = [];
   for (const id of ids) {
     const lb = await loadBudget(id);
     if (!lb) continue;
     const built = buildLines(lb, lb.budget.inputs, lb.lines);
-    const before = new Map(lb.lines.map((l) => [l.gl_code, l]));
-    const moved = built.lines.filter((l) => { const o = before.get(l.gl_code); return !o ? l.months.some((v) => v) : o.months.some((v, i) => Math.abs(v - l.months[i]) >= 0.005); });
-    const top = moved.map((l) => ({ gl: l.gl_code, d: r2(sum(l.months) - sum(before.get(l.gl_code)?.months || zero12())) })).sort((a, b) => Math.abs(b.d) - Math.abs(a.d)).slice(0, 3);
-    out.push({ id, code: String(lb.budget.property_code).toUpperCase(), year: Number(lb.budget.year), type: lb.annual ? 'annual' : 'acquisition', lines: moved.length, noiBefore: noiOf(lb.lines), noiAfter: noiOf(built.lines), top });
-    if (!dryRun && moved.length) {
+    // every line that moves (the preview lists them all; Troy 2026-11-30), not only the three biggest
+    const rv = recalcReview(lb.lines, built.lines);
+    // each moving line's reference rows (the budget grid's per-GL dropdown: prior T12, CY budget), for its months view
+    const refs = dryRun ? histRefs(lb, rv.rows.map((x) => x.gl)) : null;
+    const top = rv.rows.slice(0, 3).map((x) => ({ gl: x.gl, d: r2(sum(x.after) - sum(x.before)) }));
+    out.push({ id, code: String(lb.budget.property_code).toUpperCase(), year: Number(lb.budget.year), type: lb.annual ? 'annual' : 'acquisition', lines: rv.rows.length, noiBefore: rv.noi.before, noiAfter: rv.noi.after, top,
+               stale: lb.budget.calc_version !== ENGINE_VERSION,
+               ...(dryRun ? { rows: rv.rows, refs, income: rv.income, expense: rv.expense, monthLabels: monthLabels(Number(lb.budget.year), Number(lb.budget.inputs?.startMonth) || 1) } : {}) });
+    if (!dryRun && rv.rows.length) {
       await captureSnapshot(lb, 'Before recalculating all', req.session.username || '');
       await saveLines(id, built.lines, true);
     } else if (!dryRun) await saveLines(id, built.lines, true);   // nothing moved: still stamp the formula version
@@ -2493,11 +2510,25 @@ router.post('/contracts/bulk', h(async (req, res) => {
   res.json({ ok: true, saved, recalculated: ids });
 }));
 
+/* { dryRun: true } = the Recalc review (Troy 2026-11-30: "a good way to review what all changes are being made before a
+   recalc"): every line the recalculation would move (months before / after, its formula before / after), income /
+   expense / NOI before / after, and the formula updates since this budget was last built. Nothing is saved. */
 router.post('/budgets/:id/recalc', h(async (req, res) => {
   const id = Number(req.params.id);
   const lb = await loadBudget(id);
   if (!lb) return res.status(404).json({ error: 'Not found' });
   const built = buildLines(lb, lb.budget.inputs, lb.lines);
+  if (req.body?.dryRun === true) {
+    const rv = recalcReview(lb.lines, built.lines);
+    const bDrv = new Map(lb.lines.map((l) => [l.gl_code, l.driver]));
+    const aDrv = new Map(built.lines.map((l) => [l.gl_code, l.driver]));
+    return res.json({
+      dryRun: true, ...rv,
+      rows: rv.rows.map((x) => ({ ...x, driverBefore: bDrv.get(x.gl) || null, driverAfter: aDrv.get(x.gl) || null })),
+      calcVersion: lb.budget.calc_version || null, calcAt: lb.budget.calc_at || null, engineVersion: ENGINE_VERSION,
+      changes: changesSince(lb.budget.calc_version),
+    });
+  }
   await saveLines(id, built.lines, true);
   res.json(budgetView((await loadBudget(id))!));
 }));
@@ -3786,7 +3817,7 @@ function closedMonthIdx(lb: LoadedBudget): Set<number> {
   }
   return out;
 }
-async function draftChanges(lb: LoadedBudget, parsed: ReturnType<typeof parseReviewDraft>, filename: string): Promise<{ rows: ImportReviewRow[]; base: string; capital: { from: number; to: number } | null }> {
+async function draftChanges(lb: LoadedBudget, parsed: ReviewDraft, filename: string): Promise<{ rows: ImportReviewRow[]; base: string; capital: { from: number; to: number } | null }> {
   // the baseline: what the file was exported with
   let base: Record<string, number[]> | null = parsed.exported, baseFrom = 'the file\'s Formulas sheet';
   if (!base) {
@@ -3884,20 +3915,98 @@ router.post('/budgets/:id/import-draft', upload.single('file'), h(async (req, re
   if (parsed.code && parsed.code !== lb.budget.property_code) {
     return res.status(400).json({ error: `Draft is for ${parsed.code.toUpperCase()}, this budget is ${lb.budget.property_code.toUpperCase()}` });
   }
-  const user = req.session.username || '';
-  const d = await draftChanges(lb, parsed, req.file.originalname);
-  // a new file's GLs replace the same GLs still held from an earlier import; the others stay held
+  const d = await holdDraft(lb, parsed, req.file.originalname, req.session.username || '');
+  const view: any = budgetView((await loadBudget(lb.budget.id))!);
+  view.importResult = { review: true, ...d };
+  res.json(view);
+}));
+/** Hold one site's draft on its budget for the GL-by-GL review (nothing applied). A new file's GLs replace the same GLs
+    still held from an earlier import; the others stay held. */
+async function holdDraft(lb: LoadedBudget, parsed: ReviewDraft, filename: string, user: string) {
+  const d = await draftChanges(lb, parsed, filename);
   const prev = lb.budget.inputs?.importReview as ImportReview | undefined;
   const fresh = new Set(d.rows.map((r) => r.gl));
   const kept = (prev?.rows || []).filter((r) => !fresh.has(r.gl)).map((r) => ({ ...r, file: r.file || prev!.file }));
-  const review: ImportReview = { file: req.file.originalname.slice(0, 120), at: new Date().toISOString(), by: user, base: d.base,
-    capital: d.capital || prev?.capital || null, rows: [...d.rows.map((r) => ({ ...r, file: req.file!.originalname.slice(0, 120) })), ...kept] };
+  const file = filename.slice(0, 120);
+  const review: ImportReview = { file, at: new Date().toISOString(), by: user, base: d.base,
+    capital: d.capital || prev?.capital || null, rows: [...d.rows.map((r) => ({ ...r, file })), ...kept] };
   const inputs: BudgetInputs = { ...lb.budget.inputs, importReview: review } as any;
   await query('update budgets set inputs=$2, updated_at=now() where id=$1', [lb.budget.id, JSON.stringify(inputs)]);
-  logChange(user, 'import draft workbook (review)', { id: lb.budget.id, file: req.file.originalname, gls: d.rows.length, cells: d.rows.reduce((a, r) => a + r.typed.length, 0), base: d.base, capital: !!d.capital });
-  const view: any = budgetView((await loadBudget(lb.budget.id))!);
-  view.importResult = { review: true, gls: d.rows.length, cells: d.rows.reduce((a, r) => a + r.typed.length, 0), notes: d.rows.filter((r) => r.note != null).length, capital: !!d.capital, base: d.base };
-  res.json(view);
+  const cells = d.rows.reduce((a, r) => a + r.typed.length, 0);
+  logChange(user, 'import draft workbook (review)', { id: lb.budget.id, file: filename, gls: d.rows.length, cells, base: d.base, capital: !!d.capital });
+  return { gls: d.rows.length, cells, notes: d.rows.filter((r) => r.note != null).length, capital: !!d.capital, base: d.base, held: review.rows.length };
+}
+
+/* SEVERAL DRAFTS AT ONCE (Troy 2026-11-30: "a way to drop in / import multiple budgets at the same time … like draft
+   workbooks"). Files: any number of Budget Draft .xlsx, the "Budget Drafts" .zip the dashboard exports (every .xlsx in
+   it), or an all-sites workbook (one entry per "<CODE> Budget" tab). Each site is matched to a budget by the property in
+   its title (else the file name) and its year; `dryRun` lists the matches and what each would hold, nothing saved.
+   Then `assign` (JSON { key: budgetId | 0 }) holds each kept site on its budget's import review, exactly as that
+   budget's own Import would; the review's Accept / Flag / Deny applies it. A site whose property differs from the
+   budget picked for it is refused. */
+router.post('/import-drafts', upload.array('files', 60), h(async (req, res) => {
+  const files = (req.files || []) as Express.Multer.File[];
+  if (!files.length) return res.status(400).json({ error: 'Pick at least one draft workbook (.xlsx) or a zip of them' });
+  const dryRun = String(req.body?.dryRun || '') === '1';
+  let assign: Record<string, number> = {};
+  try { assign = req.body?.assign ? JSON.parse(String(req.body.assign)) : {}; } catch { return res.status(400).json({ error: 'assign is not valid JSON' }); }
+  const user = req.session.username || '';
+  // the workbooks, a zip opened into its .xlsx files (Excel lock files and Mac metadata skipped)
+  const books: { file: string; buf: Buffer }[] = [];
+  const skipped: { file: string; error: string }[] = [];
+  for (const f of files) {
+    if (/\.zip$/i.test(f.originalname)) {
+      const { default: JSZip } = await import('jszip');
+      let zip;
+      try { zip = await JSZip.loadAsync(f.buffer); } catch { skipped.push({ file: f.originalname, error: 'Not a readable zip' }); continue; }
+      const entries = Object.values(zip.files).filter((z) => !z.dir && /\.xlsx$/i.test(z.name) && !/(^|\/)(~\$|\._)|__MACOSX\//.test(z.name)).sort((a, b) => a.name.localeCompare(b.name));
+      if (!entries.length) skipped.push({ file: f.originalname, error: 'No .xlsx files in the zip' });
+      for (const z of entries) books.push({ file: `${f.originalname} › ${z.name.split('/').pop()}`, buf: await z.async('nodebuffer') });
+    } else if (/\.xlsx$/i.test(f.originalname)) books.push({ file: f.originalname, buf: f.buffer });
+    else skipped.push({ file: f.originalname, error: 'Not an .xlsx or .zip' });
+  }
+  const budgets = (await query('select id, property_code, year, budget_type, label from budgets order by year desc, id desc')).rows as any[];
+  const codes = new Set(budgets.map((b) => String(b.property_code).toLowerCase()));
+  const optOf = (b: any) => ({ id: Number(b.id), code: String(b.property_code).toUpperCase(), year: Number(b.year), type: b.budget_type === 'annual' ? 'annual' : 'acquisition', label: b.label || '' });
+  const items: any[] = [];
+  for (const [bi, bk] of books.entries()) {
+    let sites: ReturnType<typeof parseReviewDrafts>;
+    try { sites = parseReviewDrafts(bk.buf); } catch (e) { items.push({ key: `${bi}:0`, file: bk.file, sheet: '', error: (e as Error).message, options: [] }); continue; }
+    for (const [si, s] of sites.entries()) {
+      const key = `${bi}:${si}`;
+      const base = { key, file: bk.file, sheet: sites.length > 1 ? s.sheet : '' };
+      if (!s.draft) { items.push({ ...base, error: s.error, options: [] }); continue; }
+      // the property: the sheet title, else a code at the start of the file name ("ECND 2027 Budget Draft TS …")
+      const fromName = (bk.file.split('›').pop() || '').trim().match(/^([a-z0-9]{3,6})\b/i)?.[1]?.toLowerCase();
+      const code = s.draft.code || (fromName && codes.has(fromName) ? fromName : null);
+      const fileYear = (bk.file.split('›').pop() || '').match(/\b(20\d\d)\b/)?.[1];
+      const year = Number(fileYear) || s.draft.year || null;
+      const options = budgets.filter((b) => !code || String(b.property_code).toLowerCase() === code);
+      // that property's budget for the year (an acquisition's title year can be its start year: either year counts)
+      const match = options.find((b) => Number(b.year) === year) || options.find((b) => s.draft!.year && Number(b.year) === s.draft!.year) || (code && options.length === 1 ? options[0] : null);
+      const pick = assign[key] !== undefined ? Number(assign[key]) || 0 : match ? Number(match.id) : 0;
+      const row: any = { ...base, code: code ? code.toUpperCase() : null, year, match: match ? Number(match.id) : 0, options: options.map(optOf) };
+      if (!code) row.warn = 'The property could not be read from the workbook or its file name: pick the budget.';
+      else if (!options.length) row.error = `No ${code.toUpperCase()} budget in the tool`;
+      else if (!match) row.warn = `No ${code.toUpperCase()} ${year || ''} budget: pick one.`;
+      if (pick && !row.error) {
+        const lb = await loadBudget(pick);
+        if (!lb) row.error = 'That budget no longer exists';
+        else if (code && String(lb.budget.property_code).toLowerCase() !== code) row.error = `Draft is for ${code.toUpperCase()}, that budget is ${String(lb.budget.property_code).toUpperCase()}`;
+        else if (dryRun) {
+          const d = await draftChanges(lb, s.draft, bk.file.split('›').pop()!.trim());
+          row.preview = { gls: d.rows.length, cells: d.rows.reduce((a, r) => a + r.typed.length, 0), notes: d.rows.filter((r) => r.note != null).length, capital: d.capital, base: d.base,
+            waiting: ((lb.budget.inputs?.importReview as ImportReview | undefined)?.rows || []).length };
+        } else {
+          row.held = await holdDraft(lb, s.draft, bk.file.split('›').pop()!.trim(), user);
+          row.budgetId = pick;
+        }
+      }
+      items.push(row);
+    }
+  }
+  if (!dryRun) logChange(user, 'import drafts (bulk, review)', { files: files.map((f) => f.originalname), held: items.filter((x) => x.held).map((x) => x.budgetId) });
+  res.json({ dryRun, items, skipped });
 }));
 /* CHANGE LOG for one budget (admin only; Troy 2026-11-24). Newest first, `limit` (default 100) at a time; `before` = the
    last id shown, for the next page. Anything still queued is saved first so the list is current. */
