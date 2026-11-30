@@ -5,7 +5,7 @@
    ONLY property-level annual wages by wage GL plus cycle metadata — nothing per person
    ever leaves this module through it. */
 import { query } from './db.js';
-import { annualWagesByGl, monthlyWagesByGl, homeRegionsOf, normalizePayBasis, normalizeRmCorporateShare, type StaffingPerson, type RaiseMap } from '../shared/payroll.js';
+import { annualWagesByGl, monthlyWagesByGl, homeRegionsOf, normalizePayBasis, normalizeRmCorporateShare, applyPayrollSplits, type StaffingPerson, type RaiseMap } from '../shared/payroll.js';
 
 export async function loadSnapshotPeople(snapshotId: number): Promise<StaffingPerson[]> {
   const r = (await query('select data from staffing_snapshots where id=$1', [snapshotId])).rows[0];
@@ -15,6 +15,9 @@ export async function loadSnapshotPeople(snapshotId: number): Promise<StaffingPe
   // already loaded without any re-upload
   normalizePayBasis(people);
   normalizeRmCorporateShare(people);
+  // the companion splits ticked on the Payroll tab (TPND -> TPNDC 41.11%): wages, head counts and the tab all read them
+  const splits = (await query('select person_key, from_code, to_code, pct from payroll_splits').catch(() => ({ rows: [] }))).rows as any[];
+  if (splits.length) applyPayrollSplits(people, splits);
   return people;
 }
 export const regionOf = (p: { market?: string }): string => String(p.market || '').trim() || 'Other';

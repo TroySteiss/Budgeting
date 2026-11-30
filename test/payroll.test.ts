@@ -6,7 +6,7 @@ import {
   seatMonthly, raisedMonthCount, annualWagesByGl, monthlyWagesByGl, raisePhase, RAISE_PHASE, maskPeople, hiddenAggregates,
   positionGl, isRmPosition, isSalariedPosition, normalizePayBasis, normalizeRmCorporateShare,
   marginalBurdenPct, homeRegionsOf, newRate, adjustedPct,
-  sameName, applyStaffingDetail, type StaffingPerson,
+  sameName, applyStaffingDetail, applyPayrollSplits, PAYROLL_SPLITS, type StaffingPerson,
 } from '../shared/payroll.js';
 import { parseStaffingReport, parsePayrollDetail, detectUploadKind } from '../src/importers.js';
 import { buildRaiseWorkbook, parseRaiseImport, parseRaiseImportDetailed, type RaiseExportRow } from '../src/payroll-xlsx.js';
@@ -436,5 +436,35 @@ describe('staffing report parser (synthetic workbook)', () => {
     expect(drew.rm).toBe(true);
     expect(drew.payMethod).toBe('Salary');
     expect(drew.allocations.map((a) => a.code).sort()).toEqual(['spnd', 'wynd']);
+  });
+});
+
+describe('companion payroll splits (Troy 2026-11-30: TPND people ticked on the Payroll tab, 41.11% to TPNDC)', () => {
+  const person = (key: string, allocations: { code: string; pct: number }[]): StaffingPerson => ({
+    key, name: key, position: 'Maintenance Tech I', payMethod: 'Hourly', payRate: 20, monthlyBenefits: 0, startDate: null, status: 'FULL', oldPay: null, allocations, rm: false,
+  });
+  it('the TPND -> TPNDC split is 41.11%', () => {
+    expect(PAYROLL_SPLITS).toContainEqual({ from: 'tpnd', to: 'tpndc', pct: 0.4111 });
+  });
+  it('only a ticked person moves: 41.11% of their TPND share goes to TPNDC, the total share unchanged', () => {
+    const a = person('a', [{ code: 'clnd', pct: 0.83 }, { code: 'tpnd', pct: 0.17 }]);
+    const b = person('b', [{ code: 'clnd', pct: 0.83 }, { code: 'tpnd', pct: 0.17 }]);
+    applyPayrollSplits([a, b], [{ person_key: 'a', from_code: 'tpnd', to_code: 'tpndc', pct: 0.4111 }]);
+    const pct = (p: StaffingPerson, c: string) => p.allocations.find((x) => x.code === c)?.pct;
+    expect(pct(a, 'tpnd')).toBeCloseTo(0.17 * 0.5889, 6);
+    expect(pct(a, 'tpndc')).toBeCloseTo(0.17 * 0.4111, 6);
+    expect(pct(a, 'clnd')).toBe(0.83);
+    expect(a.allocations.reduce((x, y) => x + y.pct, 0)).toBeCloseTo(1, 6);
+    expect(a.split).toEqual({ from: 'tpnd', to: 'tpndc', pct: 0.4111 });
+    expect(b.allocations).toEqual([{ code: 'clnd', pct: 0.83 }, { code: 'tpnd', pct: 0.17 }]);   // not ticked: untouched
+  });
+  it('a TPNDC share the roster already has is added to, not replaced; the wages follow', () => {
+    const a = person('a', [{ code: 'tpnd', pct: 0.10 }, { code: 'tpndc', pct: 0.07 }]);
+    const before = annualWagesByGl([person('a', [{ code: 'tpnd', pct: 0.10 }, { code: 'tpndc', pct: 0.07 }])], 'tpnd', {}, '2027-01', 2027);
+    applyPayrollSplits([a], [{ person_key: 'a', from_code: 'tpnd', to_code: 'tpndc', pct: 0.4111 }]);
+    expect(a.allocations.find((x) => x.code === 'tpndc')!.pct).toBeCloseTo(0.07 + 0.10 * 0.4111, 6);
+    const after = annualWagesByGl([a], 'tpnd', {}, '2027-01', 2027);
+    const gl = Object.keys(before.wages)[0];
+    expect(after.wages[gl] / before.wages[gl]).toBeCloseTo(0.5889, 3);
   });
 });

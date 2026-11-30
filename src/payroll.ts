@@ -14,7 +14,7 @@ import { logChange, withChangeCtx, changeLabel } from './change-log.js';
 import { requireAuth, requireAdmin, isAdminUser, canSeeRmPay, normUser } from './auth.js';
 import { parseStaffingReport, parsePayrollModel, parsePayrollDetail } from './importers.js';
 import { loadBudget, buildLines, saveLines } from './routes.js';
-import { maskPeople, hiddenAggregates, annualWagesByGl, seatMonthly, homeRegionsOf, applyStaffingDetail, normalizePayBasis, normalizeRmCorporateShare, matchRaiseKeys, resolveRaiseKeys, type StaffingPerson, type RaiseMap, type DetailPerson } from '../shared/payroll.js';
+import { maskPeople, hiddenAggregates, annualWagesByGl, seatMonthly, homeRegionsOf, applyStaffingDetail, normalizePayBasis, normalizeRmCorporateShare, matchRaiseKeys, resolveRaiseKeys, PAYROLL_SPLITS, type StaffingPerson, type RaiseMap, type DetailPerson } from '../shared/payroll.js';
 import { loadSnapshotPeople, regionOf, marketOfCode, latestIterByRegion } from './payroll-data.js';
 import { buildRaiseWorkbook, parseRaiseImportDetailed, type RaiseExportRow, type RaiseSheetSpec } from './payroll-xlsx.js';
 
@@ -337,7 +337,29 @@ payrollRouter.get('/cycles/:id', h(async (req, res) => {
     people: maskPeople(visPeople, rmPay).map((p) => ({ ...p, homeRegion: homes.get(p.key) || null })),
     iterations: out,
     viewer: { username: user, isAdmin: admin, canRmPay: rmPay },
+    // the companion splits a person can be ticked for (TPND -> TPNDC 41.11%)
+    splits: PAYROLL_SPLITS,
   });
+}));
+
+/* ---------------- companion payroll splits (Troy 2026-11-30: "For Payroll ONLY on TPND, 41.11% of specific people get
+   allocated to Corp tenant") ----------------
+   PUT /payroll/splits/:key { from, on }: ticks / unticks one person. On = PAYROLL_SPLITS' share of their `from` allocation
+   moves to its companion wherever the roster is read (budgets pick it up on Recalc). Admin only. */
+payrollRouter.put('/splits/:key', requireAdmin, h(async (req, res) => {
+  const key = String(req.params.key || '');
+  const from = String(req.body?.from || '').toLowerCase();
+  const on = req.body?.on === true;
+  const def = PAYROLL_SPLITS.find((x) => x.from === from);
+  if (!key || !def) return res.status(400).json({ error: 'Unknown split' });
+  const user = req.session.username || '';
+  if (on) {
+    await query(`insert into payroll_splits(person_key, from_code, to_code, pct, set_by) values($1,$2,$3,$4,$5)
+                   on conflict (person_key) do update set from_code=excluded.from_code, to_code=excluded.to_code, pct=excluded.pct, set_by=excluded.set_by, set_at=now()`,
+      [key, def.from, def.to, def.pct, user]);
+  } else await query('delete from payroll_splits where person_key=$1', [key]);
+  logChange(user, on ? 'payroll split on' : 'payroll split off', { from: def.from, to: def.to, pct: def.pct });
+  res.json({ ok: true, on, ...def });
 }));
 
 /* ---------------- entries ---------------- */

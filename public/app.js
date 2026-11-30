@@ -7131,7 +7131,7 @@ function payPersonRows(c, visCodes, iter, prior, merged, region) {
       others.length ? `also ${others.map((x) => `${x.code.toUpperCase()} ${Math.round(x.pct * 100)}%`).join(' · ')}` : '',
       p.rm ? 'MIMG corporate 30%' : '',   // MI covers 30% of every RM's pay
     ].filter(Boolean).join(' · ');
-    const row = { p, pct, prim, splitN: others.length, splitTip, by, at, iterId, locked, priorPct, hidden: !!p.payHidden };
+    const row = { p, pct, prim, regA, splitN: others.length, splitTip, by, at, iterId, locked, priorPct, hidden: !!p.payHidden };
     if (!p.payHidden) {
       const nr = payNewRate(p.payMethod, p.payRate, pct);
       let cur = 0, nxt = 0;
@@ -7310,10 +7310,34 @@ function payRegionTableHtml(c, props, iter, prior, locked, tot, merged) {
     </table></div>
   </div>`;
 }
+/* COMPANION SPLIT SWITCH (Troy 2026-11-30: "For Payroll ONLY on TPND, 41.11% of specific people get allocated to Corp
+   tenant"; he picks the people): a person with a TPND share gets a tick that moves 41.11% of it to TPNDC. Admins tick;
+   everyone sees a ticked one. Budgets pick the change up on Recalc. */
+function paySplitHtml(p) {
+  const c = S.pay && S.pay.cycle;
+  const defs = (c && c.splits) || [];
+  const admin = !!(c && c.viewer && c.viewer.isAdmin);
+  return defs.map((d) => {
+    const on = !!(p.split && p.split.from === d.from);
+    if (!on && !(p.allocations || []).some((a) => a.code === d.from && a.pct)) return '';
+    const txt = `${d.from.toUpperCase()} ${+(d.pct * 100).toFixed(2)}% → ${d.to.toUpperCase()}`;
+    // the roster may already give this person a share of the companion (C&P techs: TPND 10% / TPNDC 7%): ticking moves
+    // the split share of what is left at TPND on top of it
+    const has = !on && (p.allocations || []).find((a) => a.code === d.to && a.pct);
+    const warn = has ? ` ⚠ The roster already puts ${+(has.pct * 100).toFixed(2)}% at ${d.to.toUpperCase()}; ticking moves ${+(d.pct * 100).toFixed(2)}% of the remaining ${d.from.toUpperCase()} share on top of it.` : '';
+    if (!admin) return on ? ` <span class="pay-split on" title="${esc(`${+(d.pct * 100).toFixed(2)}% of this person's ${d.from.toUpperCase()} share is allocated to ${d.to.toUpperCase()}`)}">⇢ ${esc(txt)}</span>` : '';
+    return ` <label class="pay-split${on ? ' on' : ''}" title="${esc(on ? `Ticked: ${+(d.pct * 100).toFixed(2)}% of this person's ${d.from.toUpperCase()} share sits at ${d.to.toUpperCase()} (shown in the split). Untick to put it back.` : `Tick to move ${+(d.pct * 100).toFixed(2)}% of this person's ${d.from.toUpperCase()} share to ${d.to.toUpperCase()}. Budgets pick it up on Recalc.${warn}`)}"><input type="checkbox" data-paysplit="${esc(p.key)}" data-from="${esc(d.from)}" ${on ? 'checked' : ''}> ${esc(txt)}${has ? ' ⚠' : ''}</label>`;
+  }).join('');
+}
 function payRowHtml(r) {
   const p = r.p;
   const canEdit = !r.locked && r.iterId != null;
-  const based = `${r.prim.code.toUpperCase()} ${Math.round(r.prim.pct * 100)}%${r.splitTip ? ` <span class="muted" title="${esc(r.splitTip)}" style="cursor:help">⇄${r.splitN ? ` +${r.splitN}` : ''}</span>` : ''}`;
+  /* THE SPLIT ON SHOW (Troy 2026-11-30: "On payroll, I cant even see the splits"): every property this person is
+     allocated to in the region being viewed, largest first, to two decimals; properties outside it as "+n elsewhere" */
+  const sp2 = (v) => `${+(v * 100).toFixed(2)}%`;
+  const inReg = [...(r.regA || [r.prim])].sort((a, b) => b.pct - a.pct);
+  const elsewhere = (p.allocations || []).filter((a) => !inReg.some((x) => x.code === a.code));
+  const based = `${inReg.map((a) => `<span class="pay-al${a.code === r.prim.code ? ' prim' : ''}">${esc(a.code.toUpperCase())} ${sp2(a.pct)}</span>`).join(' ')}${elsewhere.length || p.rm ? ` <span class="muted" title="${esc([elsewhere.length ? elsewhere.map((x) => `${x.code.toUpperCase()} ${sp2(x.pct)}`).join(' · ') : '', p.rm ? 'MIMG corporate 30%' : ''].filter(Boolean).join(' · '))}" style="cursor:help">${elsewhere.length ? `+${elsewhere.length} elsewhere` : '+ MIMG 30%'}</span>` : ''}${paySplitHtml(p)}`;
   const meta = [p.startDate ? `hired ${String(p.startDate).slice(0, 4)}` : '', p.oldPay ? `prior ${payRateStr(p.payMethod, p.oldPay)}` : '', p.status !== 'FULL' ? p.status : ''].filter(Boolean).join(' · ');
   if (r.hidden) {
     return `<tr><td><b>${esc(p.position)}</b></td><td>${esc(p.name)}</td><td class="muted">${based}</td><td class="muted">${p.payMethod}</td>
@@ -7351,6 +7375,14 @@ function wirePayCycle(el, c) {
     const it2 = c.iterations.find((i) => i.id === iterId);
     if (it2) it2.entries[key] = { pct, by: r.by, at: r.at };
   };
+  el.querySelectorAll('[data-paysplit]').forEach((cb) => cb.addEventListener('change', async () => {
+    cb.disabled = true;
+    try {
+      await PUT(`/payroll/splits/${encodeURIComponent(cb.dataset.paysplit)}`, { from: cb.dataset.from, on: cb.checked });
+      P.cycle = await GET(`/payroll/cycles/${P.cycleId}`);   // the roster re-reads with the split; the region / iteration stay
+      render();
+    } catch (e) { P.err = e.message; render(); }
+  }));
   el.querySelectorAll('.payin').forEach((inp) => inp.addEventListener('change', async () => {
     const iterId = Number(inp.dataset.iter);
     const pct = parseFloat(inp.value);

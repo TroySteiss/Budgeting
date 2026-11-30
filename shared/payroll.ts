@@ -23,6 +23,8 @@ export interface StaffingPerson {
   /** Explicit wage GL from the payroll detail report's Booked-To-GL column —
       beats the position mapping when present. */
   gl?: string | null;
+  /** a companion split ticked on the Payroll tab (payroll_splits): `pct` of the `from` allocation sits at `to` */
+  split?: { from: string; to: string; pct: number } | null;
 }
 
 /** One person out of the payroll DETAIL report: canonical title, the GL their
@@ -47,6 +49,28 @@ export const PAY_PERIODS_PER_YEAR = 26;
     70%, keeping the mix — the corporate share is never budgeted at the
     properties. Applied on READ like the other rules, so no re-upload. */
 export const RM_CORPORATE_SHARE = 0.30;
+/* COMPANION PAYROLL SPLITS (Troy 2026-11-30: "For Payroll ONLY on TPND, 41.11% of specific people get allocated to Corp
+   tenant"): the property pairs a person's share can be split across, and the share that moves. Only people ticked on the
+   Payroll tab move (applyPayrollSplits); nobody is split by default. */
+export const PAYROLL_SPLITS: { from: string; to: string; pct: number }[] = [{ from: 'tpnd', to: 'tpndc', pct: 0.4111 }];
+/** Move `pct` of each ticked person's `from` allocation to `to` (added to any `to` share they already have). The person
+    keeps the same total share; `split` records what was done. Pure on the array it is given (mutates the people). */
+export function applyPayrollSplits(people: StaffingPerson[], splits: { person_key: string; from_code: string; to_code: string; pct: number }[]): void {
+  const by = new Map(splits.map((x) => [String(x.person_key), x]));
+  for (const p of people) {
+    const sp = by.get(String(p.key));
+    if (!sp) continue;
+    const pct = Math.min(1, Math.max(0, Number(sp.pct) || 0));
+    const from = (p.allocations || []).find((a) => a.code === sp.from_code);
+    if (!from || !from.pct || !pct) continue;
+    const moved = Math.round(from.pct * pct * 1e6) / 1e6;
+    from.pct = Math.round((from.pct - moved) * 1e6) / 1e6;
+    const to = p.allocations.find((a) => a.code === sp.to_code);
+    if (to) to.pct = Math.round((to.pct + moved) * 1e6) / 1e6;
+    else p.allocations.push({ code: sp.to_code, pct: moved });
+    p.split = { from: sp.from_code, to: sp.to_code, pct };
+  }
+}
 export function normalizeRmCorporateShare(people: StaffingPerson[]): number {
   const target = 1 - RM_CORPORATE_SHARE;
   let changed = 0;
