@@ -194,8 +194,11 @@ function drvMetaBase(l) {
     case 'mgmtPct': { const fy = l.driver.firstYear;
       const bq = Array.isArray(l.driver.byQuarter) ? l.driver.byQuarter : null;
       const qLab = quarterLabels();
-      const qTxt = bq ? ` · by quarter: ${bq.map((q, i) => (q ? `${qLab[i]} ${q.pct != null ? `${(q.pct * 100).toFixed(2)}%` : 'fee %'} (return ${(q.ret * 100).toFixed(1)}%)` : `${qLab[i]} ${((l.driver.pct || 0) * 100).toFixed(2)}%`)).join(', ')}${l.driver.noMatrix ? " · ⚠ the linked template has no fee matrix, so a typed return can't set the fee" : ''}` : '';
-      if (bq) return { cls: 'drv-fee', tag: fy ? '%INC·Y1·RET' : '%INC·RET', label: `Management fee on the prior month's income${fy ? `; ${((fy.pct || 0) * 100).toFixed(2)}% for the first 12 months of ownership (through ${fy.through})` : ''}${qTxt}. Each typed return reads the template's fee matrix` };
+      // a quarter's tier starts the month after it ends (Troy 2026-11-30): Q1's from the 4th budget month; Q4's is next year's
+      const mLab = (S.bv && S.bv.monthLabels) || MONTHS;
+      const from = (i) => (i < 3 ? `from ${String(mLab[(i + 1) * 3]).replace(/[-\s]\d+$/, '')}` : 'next year');
+      const qTxt = bq ? ` · by quarter: ${bq.map((q, i) => (q ? `${qLab[i]} return ${(q.ret * 100).toFixed(1)}% → ${q.pct != null ? `${(q.pct * 100).toFixed(2)}%` : 'fee %'} ${from(i)}` : `${qLab[i]} blank → ${((l.driver.pct || 0) * 100).toFixed(2)}% ${from(i)}`)).join(', ')}${l.driver.noMatrix ? " · ⚠ the linked template has no fee matrix, so a typed return can't set the fee" : ''}` : '';
+      if (bq) return { cls: 'drv-fee', tag: fy ? '%INC·Y1·RET' : '%INC·RET', label: `Management fee on the prior month's income${fy ? `; ${((fy.pct || 0) * 100).toFixed(2)}% for the first 12 months of ownership (through ${fy.through})` : ''}${qTxt}. Each typed return reads the template's fee matrix; the new rate starts the month after that quarter ends` };
       return { cls: 'drv-fee', tag: fy ? '%INC·Y1' : '%INC', label: fy ? `Management fee: ${((fy.pct || 0) * 100).toFixed(2)}% for the first 12 months of ownership (income through ${fy.through}; ${fy.months} fee month${fy.months === 1 ? '' : 's'} of this budget), then ${((l.driver.pct || 0) * 100).toFixed(2)}% — on the prior month's income` : `${((l.driver.pct || 0) * 100).toFixed(2)}% of ${l.driver.priorMonth ? 'prior-month ' : ''}income${Array.isArray(l.driver.feeExtra) ? ` — basis includes ${String(l.driver.feeExtraFrom || 'companion').toUpperCase()} income ($${money(l.driver.feeExtra.reduce((a, b) => a + (Number(b) || 0), 0))} for the year)` : ''}` }; }
     case 'interest': return { cls: 'drv-int', tag: 'INT', label: 'Interest (loan × rate × days)' };
     case 'sellerUtil': return { cls: 'drv-t12', tag: 'SLR', label: 'Seller statement level (× growth)' };
@@ -2854,7 +2857,7 @@ function paramFor(gl, line, inp) {
     const mx = feeMatrixText();
     const retPatch = (q) => (v) => ({ mgmtReturns: [0, 1, 2, 3].map((j) => (j === q ? (v == null ? null : v / 100) : (mr[j] ?? null))) });
     return {
-      title: `6112 Management fee — % of the prior month's income. Type a quarter's return (annualized) and that quarter's fee follows the template's fee matrix${mx ? ` (${mx})` : ' (none on the linked template)'}. Blank = the fee %.`,
+      title: `6112 Management fee — % of the prior month's income. Type a quarter's return (annualized): the fee moves to that return's tier on the template's fee matrix${mx ? ` (${mx})` : ' (none on the linked template)'} the month after the quarter ends (Q2's return sets the fee from its 7th month). The first three months stay at the fee %; a Q4 return is next year's. Blank = the fee %.`,
       summary: `${pct(inp.mgmtPct || 0)}%${mr.some((v) => v != null) ? ` · returns ${[0, 1, 2, 3].map((q) => (mr[q] == null ? '—' : `${+(mr[q] * 100).toFixed(1)}%`)).join(' / ')}` : ' · returns'}`,
       multi: [
         { k: 'mgmtPct', short: 'Fee %', unit: '%', label: 'Of the prior month\'s income; any quarter left blank', value: pct(inp.mgmtPct || 0), patch: (v) => ({ mgmtPct: v / 100 }) },
@@ -7836,7 +7839,7 @@ function annualInputsHtml(inp) {
       const mr = Array.isArray(inp.mgmtReturns) ? inp.mgmtReturns : [];
       const ql = quarterLabels(), proj = budgetQuarterReturns(), mx = feeMatrixText();
       return f('Returns by quarter % (annualized)', `<span class="row" style="gap:4px; flex-wrap:nowrap">${[0, 1, 2, 3].map((q) => `<input id="in-mret${q}" value="${mr[q] == null ? '' : +(mr[q] * 100).toFixed(2)}" placeholder="${esc(ql[q])}" title="${esc(`${ql[q]} return, annualized${proj && proj[q] != null ? ` · the budget projects ${(proj[q] * 100).toFixed(1)}%` : ''}`)}" style="width:58px">`).join('')}</span>`,
-        `Each typed quarter's fee comes off the template's fee matrix${mx ? `: ${mx}` : ' (none on the linked template: the fee % stays)'}. Blank = the Mgmt fee %.${proj ? ` The budget projects ${proj.map((v, q) => `${ql[q]} ${(v * 100).toFixed(1)}%`).join(', ')}.` : ''}`, 'wide');
+        `Each typed return sets the fee's tier on the template's fee matrix${mx ? `: ${mx}` : ' (none on the linked template: the fee % stays)'}, starting the month after that quarter ends (Q1's from the 4th month, Q2's from the 7th, Q3's from the 10th; Q4's is next year's). Blank = the Mgmt fee %.${proj ? ` The budget projects ${proj.map((v, q) => `${ql[q]} ${(v * 100).toFixed(1)}%`).join(', ')}.` : ''}`, 'wide');
     })(),
     f('First-year fee %', `<input id="in-mgmt1" value="${fyPct != null && fyPct > 0 ? +(fyPct * 100).toFixed(2) : ''}" placeholder="none" style="width:70px">`, `The first 12 months of ownership (from Ownership began) bill at this rate, then the Mgmt fee %. Blank = none.${acq.firstYearPct != null ? ' On file from the acquisition budget: ' + (acq.firstYearPct * 100).toFixed(2) + '%.' : ''}`),
     debtSched ? `<div class="fld"><label>Debt</label><span class="muted" style="font-size:11.5px">Yardi amortization schedule (${esc((tpl.debt.loans || []).join(', '))}: interest ${money(tpl.debt.interest.reduce((a, b) => a + b, 0))}/yr)</span></div>`

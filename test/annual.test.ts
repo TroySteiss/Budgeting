@@ -3159,21 +3159,25 @@ describe('management fee by quarterly return (Troy 2026-11-19)', () => {
     const b = baseInputs(2026, 10, actual, null, coaList, null, 10);
     return L(generateAnnualLines(coaList, { ...b, mgmtPct: 0.04, ...patch }, { actual, budget: null, lastMonth: 10, template: t }), '6112');
   };
-  it("each typed quarter's fee follows its return on the fee months that bill that quarter's income; a blank quarter keeps the fee %", () => {
+  it("a quarter's return sets the fee from the month after that quarter ends; a blank quarter keeps the fee %", () => {
     const base = run({});
     const l = run({ mgmtReturns: [0.16, null, 0.18, 0.10] });
     const ratio = (i: number) => l.months[i] / base.months[i];
-    // in arrears (Kara 2026-11-23): the fee posted in February bills January's income, so a quarter's rate starts the
-    // month after the quarter opens; January bills December (the prior year) at the fee %
-    expect(l.months[0]).toBe(base.months[0]);          // Jan fee (Dec income) → the fee %
-    expect(ratio(1)).toBeCloseTo(0.05 / 0.04, 2);      // Feb fee (Jan income, Q1 at 16%) → 5%
-    expect(ratio(3)).toBeCloseTo(0.05 / 0.04, 2);      // Apr fee (Mar income, Q1) → 5%
-    expect(l.months[4]).toBe(base.months[4]);          // May fee (Apr income, Q2 blank) → 4%
-    expect(ratio(7)).toBeCloseTo(0.06 / 0.04, 2);      // Aug fee (Jul income, Q3 at 18%) → 6%
-    expect(ratio(9)).toBeCloseTo(0.06 / 0.04, 2);      // Oct fee (Sep income, Q3) → 6%
-    expect(l.months[10]).toBe(base.months[10]);        // Nov fee (Oct income, Q4 at 10%) → 4%
+    // Troy 2026-11-30: "if I go from 11% in Q1 to 13% in Q2, then the increased management fee should begin to take
+    // effect in July" — Jan-Mar at the fee %, Q1's tier Apr-Jun, Q2's Jul-Sep, Q3's Oct-Dec, Q4's is next year's
+    for (const i of [0, 1, 2]) expect(l.months[i]).toBe(base.months[i]);          // Jan-Mar → the fee %
+    for (const i of [3, 4, 5]) expect(ratio(i)).toBeCloseTo(0.05 / 0.04, 2);       // Apr-Jun ← Q1 at 16% → 5%
+    for (const i of [6, 7, 8]) expect(l.months[i]).toBe(base.months[i]);          // Jul-Sep ← Q2 blank → 4%
+    for (const i of [9, 10, 11]) expect(ratio(i)).toBeCloseTo(0.06 / 0.04, 2);    // Oct-Dec ← Q3 at 18% → 6%
     expect((l.driver as any).byQuarter[0]).toEqual({ ret: 0.16, pct: 0.05 });
     expect((l.driver as any).byQuarter[1]).toBeNull();
+  });
+  it('11% in Q1 then 13% in Q2: the higher tier starts in July, not before', () => {
+    const r = (v: number) => mgmtFeeFromMatrix(matrix, v);
+    const l = run({ mgmtReturns: [0.11, 0.13, 0.13, 0.13] });
+    const rates = (l.driver as any).rates as number[];
+    expect(rates.slice(3, 6).every((x) => x === r(0.11))).toBe(true);
+    expect(rates.slice(6).every((x) => x === r(0.13))).toBe(true);
   });
   it('no matrix on the template: the fee % stands and the driver says so', () => {
     const l = run({ mgmtReturns: [0.16, 0.16, 0.16, 0.16] }, { ...tpl, mgmtFee: { ...tpl.mgmtFee, matrix: {} } });
