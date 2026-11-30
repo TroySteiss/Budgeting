@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { budgetEmail, budgetEmailItems, toEml, BUDGET_EMAIL_TO, BUDGET_EMAIL_CC } from '../src/budget-email.js';
+import { budgetEmail, budgetEmailItems, toEml, BUDGET_EMAIL_TO, BUDGET_EMAIL_CC, noiGrowthExTaxFee, expenseGrowthExTaxFee } from '../src/budget-email.js';
 import type { SummaryCol } from '../shared/annual.js';
 
 const col = (o: Partial<SummaryCol>): SummaryCol => {
@@ -16,7 +16,7 @@ describe('budget summary email (Riley\'s template)', () => {
     const flat = JSON.stringify(budgetEmailItems(base));
     expect(flat).toContain('Overall return is 11% vs. 10% T12 actual return and 8% Q3 2026 distribution.');
     expect(flat).toContain('Rental income is growing 4.2% over Oct. T12, 2.2% over T4.');
-    expect(flat).toContain('Total expenses are growing 3% over Oct. T12, 1.7% taxes and management fee adjusted.');
+    expect(flat).toContain('Total expenses are growing 3% over Oct. T12, 1.3% taxes and management fee adjusted.');
     expect(flat).toContain('Payroll is growing 2%, budgeted around $2k/door.');
     expect(flat).toContain("SPND's NOI is **growing 4.7% over Oct. T12**");
     expect(flat).toContain("and 4.7% over 2026's budget");
@@ -31,6 +31,15 @@ describe('budget summary email (Riley\'s template)', () => {
     expect(noSp.html).toContain('<span style="background:yellow;mso-highlight:yellow">projects</span>');
     expect(m.text).not.toContain('accretion');
     expect(m.text).toContain('Attached please find the 2027 budget analysis for South Pointe in Minot.');
+  });
+  it('the adjusted NOI and expense growth tie to the Summary boxes, NOI to two decimals as the box shows it', () => {
+    // the box: ((E26 + (E13-C13 + E14-C14)) - C26) / C26 = (628000 + 3000 + 5720 - 600000) / 600000
+    expect(noiGrowthExTaxFee(bud, t12)).toBeCloseTo(0.0612, 10);
+    // the box: ((E23 - (E13-C13 + E14-C14)) - C23) / C23 = (515000 - 8720 - 500000) / 500000
+    expect(expenseGrowthExTaxFee(bud, t12)).toBeCloseTo(0.01256, 10);
+    const flat = JSON.stringify(budgetEmailItems(base));
+    expect(flat).toContain('6.12% RE tax and management fee adjusted');
+    expect(flat).toContain('1.3% taxes and management fee adjusted');
   });
   it('NOI sits in the top section with the return, its T12 growth in bold; Troy is copied', () => {
     const secs = budgetEmailItems(base);

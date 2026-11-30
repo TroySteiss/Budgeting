@@ -31,6 +31,12 @@ const pctTxt = (v: number, dp = 1): string => {
   return `${s}%`;
 };
 const growth = (bud: number, ref: number | null | undefined): number | null => (ref ? (bud - ref) / Math.abs(ref) : null);
+/** The Summary box "NOI Growth Excluding RE Tax & MGMT FEE (T12)": ((E.noi + (E.tax - C.tax + E.fee - C.fee)) - C.noi) / C.noi */
+export const noiGrowthExTaxFee = (E: SummaryCol, C: SummaryCol): number | null =>
+  (C.noi ? (E.noi + (E.tax - C.tax + E.fee - C.fee) - C.noi) / C.noi : null);
+/** The Summary box "Total Expense Growth net of MGMT and RE Tax": ((E.expense - (E.tax - C.tax + E.fee - C.fee)) - C.expense) / C.expense */
+export const expenseGrowthExTaxFee = (E: SummaryCol, C: SummaryCol): number | null =>
+  (C.expense ? (E.expense - (E.tax - C.tax + E.fee - C.fee) - C.expense) / C.expense : null);
 const kTxt = (v: number): string => {
   const a = Math.abs(v);
   if (a < 1000) return `$${Math.round(a)}`;
@@ -64,11 +70,14 @@ export function budgetEmailItems(d: BudgetEmailInput): Item[][] {
   const t12Ret = t12 && d.capital ? t12.cashFlow / d.capital : null;
   items.push(`Overall return is ${d.coc != null ? pctTxt(d.coc, 2) : '[[return]]'}${t12Ret != null ? ` vs. ${pctTxt(t12Ret, 2)} T12 actual return` : ''}${d.dist ? `${t12Ret != null ? ' and' : ' vs.'} ${pctTxt(d.dist.pct)} ${d.dist.label} distribution` : ''}.`);
 
-  const noiAdj = (c: SummaryCol) => c.noi + c.tax + c.fee;
-  const gN = t12 ? growth(bud.noi, t12.noi) : null, gNa = t12 ? growth(noiAdj(bud), noiAdj(t12)) : null;
+  // the RE-tax-and-fee-adjusted figures tie to the Summary's right-hand boxes (Troy 2026-11-30): the tax and fee CHANGE
+  // comes out of the budget and the result is measured against the T12's own NOI / expense, not against a T12 with
+  // tax and fee also stripped out
+  const gN = t12 ? growth(bud.noi, t12.noi) : null;
+  const gNa = t12 ? noiGrowthExTaxFee(bud, t12) : null;
   const gFy = d.fy && d.fy.noi ? growth(bud.noi, d.fy.noi) : null;
   items.push({ text: 'NOI', sub: [
-    `${d.propCode.toUpperCase()}'s NOI is **${moves(gN)} over ${t12Lab}**${gNa != null ? `, ${pctTxt(gNa)} RE tax and management fee adjusted` : ''}${gFy != null ? ` and ${pctTxt(gFy)} ${gFy >= 0 ? 'over' : 'under'} ${d.fy!.year}'s budget` : ''}.`,
+    `${d.propCode.toUpperCase()}'s NOI is **${moves(gN)} over ${t12Lab}**${gNa != null ? `, ${pctTxt(gNa, 2)} RE tax and management fee adjusted` : ''}${gFy != null ? ` and ${pctTxt(gFy)} ${gFy >= 0 ? 'over' : 'under'} ${d.fy!.year}'s budget` : ''}.`,
   ] });
   sections.push(items.splice(0));
 
@@ -79,8 +88,7 @@ export function budgetEmailItems(d: BudgetEmailInput): Item[][] {
   ] }]);
 
   // expenses
-  const adj = (c: SummaryCol) => c.expense - c.tax - c.fee;
-  const gAdj = t12 ? growth(adj(bud), adj(t12)) : null;
+  const gAdj = t12 ? expenseGrowthExTaxFee(bud, t12) : null;
   const ex: Item[] = [`Total expenses are ${moves(t12 ? growth(bud.expense, t12.expense) : null)} over ${t12Lab}${gAdj != null ? `, ${pctTxt(gAdj)} taxes and management fee adjusted` : ''}.`];
   if (bud.fee) {
     const gFee = t12 ? growth(bud.fee, t12.fee) : null;
