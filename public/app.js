@@ -73,7 +73,16 @@ function drvMeta(l) {
     extra.push({ cls: 'drv-t12', tag: 'SMOOTH', label: `Missed-bill smoothing ×${l.driver.smooth.passes || 0} on top of this formula: spikes spread into the surrounding months, no negative months, every month rounded to $${l.driver.smooth.mult || 5}. The months are now fixed; 🔓 puts the line back on its formula.` });
   }
   if (l && l.driver && l.driver.qShift) { const q = l.driver.qShift; extra.push({ cls: 'drv-fee', tag: q.capped ? 'Q-SHIFT·cap' : 'Q-SHIFT', label: `Carries part of the quarter shift: its year total is unchanged, its dollars sit in other quarters so NOI lands at ${(q.targets || []).map((v, i) => `Q${i + 1} ${(v * 100).toFixed(1)}%`).join(' · ')}${q.capped ? ` — stopped at ${Math.round(q.lam * 100)}% of the shift (a quarter reached half its formula amount)` : ''}. More → Shift NOI between quarters…` }); }
-  if (acqRuns() && l && (((S.bv.budget.inputs || {}).offPlan || []).includes(l.gl_code))) extra.push({ cls: 'drv-man', tag: 'OFF PLAN', label: 'Taken off the acquisition plan: this line runs on its own formula; its gap to UW shows on the compare card. Row menu → Put back on the UW plan.' });
+  /* PAYROLL SOURCE CHIP (Troy 2026-12-01: "Can you just add it as a new chip to those GL's?"): on a plan-run budget every
+     payroll row says where it comes from, UW plan or the Payroll tab, and the chip moves it (this row or all of them) */
+  const paySrc = acqRuns() && l && payrollGls().includes(l.gl_code);
+  if (paySrc) {
+    const off = ((S.bv.budget.inputs || {}).offPlan || []).map(String).includes(l.gl_code);
+    const own = (S.bv.budget.inputs || {}).wageSource === 'manual' ? 'own history' : 'Payroll tab';
+    extra.push({ cls: off ? 'drv-pay' : 'drv-fee', tag: off ? (own === 'own history' ? 'SRC: OWN' : 'SRC: PAY TAB') : 'SRC: UW', paysrc: l.gl_code,
+      label: off ? `Off the acquisition plan: this payroll line comes from the ${own} (wages from the roster + raises; the other payroll lines are % of wages). Its gap to UW shows on the compare card.` : 'On the acquisition plan: this payroll line follows UW (moved toward what has posted).' });
+  }
+  if (!paySrc && acqRuns() && l && (((S.bv.budget.inputs || {}).offPlan || []).includes(l.gl_code))) extra.push({ cls: 'drv-man', tag: 'OFF PLAN', label: 'Taken off the acquisition plan: this line runs on its own formula; its gap to UW shows on the compare card. Row menu → Put back on the UW plan.' });
   if (l && l.driver && l.driver.deadFill) { const f = l.driver.deadFill; extra.push({ cls: 'drv-t12', tag: `FILLED ${f.months.length} MO`, label: `This line posts every month since closing, but its formula left ${f.months.map((i) => MONTHS[i]).join(', ')} at $0 (the months before closing come from the seller's category totals, which did not carry this GL). ${f.keptTotal ? 'Its year total stays; the months are re-spread' : 'Those months are filled at the line\'s own level'} on ${f.from.match(/^\d{4}/) ? `${f.from} (a comparable line)` : f.from}. Type over a month to set it by hand.` }); }
   if (l && l.driver && l.driver.recoveryCap) { const c = l.driver.recoveryCap; extra.push({ cls: 'drv-man', tag: 'RECOVERY 90%', label: `Utility recovery test (${c.group}${c.group.startsWith('flat fee') ? ' — a flat-fee property: every utility reim but trash and pest, against water, sewer, gas and electric together' : ''}): the reimbursements came to ${(c.ratio * 100).toFixed(1)}% of their expense ($${money(c.expense)}) — over 100% — so this group was reset to ${Math.round(c.to * 100)}% of the expense. This line was $${money(c.was)}.` }); }
   if (l && l.driver && l.driver.taxFloor) { const f = l.driver.taxFloor; extra.push({ cls: 'drv-man', tag: 'FLOOR T12+3%', label: `Taxes never go down: this line's formula came to $${money(f.was)}, under the trailing-12 $${money(f.t12)} × ${(1 + (f.pct || 0.03)).toFixed(2)} = $${money(f.floor)}, so it is raised to that (its monthly pattern kept). Type over the line to set it by hand.` }); }
@@ -121,7 +130,9 @@ function chipStyle(cls) {
   return (_chipStyleCache[cls] = st);
 }
 const shapeOpt = (k, text, extra = '') => { const c = SHAPE_CHIP[k]; return `<option value="${k}" ${extra} ${c ? `style="${chipStyle(c[0])}"` : ''}>${c ? `${c[1]} · ` : ''}${text}</option>`; };
-const drvExtraHtml = (dm) => (dm.extra || []).map((x) => (x.timing
+const drvExtraHtml = (dm) => (dm.extra || []).map((x) => (x.paysrc
+  ? `<button class="drv drv-has ${x.cls}" data-paysrc="${esc(x.paysrc)}" style="margin-left:3px" title="${esc(x.label)} — click to move this line or every payroll line between UW and the Payroll tab">${x.tag}<span class="drv-more" aria-hidden="true">▾</span></button>`
+  : x.timing
   ? `<button class="drv drv-has ${x.cls}" data-timing="${esc(x.timing)}" style="margin-left:3px" title="${esc(x.label)} — click to change the month (this budget, or the region's checklist)">${x.tag}<span class="drv-more" aria-hidden="true">▾</span></button>`
   : `<span class="drv ${x.cls}" style="margin-left:3px" title="${esc(x.label)}">${x.tag}</span>`)).join('');
 function drvMetaCore(l) {
@@ -1864,6 +1875,7 @@ function renderEditor(el) {
   el.querySelectorAll('button[data-steps]').forEach((btn) => btn.addEventListener('click', (e) => { e.stopPropagation(); openGprSteps(b, btn); }));
   el.querySelectorAll('button[data-timing]').forEach((btn) => btn.addEventListener('click', (e) => { e.stopPropagation(); openTimingChip(b, btn.dataset.timing, btn); }));
   el.querySelectorAll('button[data-fitgl]').forEach((btn) => btn.addEventListener('click', (e) => { e.stopPropagation(); openFitChip(b, btn.dataset.fitgl, btn); }));
+  el.querySelectorAll('button[data-paysrc]').forEach((btn) => btn.addEventListener('click', (e) => { e.stopPropagation(); openPaySrcChip(b, btn.dataset.paysrc, btn); }));
   el.querySelectorAll('button[data-multi]').forEach((btn) => btn.addEventListener('click', (e) => { e.stopPropagation(); openMultiParams(b, btn.dataset.multi, btn); }));
   // per-GL history: click the account name to unfold / fold its reference rows
   el.querySelectorAll('td.name[data-hist]').forEach((td) => td.addEventListener('click', (e) => {
@@ -2583,6 +2595,37 @@ function wireGprCum(root, cls) {
 /* WHEN IT LANDS (Troy 2026-11-25: "Make it easier to adjust the checklist for rebates and other things"): one popover on
    the 1X chip / the row menu — the month for THIS budget (or its own months, or the region default), and the region's
    checklist month for the GL (every budget in the region on its next recalc; any signed-in user, logged). */
+/* the payroll source chip's menu: this line, or every payroll line, on the UW plan or the Payroll tab (offPlan) */
+function openPaySrcChip(b, gl, anchorBtn) {
+  document.querySelectorAll('.rowmenu').forEach((m) => m.remove());
+  const inp = S.bv.budget.inputs || {};
+  const acc = (S.state.coa || []).find((a) => a.code === gl) || {};
+  const gls = payrollGls();
+  const off = new Set((inp.offPlan || []).map(String));
+  const mine = off.has(gl), all = gls.every((g) => off.has(g)), none = gls.every((g) => !off.has(g));
+  const tab = inp.wageSource === 'manual' ? 'own history' : 'Payroll tab';
+  const menu = document.createElement('div');
+  menu.className = 'rowmenu';
+  menu.innerHTML = `<div class="rm-head">${esc(gl)} ${esc(acc.name || '')} — payroll source</div>
+    <button data-ps="line-uw" ${mine ? '' : 'disabled'}>${mine ? '' : '✓ '}This line: UW plan</button>
+    <button data-ps="line-pay" ${mine ? 'disabled' : ''}>${mine ? '✓ ' : ''}This line: ${esc(tab)}</button>
+    <button data-ps="all-uw" ${none ? 'disabled' : ''}>${none ? '✓ ' : ''}All ${gls.length} payroll lines: UW plan</button>
+    <button data-ps="all-pay" ${all ? 'disabled' : ''}>${all ? '✓ ' : ''}All ${gls.length} payroll lines: ${esc(tab)}</button>
+    <div class="muted" style="font-size:11px; padding:4px 8px">Wages off the plan come from the roster + raises (Assumptions → Wages from picks own history instead); the other payroll lines are % of wages.</div>`;
+  const r = anchorBtn.getBoundingClientRect();
+  menu.style.left = `${Math.max(8, Math.min(r.left + window.scrollX, window.innerWidth - 360))}px`;
+  menu.style.top = `${r.bottom + window.scrollY + 2}px`;
+  document.body.appendChild(menu);
+  menu.addEventListener('click', (e) => e.stopPropagation());
+  setTimeout(() => document.addEventListener('click', () => menu.remove(), { once: true }), 0);
+  menu.querySelectorAll('button[data-ps]').forEach((btn) => btn.addEventListener('click', async () => {
+    const [who, to] = btn.dataset.ps.split('-');
+    const next = new Set(off);
+    for (const g of who === 'all' ? gls : [gl]) { if (to === 'pay') next.add(g); else next.delete(g); }
+    menu.remove();
+    try { await saveInputs(b, { offPlan: [...next].sort() }); } catch (e2) { alert(e2.message); }
+  }));
+}
 async function openTimingChip(b, gl, anchorBtn) {
   document.querySelectorAll('.rowmenu').forEach((m) => m.remove());
   if (!S.revRules) { try { S.revRules = await GET('/review-rules'); } catch (_) { S.revRules = { rules: [] }; } }
