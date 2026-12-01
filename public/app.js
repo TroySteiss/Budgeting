@@ -8530,7 +8530,8 @@ function editorViewToggle(main) {
    computeTieout as the compare card, always vs the T12 for annual budgets, UW Year 1 for acquisitions). ---- */
 // a budget's workflow status (Troy 2026-12-01: "make the summary page include a status indicator"); keep in step with
 // BUDGET_STATUSES in src/routes.ts. Set by hand only: nothing moves a budget along on its own.
-const BUDGET_STATUSES = [['draft', 'Draft'], ['in_review', 'In review'], ['submitted', 'Submitted'], ['approved', 'Approved']];
+// (Troy 2026-12-01: Pending revisions before Draft; In review renamed TS Review, its key kept so saved budgets keep it; RC Review after it)
+const BUDGET_STATUSES = [['pending_revisions', 'Pending revisions'], ['draft', 'Draft'], ['in_review', 'TS Review'], ['rc_review', 'RC Review'], ['submitted', 'Submitted'], ['approved', 'Approved']];
 const bstLabel = (v) => (BUDGET_STATUSES.find(([k]) => k === v) || [v, v || 'Draft'])[1];
 const bstPill = (v) => `<span class="bst bst-${esc(v || 'draft')}">${esc(bstLabel(v || 'draft'))}</span>`;
 // the pill as a picker: changes the budget's status in place
@@ -8743,13 +8744,13 @@ function renderSummary(el) {
     const ov = c.overrides || 0;
     const annual = p.type === 'annual';
     return `<tr class="click" data-sumopen="${p.id}">
-      <td class="l stick" title="Open the budget · ${esc(sm)} ${annual ? 'annual' : 'acquisition (UW Y1)'} · ${ov ? `${ov} override${ov === 1 ? '' : 's'}` : 'no overrides'}${c.savePoints ? ` · ${c.savePoints} save pt${c.savePoints === 1 ? '' : 's'}` : ''}"><b class="plink">${esc(p.code)}</b> · <span class="plink">${esc(p.name || '')}</span>${p.stale ? ' <span class="sch-stale" title="Calculated on older formulas: recalc it">⚠</span>' : ''}<div class="muted" style="font-size:10.5px">${p.units ? `${xsNum(p.units)} units` : ''}${p.region ? ` · ${esc(p.region)}` : ''}${annual ? '' : ' · acquisition'}</div></td>
+      <td class="l stick sumprop" title="Open the budget · ${esc(sm)} ${annual ? 'annual' : 'acquisition (UW Y1)'} · ${ov ? `${ov} override${ov === 1 ? '' : 's'}` : 'no overrides'}${c.savePoints ? ` · ${c.savePoints} save pt${c.savePoints === 1 ? '' : 's'}` : ''}"><div class="sumpropin">${bstPick(p.id, p.status)}<div><b class="plink">${esc(p.code)}</b> · <span class="plink">${esc(p.name || '')}</span>${p.stale ? ' <span class="sch-stale" title="Calculated on older formulas: recalc it">⚠</span>' : ''}<div class="muted" style="font-size:10.5px">${p.units ? `${xsNum(p.units)} units` : ''}${p.region ? ` · ${esc(p.region)}` : ''}${annual ? '' : ' · acquisition'}</div></div></div></td>
       ${annual && c.guide && c.guide.kind === 'uw' ? guideDashCell(c.guide).replace('class="gdash', 'class="l gdash') : annual ? guideCell(r) : '<td class="muted">—</td>'}
       ${cmpCells(r, annual && r.kind === 'T12')}
       ${spCell(c.sp, c.spRef, r.units)}
       ${cyCell(r.overCy, p.cyBudgetNoi != null ? { label: p.cyBudgetLabel, period: p.cyBudgetPeriod, months: p.cyBudgetMonths, noi: p.cyBudgetNoi, isFy: p.cyBudgetIsFy } : null)}
       <td>${c.coc != null && c.capital ? `${(c.coc * 100).toFixed(1)}%<div class="muted" style="font-size:10.5px">on ${money(c.capital)}</div>` : '—'}</td>
-      <td class="l">${bstPick(p.id, p.status)}</td><td class="muted">${p.updatedAt ? new Date(p.updatedAt).toLocaleDateString() : ''}</td></tr>`;
+      <td class="muted">${p.updatedAt ? new Date(p.updatedAt).toLocaleDateString() : ''}</td></tr>`;
   }
   // a subtotal row; `key` makes it collapsible (click: hide / show the rows it adds up)
   function subRow(label, props, cls, key, note) {
@@ -8757,12 +8758,12 @@ function renderSummary(el) {
     const shut = key ? S.sumShut.has(key) : false;
     const caret = key ? `<span class="sumcaret">${shut ? '▸' : '▾'}</span> ` : '';
     return `<tr class="${cls}${key ? ' sumfold' : ''}"${key ? ` data-sumshut="${esc(key)}" title="${shut ? 'Show' : 'Hide'} the ${props.length} propert${props.length === 1 ? 'y' : 'ies'} in this subtotal"` : ''}>
-      <td class="l stick">${caret}${esc(label)} <span class="muted" style="font-weight:400">· ${props.length} budget${props.length === 1 ? '' : 's'}${note ? ` · ${esc(note)}` : ''}</span><div class="muted" style="font-size:10.5px; font-weight:400">${xsNum(r.units)} units${r.cat && r.nRef < r.n ? ` · compare: ${r.nRef} of ${r.n} (${r.kind === 'T12' ? 'T12-based' : 'UW-based'})` : ''}</div></td>
+      <td class="l stick">${caret}${esc(label)} <span class="muted" style="font-weight:400">· ${props.length} budget${props.length === 1 ? '' : 's'}${note ? ` · ${esc(note)}` : ''}</span><div class="muted" style="font-size:10.5px; font-weight:400">${xsNum(r.units)} units${r.cat && r.nRef < r.n ? ` · compare: ${r.nRef} of ${r.n} (${r.kind === 'T12' ? 'T12-based' : 'UW-based'})` : ''} <span class="bstcts">${bstCounts(props)}</span></div></td>
       ${guideCell(r)}
       ${cmpCells(r, r.kind === 'T12')}
       ${spCell(props.reduce((a, p) => a + ((p.cmp && p.cmp.sp) || 0), 0), props.some((p) => p.cmp && p.cmp.spRef != null) ? props.reduce((a, p) => a + ((p.cmp && p.cmp.spRef) || 0), 0) : null, r.units)}
       ${cyCell(r.overCy)}
-      <td>${r.coc != null ? `${(r.coc * 100).toFixed(1)}%` : '—'}</td><td class="l" style="white-space:nowrap">${bstCounts(props)}</td><td></td></tr>`;
+      <td>${r.coc != null ? `${(r.coc * 100).toFixed(1)}%` : '—'}</td><td></td></tr>`;
   }
   const portOf = (code) => SUM_PORTFOLIOS.find((x) => x.codes.includes(String(code || '').toLowerCase()));
   const bodyRows = regions.map((rg) => {
@@ -8804,13 +8805,13 @@ function renderSummary(el) {
         </div>
       </div>
       ${d.properties.length ? `<div class="sumwrap"><table class="sumtbl">
-        <tr class="grp"><th class="l stick"></th><th></th><th class="cmp1 c" colspan="${cols.length}">Compare to T12 <span style="text-transform:none; font-weight:400">(acquisitions: UW Year 1) · ${modeName}${mode === 'pct' ? `, ${unitTxt} under each %` : `, ${unitTxt}`}</span></th><th colspan="5"></th></tr>
+        <tr class="grp"><th class="l stick"></th><th></th><th class="cmp1 c" colspan="${cols.length}">Compare to T12 <span style="text-transform:none; font-weight:400">(acquisitions: UW Year 1) · ${modeName}${mode === 'pct' ? `, ${unitTxt} under each %` : `, ${unitTxt}`}</span></th><th colspan="4"></th></tr>
         <tr><th class="l stick">Property</th><th class="l" title="Exec-team guidance: growth over the T12">Guidance</th>
           ${cols.map((c, i) => c.grp
             ? `<th class="${i === 0 ? 'cmp1' : ''} sgrp sgrph" data-sumgrp="${c.grp}" title="${esc(c.t)} · click to ${S.sumOpen.has(c.grp) ? 'condense' : 'break out'}">${S.sumOpen.has(c.grp) ? '▾' : '▸'} ${esc(c.h)}</th>`
             : `<th class="${i === 0 ? 'cmp1' : ''} ${c.in ? 'sin' : ''}" title="${esc(c.t)}">${esc(c.h)}</th>`).join('')}
           <th title="Special projects budgeted (7321-7499), $ per unit per year; hover for the totals and the T12's posted SP">SP $</th>
-          <th title="NOI over the FY ${fyYear} budget (Jan–Dec ${fyYear}; the guidance: never below it). Hover a cell for the budget it reads">NOI vs ${fyYear} bud</th><th>CoC</th><th class="l">Status</th><th class="l">Updated</th></tr>
+          <th title="NOI over the FY ${fyYear} budget (Jan–Dec ${fyYear}; the guidance: never below it). Hover a cell for the budget it reads">NOI vs ${fyYear} bud</th><th>CoC</th><th class="l">Updated</th></tr>
         ${body}
       </table></div>
       <p class="muted" style="font-size:11.5px; margin:8px 0 0">Each property's latest ${d.year} budget. The compare columns are the compare card's subtotals with the same math, always against the trailing-12 for annual budgets (the guidance is growth over the T12, whatever a budget's own compare card is set to) and against UW Year 1 for acquisitions. <span class="gin-key">Green</span> = meets the 2027 guidance memo, <span class="gout-key">red</span> = misses it${gTxt ? `: ${esc(gTxt)}` : ''}. Hover a cell for the exact target and why. The colours stay on in every view. Numbers typed in a budget's own target boxes are not used here. Under each growth % is the budget's dollars per unit per year (a subtotal's dollars over its units); hover a cell for the T12 / UW and budget totals. Each portfolio (Minot 4, Williston 2, Basin 2, Bismarck 4, Jamestown 2) and each region opens with a subtotal (above its properties) that adds its properties' dollars, its growth on those sums; click a subtotal to collapse or open it. NOI vs ${fyYear} budget reads each property's FY ${fyYear} budget statement (Jan–Dec). Click a property to open it.</p>`

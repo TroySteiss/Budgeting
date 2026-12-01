@@ -2586,7 +2586,7 @@ async function loadDefaultRules(): Promise<Record<string, AnnualRule>> {
   try { return ((await query('select default_rules from app_meta where id=1')).rows[0]?.default_rules as any) || {}; } catch { return {}; }
 }
 // a budget's workflow status; keep in step with BUDGET_STATUSES in public/app.js
-const BUDGET_STATUSES = ['draft', 'in_review', 'submitted', 'approved'];
+const BUDGET_STATUSES = ['pending_revisions', 'draft', 'in_review', 'rc_review', 'submitted', 'approved'];   // in_review shows as "TS Review"
 const DEFAULT_SHAPES = new Set(['actual', 'wavg', 'flat', 'curve', 'avgnz', 'last', 'turns']);
 async function defaultFormulasView() {
   const coa = await loadCoa();
