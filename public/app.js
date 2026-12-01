@@ -7926,6 +7926,12 @@ function annualInputsHtml(inp) {
 
   // 4. payroll
   const rl = S.bv.rosterLink, manualW = inp.wageSource === 'manual';
+  /* PAYROLL: UW PLAN OR THE PAYROLL TAB (Troy 2026-12-01: "For NRND, Payroll is pulling as being derived from UW, even
+     though there is a payroll schedule. I should be able to select/move between the 2 formulas"): on a budget run off
+     its acquisition plan, the payroll category (P-code 10) follows the plan until it is taken off it (inputs.offPlan);
+     this picker moves the whole category either way. A row taken off by hand alone shows as mixed. */
+  const payPlan = payrollPlanMode(inp);
+  const wageSel = payPlan ? (payPlan === 'uw' ? 'uw' : payPlan === 'mixed' ? 'mixed' : manualW ? 'manual' : 'payroll') : (manualW ? 'manual' : 'payroll');
   const stat = rl ? `${esc(rl.label)}, effective ${esc(rl.effective)}` : `no raise cycle books staff here in ${S.bv.budget.year}`;
   const own = String(S.bv.budget.property_code || '').toLowerCase();
   const have = [...new Set(((S.state && S.state.stmtSnapshots) || []).filter((x) => x.kind === 'actual').map((x) => String(x.property_code).toLowerCase()))].filter((c) => c !== own).sort();
@@ -7933,12 +7939,12 @@ function annualInputsHtml(inp) {
   const bs = S.bv.burdenSrc;
   const nameOf = (c) => ((S.state.properties.find((p) => p.code === c) || {}).name || '');
   const s4 = `<div class="row">
-      ${f(`Wages from <span class="muted">(${stat})</span>`, `<select id="in-wagesrc"><option value="payroll" ${manualW ? '' : 'selected'}>Payroll tab — roster + raises</option><option value="manual" ${manualW ? 'selected' : ''}>Own history × the raise % below</option></select>`, 'Payroll tab: the roster\'s current rates with each person\'s raise from the raise cycle (drafts included), half the increase in February, all of it from March. Own history: the payroll model if linked, else trailing-12 wages × the raise %.')}
+      ${f(`Wages from <span class="muted">(${stat})</span>`, `<select id="in-wagesrc">${payPlan ? `<option value="uw" ${wageSel === 'uw' ? 'selected' : ''}>UW plan — the acquisition plan's payroll</option>` : ''}<option value="payroll" ${wageSel === 'payroll' ? 'selected' : ''}>Payroll tab — roster + raises</option><option value="manual" ${wageSel === 'manual' ? 'selected' : ''}>Own history × the raise % below</option>${wageSel === 'mixed' ? '<option value="mixed" selected>Mixed — some payroll rows taken off the plan by hand</option>' : ''}</select>`, `${payPlan ? 'UW plan: the payroll lines follow the acquisition plan (UW, moved toward what has posted). Picking the Payroll tab or own history takes the whole payroll category off the plan; its gap to UW shows on the compare card. ' : ''}Payroll tab: the roster's current rates with each person's raise from the raise cycle (drafts included), half the increase in February, all of it from March. Own history: the payroll model if linked, else trailing-12 wages × the raise %.`)}
       ${f(`Fallback raise %${rl && !manualW ? ' <span class="muted">(not in use)</span>' : ''}`, `<input id="in-raise" value="${((inp.payrollRaisePct ?? 0.035) * 100).toFixed(1)}" style="width:60px">`, 'Used only when wages are NOT on the Payroll tab.')}
       ${f('Other payroll lines = % of wages from', `<select id="in-burden"><option value="t12" ${(inp.burdenBasis || 't12') === 't12' ? 'selected' : ''}>T12 actual ratio</option><option value="budget" ${inp.burdenBasis === 'budget' ? 'selected' : ''}>CY budget ratio</option><option value="mix" ${inp.burdenBasis === 'mix' ? 'selected' : ''}>Average of the two</option></select>`, 'Taxes, benefits, bonus, overtime and the other non-wage payroll lines. A single line can borrow its ratio from other properties in its row menu.')}
       ${f(`…from${curFrom && bs && !bs.found ? ` <span style="color:var(--bad)">(no statements for ${esc(curFrom.toUpperCase())})</span>` : ''}`, `<select id="in-burdenfrom"><option value="">this property</option>${have.map((c) => `<option value="${esc(c)}" ${curFrom === c ? 'selected' : ''}>${esc(c.toUpperCase())}${nameOf(c) ? ' — ' + esc(nameOf(c)) : ''}</option>`).join('')}</select>`, 'Borrow the ratio and its monthly shape for ALL non-wage payroll lines from another property (a thin or unusual history, e.g. a new acquisition). Wages always stay this property\'s own.')}
     </div>`;
-  const sum4 = `${manualW ? 'own history' : 'Payroll tab'} · burden ${inp.burdenBasis || 't12'}${curFrom ? ` from ${curFrom.toUpperCase()}` : ''}`;
+  const sum4 = `${wageSel === 'uw' ? 'UW plan' : wageSel === 'mixed' ? 'payroll mixed (plan / own)' : manualW ? 'own history' : 'Payroll tab'} · burden ${inp.burdenBasis || 't12'}${curFrom ? ` from ${curFrom.toUpperCase()}` : ''}`;
 
   // 5. new acquisition (only when relevant)
   const y = S.bv.y1Plan;
@@ -7993,6 +7999,30 @@ function annualInputsHtml(inp) {
   </div>`;
 }
 
+/* the payroll category's place on a plan-run budget: 'uw' (every payroll line on the plan), 'off' (all taken off), 'mixed',
+   or null when the budget does not run off an acquisition plan */
+const payrollGls = () => (S.state.coa || []).filter((a) => a.kind === 'detail' && String(a.pcode) === '10' && (S.bv.lines || []).some((l) => l.gl_code === a.code)).map((a) => a.code);
+function payrollPlanMode(inp) {
+  if (!acqRuns()) return null;
+  const gls = payrollGls();
+  if (!gls.length) return null;
+  const off = new Set(((inp || {}).offPlan || []).map(String));
+  const n = gls.filter((g) => off.has(g)).length;
+  return n === 0 ? 'uw' : n === gls.length ? 'off' : 'mixed';
+}
+/* the Wages-from pick -> the inputs it sets: the wage source, and on a plan-run budget the payroll category on / off the
+   plan (only when the pick moves it; "mixed" leaves the rows as they are) */
+function payrollSourceInputs(cur, v) {
+  if (v == null) return { wageSource: cur.wageSource || 'payroll' };
+  const mode = payrollPlanMode(cur);
+  if (!mode || v === 'mixed') return { wageSource: v === 'mixed' || v === 'uw' ? (cur.wageSource || 'payroll') : v };
+  const gls = payrollGls();
+  const off = new Set((cur.offPlan || []).map(String));
+  if (v === 'uw') { if (mode === 'uw') return { wageSource: cur.wageSource || 'payroll' }; gls.forEach((g) => off.delete(g)); return { wageSource: cur.wageSource || 'payroll', offPlan: [...off].sort() }; }
+  if (mode === 'off') return { wageSource: v };
+  gls.forEach((g) => off.add(g));
+  return { wageSource: v, offPlan: [...off].sort() };
+}
 async function applyAnnualInputs(b, el) {
   const q = (id) => el.querySelector(id);
   const num = (id, dflt = 0) => { const e = q(id); if (!e) return dflt; const v = parseFloat(String(e.value).replace(/[$,]/g, '')); return Number.isFinite(v) ? v : dflt; };
@@ -8052,7 +8082,7 @@ async function applyAnnualInputs(b, el) {
       return same ? null : { pct, start };
     })(),
     payrollRaisePct: num('#in-raise') / 100,
-    wageSource: q('#in-wagesrc') ? q('#in-wagesrc').value : (cur.wageSource || 'payroll'),
+    ...payrollSourceInputs(cur, q('#in-wagesrc') ? q('#in-wagesrc').value : null),
     ...(q('#in-startup') ? { startupExclude: Number(q('#in-startup').value) } : {}),
     burdenBasis: q('#in-burden') ? q('#in-burden').value : (cur.burdenBasis || 't12'),
     ...(q('#in-burdenfrom') ? { burdenFrom: q('#in-burdenfrom').value || null } : {}),
