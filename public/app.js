@@ -627,7 +627,7 @@ function renderDash(el) {
         <td>${c.budget}</td>
         <td class="st pclick" data-p="${esc(p.code)}">${k === 0 ? repsPill(r) : ''}</td>
         ${c.figs}
-        <td>${esc(b.status || 'draft')}${irWaiting(b) ? `<div class="gout" style="font-size:10.5px; white-space:nowrap" title="An imported draft is held on this budget: open it to accept, flag or deny each GL">⇪ ${irWaiting(b)} GL${irWaiting(b) === 1 ? '' : 's'} to review</div>` : ''}</td>
+        <td>${bstPill(b.status)}${irWaiting(b) ? `<div class="gout" style="font-size:10.5px; white-space:nowrap" title="An imported draft is held on this budget: open it to accept, flag or deny each GL">⇪ ${irWaiting(b)} GL${irWaiting(b) === 1 ? '' : 's'} to review</div>` : ''}</td>
         <td class="muted">${new Date(b.updated_at).toLocaleDateString()}</td>
         <td class="go" style="white-space:nowrap">${S.auth.isAdmin ? `<button class="rb" data-del="${b.id}" title="Delete this budget">🗑</button>` : ''}</td></tr>`;
     }).join('') + detail;
@@ -784,7 +784,7 @@ function propertyListHtml(st) {
       <table class="list plist"><tr><th>Property</th><th>Units</th><th>Region</th><th>${year} budget</th><th>Reports</th><th>Updated</th><th></th></tr>
         ${rows.map(({ p, b, others, missingReq, missingRec }) => {
           const reps = missingReq.length ? `<span class="pill miss">${missingReq.length} required missing</span>` : missingRec.length ? `<span class="pill rec">${missingRec.length} recommended missing</span>` : '<span class="pill ok">all on file</span>';
-          const stat = b ? `<span class="pill ok">${esc(b.status || 'draft')}</span>${b.budget_type === 'annual' ? '' : ' <span class="muted">acquisition</span>'}`
+          const stat = b ? `${bstPill(b.status)}${b.budget_type === 'annual' ? '' : ' <span class="muted">acquisition</span>'}`
             : `<span class="pill none">Not started</span>${others.length ? ` <span class="muted" style="font-size:11px">has ${others.join(', ')}</span>` : ''}`;
           return `<tr class="pclick" data-p="${esc(p.code)}" title="click for the reports on file">
             <td><b>${esc(p.code)}</b> · ${esc(p.name)}</td><td>${p.units || ''}</td><td class="muted">${esc(p.market || '')}</td>
@@ -813,7 +813,7 @@ function wirePropertyList(el, pl) {
     const icon = (x) => (x.ok ? '<span class="pill ok">✓ on file</span>' : x.need === 'required' ? '<span class="pill miss">✗ missing</span>' : '<span class="pill rec">◦ recommended</span>');
     det.firstElementChild.innerHTML = `
       <div class="row" style="justify-content:space-between; align-items:center">
-        <div><b>${esc(r.p.name)}</b> — ${r.b ? `${pl.year} budget <span class="pill ok">${esc(r.b.status || 'draft')}</span>` : `<span class="pill none">Not started for ${pl.year}</span>`}
+        <div><b>${esc(r.p.name)}</b> — ${r.b ? `${pl.year} budget ${bstPill(r.b.status)}` : `<span class="pill none">Not started for ${pl.year}</span>`}
           ${r.missingReq.length ? `<span class="muted" style="margin-left:8px">needs ${r.missingReq.map((x) => x.label.toLowerCase()).join(' and ')} before a budget can be built</span>` : ''}</div>
         <div class="row" style="gap:6px">
           ${r.b ? `<button class="btn" data-open="${r.b.id}">Open budget</button>` : `<button class="btn" data-start="${esc(code)}" ${r.missingReq.length ? 'title="upload the missing reports first — the dialog can take them inline"' : ''}>+ Start ${pl.year} budget</button>`}
@@ -8528,6 +8528,16 @@ function editorViewToggle(main) {
    each property's latest budget of the year. A subtotal row closes each region (properties.market), and an
    all-properties total closes the table. Numbers come from GET /summary (`compareOf` in routes.ts: the same
    computeTieout as the compare card, always vs the T12 for annual budgets, UW Year 1 for acquisitions). ---- */
+// a budget's workflow status (Troy 2026-12-01: "make the summary page include a status indicator"); keep in step with
+// BUDGET_STATUSES in src/routes.ts. Set by hand only: nothing moves a budget along on its own.
+const BUDGET_STATUSES = [['draft', 'Draft'], ['in_review', 'In review'], ['submitted', 'Submitted'], ['approved', 'Approved']];
+const bstLabel = (v) => (BUDGET_STATUSES.find(([k]) => k === v) || [v, v || 'Draft'])[1];
+const bstPill = (v) => `<span class="bst bst-${esc(v || 'draft')}">${esc(bstLabel(v || 'draft'))}</span>`;
+// the pill as a picker: changes the budget's status in place
+const bstPick = (id, v) => `<select class="bst bst-${esc(v || 'draft')}" data-bst="${id}" title="This budget's status: pick to change it">${BUDGET_STATUSES.map(([k, l]) => `<option value="${k}" ${k === (v || 'draft') ? 'selected' : ''}>${l}</option>`).join('')}</select>`;
+// a subtotal's status: how many of its budgets sit at each status, e.g. "3 Draft · 2 Approved"
+const bstCounts = (props) => BUDGET_STATUSES.map(([k, l]) => [k, l, props.filter((p) => (p.status || 'draft') === k).length]).filter((x) => x[2])
+  .map(([k, l, n]) => `<span class="bstn bst-${k}" title="${n} ${l.toLowerCase()}">${n}</span>`).join('');
 async function loadSummary(year) {
   S.sum = { ...(S.sum || {}), loading: true, err: '' };
   try { S.sum = { data: await GET(`/summary${year ? `?year=${year}` : ''}`), loading: false, err: '' }; }
@@ -8739,7 +8749,7 @@ function renderSummary(el) {
       ${spCell(c.sp, c.spRef, r.units)}
       ${cyCell(r.overCy, p.cyBudgetNoi != null ? { label: p.cyBudgetLabel, period: p.cyBudgetPeriod, months: p.cyBudgetMonths, noi: p.cyBudgetNoi, isFy: p.cyBudgetIsFy } : null)}
       <td>${c.coc != null && c.capital ? `${(c.coc * 100).toFixed(1)}%<div class="muted" style="font-size:10.5px">on ${money(c.capital)}</div>` : '—'}</td>
-      <td class="l">${esc(p.status || '')}</td><td class="muted">${p.updatedAt ? new Date(p.updatedAt).toLocaleDateString() : ''}</td></tr>`;
+      <td class="l">${bstPick(p.id, p.status)}</td><td class="muted">${p.updatedAt ? new Date(p.updatedAt).toLocaleDateString() : ''}</td></tr>`;
   }
   // a subtotal row; `key` makes it collapsible (click: hide / show the rows it adds up)
   function subRow(label, props, cls, key, note) {
@@ -8752,7 +8762,7 @@ function renderSummary(el) {
       ${cmpCells(r, r.kind === 'T12')}
       ${spCell(props.reduce((a, p) => a + ((p.cmp && p.cmp.sp) || 0), 0), props.some((p) => p.cmp && p.cmp.spRef != null) ? props.reduce((a, p) => a + ((p.cmp && p.cmp.spRef) || 0), 0) : null, r.units)}
       ${cyCell(r.overCy)}
-      <td>${r.coc != null ? `${(r.coc * 100).toFixed(1)}%` : '—'}</td><td></td><td></td></tr>`;
+      <td>${r.coc != null ? `${(r.coc * 100).toFixed(1)}%` : '—'}</td><td class="l" style="white-space:nowrap">${bstCounts(props)}</td><td></td></tr>`;
   }
   const portOf = (code) => SUM_PORTFOLIOS.find((x) => x.codes.includes(String(code || '').toLowerCase()));
   const bodyRows = regions.map((rg) => {
@@ -8828,6 +8838,20 @@ function renderSummary(el) {
     saveShut();
   });
   el.querySelectorAll('[data-sumopen]').forEach((tr) => tr.addEventListener('click', async () => { await openBudget(Number(tr.dataset.sumopen)); }));
+  // the status pill: pick a status without opening the budget
+  el.querySelectorAll('select[data-bst]').forEach((s) => {
+    s.addEventListener('click', (e) => e.stopPropagation());
+    s.addEventListener('change', async (e) => {
+      e.stopPropagation();
+      const p = d.properties.find((x) => String(x.id) === s.dataset.bst);
+      try {
+        await PUT(`/budgets/${s.dataset.bst}`, { status: s.value });
+        if (p) { p.status = s.value; p.updatedAt = new Date().toISOString(); }
+        toastMsg(`${p ? String(p.code).toUpperCase() : 'Budget'}: ${bstLabel(s.value)}`);
+      } catch (err) { alert(err.message); }
+      render();
+    });
+  });
   wireView();
 }
 

@@ -2133,6 +2133,9 @@ router.put('/budgets/:id', h(async (req, res) => {
     if (pyStmtId === undefined && sib.pyStmtId) pyStmtId = sib.pyStmtId;
     if (cyBudgetStmtId === undefined && sib.cyBudgetStmtId) cyBudgetStmtId = sib.cyBudgetStmtId;
   }
+  // a budget's workflow status (Troy 2026-12-01: a status indicator on the Summary)
+  if (st != null && !BUDGET_STATUSES.includes(st)) return res.status(400).json({ error: `Unknown status "${st}"` });
+  if (st != null && st !== lb.budget.status) logChange(req.session.username || '', 'budget status', { from: lb.budget.status, to: st }, id);
   if (label != null || st != null) {
     await query('update budgets set label=coalesce($2,label), status=coalesce($3,status), updated_at=now() where id=$1', [id, label ?? null, st ?? null]);
   }
@@ -2582,6 +2585,8 @@ router.post('/budgets/:id/recalc', h(async (req, res) => {
 async function loadDefaultRules(): Promise<Record<string, AnnualRule>> {
   try { return ((await query('select default_rules from app_meta where id=1')).rows[0]?.default_rules as any) || {}; } catch { return {}; }
 }
+// a budget's workflow status; keep in step with BUDGET_STATUSES in public/app.js
+const BUDGET_STATUSES = ['draft', 'in_review', 'submitted', 'approved'];
 const DEFAULT_SHAPES = new Set(['actual', 'wavg', 'flat', 'curve', 'avgnz', 'last', 'turns']);
 async function defaultFormulasView() {
   const coa = await loadCoa();
