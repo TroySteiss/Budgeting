@@ -825,6 +825,7 @@ table.ctreg tr.draft td { background: color-mix(in srgb, var(--accent) 8%, var(-
 table.grid td .sumsub, .tiewrap td .sumsub { display: block; font-size: 10px; font-weight: 400; color: var(--dim); line-height: 1.1; }
 tr.vacpct.econ td { color: var(--dim); font-size: 11px; }
 /* import review: a section's own Accept / Flag / Deny */
+table.irtbl tr.irsub td { background: var(--total-bg); font-weight: 700; border-top: 1px solid var(--line); }
 table.irtbl tr.irsec td { background: var(--panel); border-top: 2px solid var(--line); font-size: 11.5px; }
 select.rvmon { font-size: 11px; padding: 1px 2px; margin-left: 4px; }
 table.irtbl tr.irsec .irseg button { font-size: 10.5px; }

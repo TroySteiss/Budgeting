@@ -3788,6 +3788,20 @@ function irMonthCell(ir, r, i) {
   if (!irEditable(r) || (ir.closed || []).includes(i)) return `<td class="${cls}" title="${esc(tip)}">${money(v || 0)}</td>`;
   return `<td class="${cls} ircell" title="${esc(tip + ' · type to adjust')}"><input class="irin" inputmode="decimal" data-irgl="${esc(r.gl)}" data-iri="${i}" value="${money(v || 0)}"></td>`;
 }
+// a section's subtotal in the import review (Troy 2026-12-01: "Add subtotal lines to the import review"): the GLs listed
+// in that section added up, Prior T12 / current model / revised (Excel, with any months typed here) / Δ and each month
+const irSecOf = (gl) => ((S.state.coa || []).find((a) => a.code === gl) || {}).section || 'other';
+function irSubCells(sec, rs) {
+  const add = (f) => rs.reduce((a, r) => a + (Number(f(r)) || 0), 0);
+  const hasT12 = rs.some((r) => r.t12Year != null);
+  const model = add((r) => r.modelYear), file = add((r) => r.fileYear), d = file - model;
+  const mons = Array.from({ length: 12 }, (_, i) => add((r) => r.months[i]));
+  const modelM = Array.from({ length: 12 }, (_, i) => add((r) => r.model[i]));
+  return `<td class="l stick" colspan="2">Subtotal ${esc(sec.replace(/_/g, ' '))} <span class="muted" style="font-weight:400">· ${rs.length} GL${rs.length === 1 ? '' : 's'} listed</span></td>
+    <td>${hasT12 ? money(add((r) => r.t12Year)) : '<span class="muted">—</span>'}</td><td>${money(model)}</td><td>${money(file)}</td>
+    <td class="${d < 0 ? 'neg' : ''}">${Math.abs(d) < 1 ? '<span class="muted">—</span>' : money(d)}</td>
+    ${mons.map((v, i) => `<td title="${esc(`model ${money(modelM[i])} → revised ${money(v)}`)}">${money(v)}</td>`).join('')}<td></td>`;
+}
 function importReviewHtml(bv) {
   const ir = bv.importReview;
   if (!ir) return '';
@@ -3837,14 +3851,17 @@ function importReviewHtml(bv) {
     const out = []; let last = null;
     const secs = {};
     ordered.forEach(({ sec }) => { secs[sec] = (secs[sec] || 0) + 1; });
+    const subOf = (sec) => `<tr class="irsub" data-irsub="${esc(sec)}">${irSubCells(sec, ordered.filter((o) => o.sec === sec).map((o) => o.r))}</tr>`;
     for (const { i, sec } of ordered) {
       if (sec !== last) {
+        if (last != null) out.push(subOf(last));
         last = sec;
         out.push(`<tr class="irsec"><td class="l stick" colspan="6"><b>${esc(sec.replace(/_/g, ' '))}</b> <span class="muted">${secs[sec]} GL${secs[sec] === 1 ? '' : 's'}</span></td><td colspan="12"></td>
           <td><span class="edseg irseg">${['accept', 'flag', 'deny'].map((v) => `<button data-irsec="${esc(sec)}" data-v="${v}" title="${v === 'accept' ? 'Accept' : v === 'flag' ? 'Flag' : 'Deny'} every GL in this section">${v === 'accept' ? 'Accept' : v === 'flag' ? 'Flag' : 'Deny'} section</button>`).join('')}</span></td></tr>`);
       }
       out.push(rowHtml[i]);
     }
+    if (last != null) out.push(subOf(last));
     return out.join('');
   })();
   return `<div class="card irwrap">
@@ -3914,6 +3931,7 @@ function wireImportReview(el, b) {
       if (yr) { yr.className = r.typed.length ? 'irchg' : ''; yr.innerHTML = `<b>${money(r.fileYear)}</b>`; }
       const dl = el.querySelector(`[data-irdelta="${CSS.escape(gl)}"]`);
       if (dl) { const d = r.fileYear - (r.modelYear || 0); dl.className = d < 0 ? 'neg' : ''; dl.innerHTML = Math.abs(d) < 1 ? '<span class="muted">—</span>' : money(d); }
+      { const sec = irSecOf(gl), sub = el.querySelector(`[data-irsub="${CSS.escape(sec)}"]`); if (sub) sub.innerHTML = irSubCells(sec, ir.rows.filter((q) => irSecOf(q.gl) === sec)); }
       S.irSaving = (S.irSaving || Promise.resolve()).then(() => PUT(`/budgets/${b.id}/import-review/cell`, { gl, i, value: v }))
         .then((got) => { if (got && got.gl === gl) { r.months = got.months; r.typed = got.typed; r.edited = got.edited; if (got.fileMonths) r.fileMonths = got.fileMonths; else delete r.fileMonths; } })
         .catch((e) => { alert(`Could not save ${gl} ${ir.months[i]}: ${e.message}`); });
