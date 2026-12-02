@@ -8,7 +8,7 @@ import { logChange, withChangeCtx, changeLabel, noteLineDiffs, trackingChanges, 
 import { requireAuth, requireAdmin, login, logout, status } from './auth.js';
 import { parseUwBook, parseUad, parseComparison, parseSellerT12, parsePayrollModel, parseReviewDraft, parseReviewDrafts, type ReviewDraft, parseComparisonActuals, type ComparisonActualsParsed, parseBudgetCsvBlocks, budgetCsvBlockText, parseMonarchStatement, parseYardiBudgetTemplate, parsePayrollTemplate, detectUploadKind, parseReviewApply, type BudgetCsvParsed } from './importers.js';
 import {
-  generateAnnualLines, regenerateAnnual, defaultAnnualInputs, copyFormulas, sectionFormulaSource, applyY1Plan, clearY1Plan, y1Check, type Y1Plan, stmtCalendar, trailing12, monthKey, monthStatement, annualizedFromCal,
+  generateAnnualLines, regenerateAnnual, defaultAnnualInputs, copyFormulas, sectionFormulaSource, applyY1Plan, clearY1Plan, y1Check, type Y1Plan, stmtCalendar, trailing12, monthKey, monthStatement, monthOnlyChange, annualizedFromCal,
   acqCalendarPlan, applyPlanSlice, postedSinceClosing, type AcqHistory, sellerFillT12, dqChain, fitToT12, acqDelinquency, applyT12Adjust, FIXED_ANNUAL_GLS, y1MonthsIn, uwCheck, sinceClosing, contractLine, ACQ_FIT_DEFAULT, TURN_EXPENSE_GLS, expirationsFromLeases, lagMonths, type AcqPlan,
   refFromCalendar, refColumn, ENGINE_VERSION, changesSince, effectiveRules, followsDefaults, builtinShape, shapeRule, ruleShapeOf, isEngineRule, CORP_RATES, type AnnualRule, budgetRefLabel, formulaSetFromBudget, applyFormulaSet, formulaOverride, formulaSetGls, corpGuidanceLine, scalePlanLines, taxFloor, uwDqBundle, fillCalMonths, mgmtFeeOnIncome, mgmtFeeRates, vacancyMonthOverride, fillDeadMonths, capUtilityRecovery, timingDefaultsFromRules, flatFeeBilling, applyShapeFrom, summaryColumn, summaryLabels, type SummaryCol, type FormulaSet, type TemplateData, type StmtData, type AnnualSources, gprStepsForTarget, gprStepsSummary, FLAT_FEE_PROPERTIES, ALLOC_OUT_DEFAULTS, allocOutFor, guidanceCheck, DEFAULT_GUIDANCE, normalizeGuidance, elevatedInsuranceRate, type BudgetGuidance, noiQuarters, refollowMgmtFee, spikeShare, isFyBudgetStmt, clearRowFormula } from '../shared/annual.js';
 import { loadAnnualRules } from './annual-rules.js';
@@ -549,7 +549,15 @@ router.post('/uploads/parse', upload.single('file'), h(async (req, res) => {
   if (kind === 'month_actuals') {
     let p;
     try { p = parseComparisonActuals(buf); } catch (e: any) { return res.status(422).json({ error: String(e?.message || e) }); }
-    return res.json({ kind, filename: req.file.originalname, month: await monthActualsPreview(p), comparison: p });
+    // the review is computed once and KEPT (Troy 2026-12-02: "I should be able to drop in, leave the page or look at one
+    // specifically, then come back and not have to redrop and redo the report"); a newer drop of the same month replaces it
+    const review = await monthActualsPreview(p);
+    const period = monthPeriod(p);
+    await query(`delete from uploads where kind in ('month_actuals_review','month_actuals_hold') and payload->>'period' = $1`, [period]);
+    const id = (await query('insert into uploads(kind, filename, uploaded_by, payload) values($1,$2,$3,$4) returning id',
+      ['month_actuals_review', req.file.originalname, req.session.username || '', JSON.stringify({ period, comparison: p, review, ...reviewDefaults(review), computedAt: new Date().toISOString() })])).rows[0].id;
+    logChange(req.session.username || '', 'month actuals review', { period, filename: req.file.originalname, id });
+    return res.json(await reviewResponse(id));
   }
   if (kind === 'seller_t12') {
     const parsed = parseSellerT12(buf);
@@ -633,12 +641,15 @@ router.post('/uploads/apply', h(async (req, res) => {
     /* THE REVIEW'S ACTIONS (Troy 2026-12-02: "Prior to applying those actuals, I should have some form of a review, as
        well as a set of actions … apply changes, hold, import no recalculation, and no import"). payload = the parsed
        comparison; mappings = { actions: { code: 'apply'|'import'|'hold'|'skip' }, budgets: [ids to rebuild], holdId? }.
+       The comparison comes from the stored review (mappings.reviewId); held properties stay in it, the rest leave it.
        apply  = save the month; rebuild the budgets ticked (a save point first); the property's other budgets keep their T12
        import = save the month; every budget of the property keeps the T12 it had (pinned to that end — switch it to Latest
                 in its data sources to take the month); nothing is recalculated
        hold   = nothing saved; the month is kept on the Data page to review again
        skip   = nothing saved */
-    const p = payload as ComparisonActualsParsed;
+    const rv = mappings?.reviewId ? (await query(`select id, payload from uploads where id=$1 and kind='month_actuals_review'`, [Number(mappings.reviewId)])).rows[0] : null;
+    if (!rv) return res.status(404).json({ error: 'That review is gone (carried out or discarded) — drop the file again' });
+    const p = rv.payload.comparison as ComparisonActualsParsed;
     if (!p || !Array.isArray(p.rows) || !(p.calMonth >= 1 && p.calMonth <= 12) || !(p.calYear > 2000)) return res.status(400).json({ error: 'No month to apply' });
     const coa = await loadCoa();
     const detail = new Set(coa.filter((a) => a.kind === 'detail').map((a) => a.code));
@@ -650,7 +661,7 @@ router.post('/uploads/apply', h(async (req, res) => {
     const ym = (k: number) => `${Math.floor(k / 12)}-${String((k % 12) + 1).padStart(2, '0')}`;
     const codes = p.properties.map((c) => c.toLowerCase()).filter((c) => known.has(c));
     const saved: { code: string; stmtId: number; replaced: number; rows: number }[] = [];
-    const rebuilt: { id: number; code: string; t12: string | null }[] = [];
+    const rebuilt: { id: number; code: string; t12: string | null; changed?: number; kept?: number }[] = [];
     const pinned: { id: number; code: string; through: string }[] = [];
     const held: string[] = [];
     for (const code of codes) {
@@ -666,6 +677,12 @@ router.post('/uploads/apply', h(async (req, res) => {
         const sa = b.py_stmt_id ? (await query('select data from stmt_snapshots where id=$1', [b.py_stmt_id])).rows[0]?.data : null;
         const w = sa ? await composeT12(code, b.py_stmt_id, sa, undefined, 0, monthKey(b.inputs?.t12Through)) : null;
         before.set(b.id, w && w.lastYear ? ym(w.lastYear * 12 + w.lastMonth - 1) : null);
+      }
+      // the ticked budgets rebuilt as they stand, WITHOUT the month: monthOnlyChange takes only the difference the month makes
+      const withoutLines = new Map<number, BudgetLine[]>();
+      if (act === 'apply') for (const b of bs) if (tick.has(Number(b.id))) {
+        const l0 = await loadBudget(b.id);
+        if (l0) withoutLines.set(b.id, buildLines(l0, l0.budget.inputs, l0.lines).lines);
       }
       // the same month dropped in before is REPLACED (a re-published month); other statements stay as they were
       const del = await query(`delete from stmt_snapshots where property_code=$1 and kind='actual' and data->>'source'='month'
@@ -688,9 +705,11 @@ router.post('/uploads/apply', h(async (req, res) => {
             lb = (await loadBudget(b.id))!;
           }
           const built = buildLines(lb, lb.budget.inputs, lb.lines);
-          await saveLines(b.id, built.lines, true);
+          // only the month's change; hard codes, flat rates, corporate lines and the like keep their saved months
+          const g = monthOnlyChange(lb.lines, withoutLines.get(b.id) || lb.lines, built.lines);
+          await saveLines(b.id, g.lines, true);
           await query('update budgets set updated_at=now() where id=$1', [b.id]);
-          rebuilt.push({ id: b.id, code, t12: lb.t12Basis?.used || null });
+          rebuilt.push({ id: b.id, code, t12: lb.t12Basis?.used || null, changed: g.changed.length, kept: g.kept.length } as any);
           continue;
         }
         // not rebuilt: it keeps the T12 it had. Already pinned = nothing to do; following the latest = pinned to the
@@ -702,15 +721,15 @@ router.post('/uploads/apply', h(async (req, res) => {
         pinned.push({ id: b.id, code, through: end });
       }
     }
-    // held months wait on the Data page; a review opened from a hold replaces that hold
-    let holdId: number | null = null;
+    // the review keeps only what is held; nothing held = the review is done
     if (held.length) {
-      holdId = (await query('insert into uploads(kind, filename, uploaded_by, payload) values($1,$2,$3,$4) returning id',
-        ['month_actuals_hold', filename || '', user, JSON.stringify({ comparison: p, codes: held, period })])).rows[0].id;
-    }
-    if (mappings?.holdId) await query(`delete from uploads where id=$1 and kind='month_actuals_hold'`, [Number(mappings.holdId)]);
+      const pl = rv.payload;
+      const review = { ...pl.review, properties: (pl.review.properties || []).filter((x: any) => held.includes(x.code)) };
+      const heldBudgets = new Set(review.properties.flatMap((x: any) => (x.budgets || []).map((b: any) => b.id)));
+      await query('update uploads set payload=$2 where id=$1', [rv.id, JSON.stringify({ ...pl, review, actions: Object.fromEntries(held.map((c) => [c, 'hold'])), ticks: ((mappings?.budgets || []) as any[]).map(Number).filter((b) => heldBudgets.has(b)) })]);
+    } else await query('delete from uploads where id=$1', [rv.id]);
     logChange(user, 'month actuals', { filename, period, actions, saved: saved.map((x) => x.code), rebuilt: rebuilt.map((b) => b.id), pinned: pinned.map((b) => b.id), held });
-    return res.json({ ok: true, uploadId, period, saved, rebuilt, pinned, held, holdId });
+    return res.json({ ok: true, uploadId, period, saved, rebuilt, pinned, held, reviewId: held.length ? rv.id : null });
   }
   if (kind === 'review_apply') {
     // saved as the upload itself (payload.rows); applying works off the newest one, from the Data page
@@ -2172,6 +2191,11 @@ async function monthActualsPreview(p: ComparisonActualsParsed, only?: string[] |
   const props = new Map((await query('select code, name from properties')).rows.map((r: any) => [r.code, r.name]));
   const rowOf = (gl: string, code: string) => r2(Number(p.rows.find((r) => r.gl === gl)?.actual?.[code]) || 0);
   const t12Of = (lb: LoadedBudget | null) => { const r = lb?.refs.find((x) => x.key === 'actual'); return r ? { period: r.period, income: r2(r.totals['5500'] || 0), expense: r2(r.totals['7279'] || 0), noi: r2(r.totals['7280'] || 0) } : null; };
+  // the compare's columns, by detail GL (the screen rolls them up to the budget's own total rows)
+  const isDetail = (gl: string) => detail.has(gl);
+  const nz = (o: Record<string, number>) => Object.fromEntries(Object.entries(o).filter(([gl, v]) => isDetail(gl) && Math.abs(v) >= 0.005).map(([gl, v]) => [gl, r2(v)]));
+  const byGlOf = (lb: LoadedBudget | null) => { const r = lb?.refs.find((x) => x.key === 'actual'); return r ? nz(r.byGl) : null; };
+  const linesByGl = (lines: BudgetLine[]) => nz(Object.fromEntries(lines.map((l) => [l.gl_code, sum(l.months)])));
   const kOf = (lb: LoadedBudget, lines: BudgetLine[]) => { const k = kpis(new Map(lines.map((l) => [l.gl_code, l.months])), Number(lb.budget.inputs?.capital) || 0); return { income: r2(k.income), expense: r2(k.expense), noi: r2(k.noi) }; };
   const out: any[] = [];
   for (const code0 of p.properties) {
@@ -2180,7 +2204,8 @@ async function monthActualsPreview(p: ComparisonActualsParsed, only?: string[] |
     const { stmt: mst, kept, outside } = monthStatement(p.rows, code, p.calYear, p.calMonth, detail);
     const row: any = { code, name: props.get(code) || null, known: props.has(code), rows: kept, outside,
       month: { income: rowOf('5500', code), expense: rowOf('7279', code), noi: rowOf('7280', code), gpr: rowOf('4994', code) },
-      yearAgo: null as any, t12: null as any, budgets: [] as any[], onFile: null as string | null, action: 'skip' };
+      yearAgo: null as any, t12: null as any, budgets: [] as any[], onFile: null as string | null, action: 'skip',
+      detail: { month: Object.fromEntries(mst.rows.map((r) => [r.gl, r.months[0]])), yearAgo: null as Record<string, number> | null, t12Before: null as Record<string, number> | null, t12After: null as Record<string, number> | null } };
     if (row.known && kept) {
       const st = (await query(`select id, period, label, data from stmt_snapshots where property_code=$1 and kind='actual' order by created_at desc`, [code])).rows as any[];
       const hit = st.find((s) => (s.data?.monthCal || []).some((m: number, i: number) => (s.data.monthYear?.[i] || 0) * 12 + m - 1 === key && (s.data.rows || []).some((r: any) => Number(r.months?.[i]) || 0)));
@@ -2197,19 +2222,26 @@ async function monthActualsPreview(p: ComparisonActualsParsed, only?: string[] |
         // the property's T12 and the month a year earlier, from the first budget that has one
         if (!row.t12 && t0 && t1) {
           row.t12 = { before: t0, after: t1 };
+          row.detail.t12Before = byGlOf(lb0); row.detail.t12After = byGlOf(lb1);
           const e = lb0.t12End;
           if (e && lb0.actualCal && (e.year * 12 + e.month - 1) - 11 === key - 12) {
             const ru = rollup(new Map(Object.entries(lb0.actualCal)));
             const m = (gl: string) => r2((ru.get(gl) || zero12())[p.calMonth - 1] || 0);
             row.yearAgo = { label: `${MON[p.calMonth - 1]} ${p.calYear - 1}`, income: m('5500'), expense: m('7279'), noi: m('7280') };
+            row.detail.yearAgo = nz(Object.fromEntries(Object.entries(lb0.actualCal).map(([gl, mo]) => [gl, Number(mo[p.calMonth - 1]) || 0])));
           }
         }
         const gaps = lb1 ? lb1.t12Missing || [] : [];
         const pinned = !!b.inputs?.t12Through;
         const now = kOf(lb0, lb0.lines);
-        const after = lb1 ? kOf(lb1, buildLines(lb1, lb1.budget.inputs, lb1.lines).lines) : null;
+        // the same guard Carry out uses: the month's change only; protected lines keep their saved months
+        const g = lb1 ? monthOnlyChange(lb0.lines, buildLines(lb0, lb0.budget.inputs, lb0.lines).lines, buildLines(lb1, lb1.budget.inputs, lb1.lines).lines) : null;
+        const afterLines = g ? g.lines : null;
+        const after = lb1 && afterLines ? kOf(lb1, afterLines) : null;
         row.budgets.push({ id, year: b.year, label: b.label, status: b.status || 'draft', linked, pinned, gaps,
           t12Now: lb0.t12Basis?.used || null, t12After: lb1?.t12Basis?.used || null, now, after,
+          byGl: { now: linesByGl(lb0.lines), after: afterLines ? linesByGl(afterLines) : null },
+          changed: g ? g.changed.length : 0, kept: g ? g.kept : [],
           pick: linked && !gaps.length && !pinned && Number(b.year) > p.calYear && !['submitted', 'approved'].includes(b.status) });
       }
       row.action = row.budgets.some((b: any) => b.pick) ? 'apply' : 'import';
@@ -2219,20 +2251,66 @@ async function monthActualsPreview(p: ComparisonActualsParsed, only?: string[] |
   return { label: p.label, period: p.period, book: p.book, calYear: p.calYear, calMonth: p.calMonth, properties: out };
 }
 
-/* Held month actuals (the review's Hold): kept as uploads of kind month_actuals_hold until reviewed again or discarded. */
-router.get('/month-actuals/held', h(async (_req, res) => {
-  const rows = (await query(`select id, filename, uploaded_at, uploaded_by, payload->>'period' as period, payload->'codes' as codes from uploads where kind='month_actuals_hold' order by uploaded_at desc`)).rows;
-  res.json({ held: rows.map((r: any) => ({ id: r.id, filename: r.filename, period: r.period, codes: r.codes || [], at: r.uploaded_at, by: r.uploaded_by })) });
+/* STORED MONTH-ACTUALS REVIEWS (uploads kind month_actuals_review: { period, comparison, review, actions, ticks, computedAt }).
+   Kept until carried out (held properties stay) or discarded; the choices are saved as they change. An older Hold
+   (kind month_actuals_hold, before reviews were kept) is turned into a review the first time it is opened. */
+const monthPeriod = (p: { calYear: number; calMonth: number }) => `${['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][p.calMonth - 1]} ${p.calYear}`;
+function reviewDefaults(review: any): { actions: Record<string, string>; ticks: number[] } {
+  return {
+    actions: Object.fromEntries((review.properties || []).map((x: any) => [x.code, x.action || 'skip'])),
+    ticks: (review.properties || []).flatMap((x: any) => (x.budgets || []).filter((b: any) => b.pick).map((b: any) => b.id)),
+  };
+}
+async function reviewResponse(id: number) {
+  const r = (await query(`select id, kind, filename, uploaded_at, uploaded_by, payload from uploads where id=$1 and kind in ('month_actuals_review','month_actuals_hold')`, [id])).rows[0];
+  if (!r) return null;
+  let pl = r.payload;
+  if (r.kind === 'month_actuals_hold') {
+    const review = await monthActualsPreview(pl.comparison, pl.codes || []);
+    pl = { period: pl.period || monthPeriod(pl.comparison), comparison: pl.comparison, review, actions: Object.fromEntries((pl.codes || []).map((c: string) => [c, 'hold'])), ticks: reviewDefaults(review).ticks, computedAt: new Date().toISOString() };
+    await query(`update uploads set kind='month_actuals_review', payload=$2 where id=$1`, [id, JSON.stringify(pl)]);
+  }
+  return { kind: 'month_actuals', reviewId: r.id, filename: r.filename, by: r.uploaded_by, at: r.uploaded_at, month: pl.review, actions: pl.actions || {}, ticks: pl.ticks || [], computedAt: pl.computedAt || r.uploaded_at };
+}
+router.get('/month-actuals/reviews', h(async (_req, res) => {
+  const rows = (await query(`select id, kind, filename, uploaded_at, uploaded_by, payload->>'period' as period, payload->>'computedAt' as computed,
+      coalesce(payload->'actions', '{}'::jsonb) as actions, coalesce(payload->'codes', '[]'::jsonb) as codes
+    from uploads where kind in ('month_actuals_review','month_actuals_hold') order by uploaded_at desc`)).rows;
+  res.json({ reviews: rows.map((r: any) => {
+    const acts: Record<string, string> = r.kind === 'month_actuals_hold' ? Object.fromEntries((r.codes || []).map((c: string) => [c, 'hold'])) : r.actions || {};
+    const codes = Object.keys(acts);
+    return { id: r.id, filename: r.filename, period: r.period, at: r.uploaded_at, by: r.uploaded_by, computedAt: r.computed || r.uploaded_at,
+      properties: codes.length, held: codes.filter((c) => acts[c] === 'hold') };
+  }) });
 }));
-router.post('/month-actuals/held/:id/review', h(async (req, res) => {
-  const r = (await query(`select id, filename, payload from uploads where id=$1 and kind='month_actuals_hold'`, [Number(req.params.id)])).rows[0];
-  if (!r) return res.status(404).json({ error: 'That held month is gone (reviewed or discarded)' });
-  const p = r.payload.comparison as ComparisonActualsParsed;
-  res.json({ kind: 'month_actuals', filename: r.filename, holdId: r.id, month: await monthActualsPreview(p, r.payload.codes || []), comparison: p });
+router.get('/month-actuals/reviews/:id', h(async (req, res) => {
+  const out = await reviewResponse(Number(req.params.id));
+  if (!out) return res.status(404).json({ error: 'That review is gone (carried out or discarded) — drop the file again' });
+  res.json(out);
 }));
-router.delete('/month-actuals/held/:id', h(async (req, res) => {
-  await query(`delete from uploads where id=$1 and kind='month_actuals_hold'`, [Number(req.params.id)]);
-  logChange(req.session.username || '', 'discard held month actuals', { id: Number(req.params.id) });
+// the choices, saved as they change
+router.put('/month-actuals/reviews/:id', h(async (req, res) => {
+  const ok = new Set(['apply', 'import', 'hold', 'skip']);
+  const actions = Object.fromEntries(Object.entries((req.body?.actions || {}) as Record<string, string>).filter(([, v]) => ok.has(String(v))).map(([k, v]) => [String(k).toLowerCase(), String(v)]));
+  const ticks = ((req.body?.ticks || []) as any[]).map(Number).filter(Boolean);
+  const r = await query(`update uploads set payload = payload || $2::jsonb where id=$1 and kind='month_actuals_review' returning id`, [Number(req.params.id), JSON.stringify({ actions, ticks })]);
+  if (!r.rowCount) return res.status(404).json({ error: 'That review is gone' });
+  res.json({ ok: true });
+}));
+// recompute against the budgets as they are now (they may have changed since the drop); the choices are kept
+router.post('/month-actuals/reviews/:id/refresh', h(async (req, res) => {
+  const r = (await query(`select id, payload from uploads where id=$1 and kind='month_actuals_review'`, [Number(req.params.id)])).rows[0];
+  if (!r) return res.status(404).json({ error: 'That review is gone' });
+  const codes = (r.payload.review?.properties || []).map((x: any) => x.code);
+  const review = await monthActualsPreview(r.payload.comparison, codes);
+  const ids = new Set(review.properties.flatMap((x: any) => (x.budgets || []).map((b: any) => b.id)));
+  const ticks = (r.payload.ticks || []).filter((b: number) => ids.has(b));
+  await query('update uploads set payload=$2 where id=$1', [r.id, JSON.stringify({ ...r.payload, review, ticks, computedAt: new Date().toISOString() })]);
+  res.json(await reviewResponse(r.id));
+}));
+router.delete('/month-actuals/reviews/:id', h(async (req, res) => {
+  await query(`delete from uploads where id=$1 and kind in ('month_actuals_review','month_actuals_hold')`, [Number(req.params.id)]);
+  logChange(req.session.username || '', 'discard month actuals review', { id: Number(req.params.id) });
   res.json({ ok: true });
 }));
 

@@ -3391,3 +3391,43 @@ describe('one published month for every budget + the T12 end (Troy 2026-12-02)',
     expect(trailing12([nov, cy, py], { through: monthKey('2027-03') })).toEqual(trailing12([nov, cy, py]));
   });
 });
+
+import { monthOnlyChange, monthKeepReason } from '../shared/annual.js';
+describe('a new month takes only its own change; protected lines keep their months (Troy 2026-12-02)', () => {
+  const L = (gl: string, v: number, driver: any = { method: 'baseline' }, extra: any = {}) => ({ gl_code: gl, months: Array(12).fill(v), driver, override: false, note: null, round: 0, ...extra });
+  it('formula lines move by the month\'s difference; hard codes, flat fees, corporate and rate lines do not', () => {
+    const saved = [
+      L('6170', 100), L('6112', 40, { method: 'mgmtPct' }),
+      L('6102', 50, { method: 'suggested' }), L('5141', 30, { method: 'flatFee' }), L('6320', 20, { method: 'perOccupiedUnit' }),
+      L('6401', 70, { method: 'manual', hard: [0, 1] }, { override: true }), L('6116', 300, { method: 'baseline', rule: 'fixedAnnual' }),
+      L('6402', 900, { method: 'payrollModel' }),
+    ];
+    const without = saved.map((l) => ({ ...l }));
+    // the month moves every line except payroll; payroll differs from saved too (a roster change since the save) — not pulled in
+    const withMonth = saved.map((l) => ({ ...l, months: l.months.map((v: number) => v + 10) }));
+    without.find((l) => l.gl_code === '6402')!.months = Array(12).fill(950);
+    withMonth.find((l) => l.gl_code === '6402')!.months = Array(12).fill(950);
+    const r = monthOnlyChange(saved, without, withMonth);
+    const m = (gl: string) => r.lines.find((l) => l.gl_code === gl)!.months[0];
+    expect(m('6170')).toBe(110);
+    expect(m('6112')).toBe(50);                         // the fee follows income
+    for (const gl of ['6102', '5141', '6320', '6401', '6116']) expect(m(gl)).toBe(saved.find((l) => l.gl_code === gl)!.months[0]);
+    expect(m('6402')).toBe(900);                        // unrelated drift is not brought in
+    expect(r.kept.map((k) => [k.gl, k.reason, k.would])).toEqual([
+      ['6102', 'corporate suggestion', 120], ['5141', 'flat fee', 120], ['6320', 'rate per occupied unit', 120],
+      ['6401', 'hard-coded cells', 120], ['6116', 'fixed annual amount', 120]]);
+    expect(r.changed.map((c) => c.gl)).toEqual(['6170', '6112']);
+  });
+  it('a line that drifted from its formula gets the month\'s difference on top, rounded to its MROUND', () => {
+    const saved = [L('6170', 105, { method: 'baseline' }, { round: 10 })];
+    const r = monthOnlyChange(saved, [L('6170', 100)], [L('6170', 112)]);
+    expect(r.lines[0].months[0]).toBe(120);             // 105 + 12 = 117 → nearest 10
+    expect(r.lines[0].round).toBe(10);
+  });
+  it('monthKeepReason names what is protected', () => {
+    expect(monthKeepReason(L('6102', 1, { method: 'corpRate' }) as any)).toBe('corporate rate');
+    expect(monthKeepReason(L('6170', 1, { method: 'baseline', reTax: { tax: 1 } }) as any)).toBe('RE tax from the tax inputs');
+    expect(monthKeepReason(L('6170', 1, { method: 'baseline', imported: { months: [1] } }, { override: true }) as any)).toBe('import revision');
+    expect(monthKeepReason(L('6170', 1) as any)).toBeNull();
+  });
+});

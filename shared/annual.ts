@@ -191,6 +191,52 @@ export function monthStatement(rows: { gl: string; name: string; actual: Record<
   return { stmt: { monthCal: [calMonth], monthYear: [calYear], rows: out, source: 'month' }, kept: out.length, outside };
 }
 
+/* THE MONTH'S CHANGE ONLY (Troy 2026-12-02: "Make sure it is not overwriting any hard codes, flat rates, corp formulas, or
+   items of that nature either"). A budget taking a new month gets, line by line, the difference the month makes — the
+   budget rebuilt WITH it minus the budget rebuilt WITHOUT it — on top of what is saved; anything else a rebuild would
+   bring (a roster or contract change since the last save) is not pulled in. Lines of these kinds keep their saved months
+   even when the month would move them, and are reported back. Pure. */
+const MONTH_KEEP: Record<string, string> = {
+  manual: 'typed by hand', zero: 'set to zero', dropped: 'dropped line', review: 'review line', contract: 'contract',
+  corpRate: 'corporate rate', suggested: 'corporate suggestion', debtService: 'debt service', interest: 'debt interest',
+  flatFee: 'flat fee', perOccupiedUnit: 'rate per occupied unit', perUnitComp: 'per-unit rate', charges: 'rent-roll charges',
+  yardiCsv: 'Yardi upload', payrollModel: 'payroll roster',
+};
+export function monthKeepReason(l: BudgetLine | null | undefined): string | null {
+  if (!l) return null;
+  const d: any = l.driver || {};
+  if (l.override) return Array.isArray(d.hard) && d.hard.length ? 'hard-coded cells' : d.imported ? 'import revision' : 'typed by hand';
+  if (d.imported) return 'import revision';
+  if (MONTH_KEEP[d.method]) return MONTH_KEEP[d.method];
+  if (d.rule === 'fixedAnnual') return 'fixed annual amount';
+  if (d.reTax) return 'RE tax from the tax inputs';
+  return null;
+}
+export function monthOnlyChange(saved: BudgetLine[], without: BudgetLine[], withMonth: BudgetLine[]): {
+  lines: BudgetLine[]; changed: { gl: string; before: number; after: number }[]; kept: { gl: string; reason: string; would: number }[];
+} {
+  const S = new Map(saved.map((l) => [l.gl_code, l])), A = new Map(without.map((l) => [l.gl_code, l])), B = new Map(withMonth.map((l) => [l.gl_code, l]));
+  const out: BudgetLine[] = [];
+  const changed: { gl: string; before: number; after: number }[] = [], kept: { gl: string; reason: string; would: number }[] = [];
+  const mo = (l: BudgetLine | undefined) => (l ? l.months.map((v) => Number(v) || 0) : zero12());
+  const gls = [...new Set([...S.keys(), ...B.keys()])];
+  for (const gl of gls) {
+    const s = S.get(gl), a = A.get(gl), b = B.get(gl);
+    const delta = mo(b).map((v, i) => r2(v - mo(a)[i]));
+    const moves = delta.some((v) => Math.abs(v) >= 0.5);
+    if (!moves) { if (s) out.push(s); continue; }
+    const why = monthKeepReason(s);
+    if (s && why) { out.push(s); kept.push({ gl, reason: why, would: r2(sum(delta as Months)) }); continue; }
+    if (!s) { if (b) { out.push(b); changed.push({ gl, before: 0, after: r2(sum(b.months)) }); } continue; }
+    const drift = mo(s).some((v, i) => Math.abs(v - mo(a)[i]) >= 0.5);
+    const rnd = Number(s.round) || 0;
+    const months = (drift ? mo(s).map((v, i) => r2(v + delta[i])) : mo(b)).map((v) => (rnd > 0 ? r2(Math.round(v / rnd) * rnd) : v)) as Months;
+    out.push({ ...(b || s), months, note: s.note, round: s.round });
+    changed.push({ gl, before: r2(sum(s.months)), after: r2(sum(months)) });
+  }
+  return { lines: out, changed, kept };
+}
+
 /** `through` (year*12 + month-1): columns after it are left out, so the window ends at the latest posted month on or
     before it — the budget's chosen T12 basis (Troy 2026-12-02: "regress back to Nov '25 … so that we can toggle where it
     is advantageous"). */

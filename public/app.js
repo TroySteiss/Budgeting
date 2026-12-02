@@ -1170,6 +1170,7 @@ function renderUploads(el) {
         u.parsed = await api(`/uploads/parse?kind=${u.kind}`, { method: 'POST', body: fd });
       }
     } catch (e) { u.err = e.message; u.parsed = null; }
+    if (u.parsed && u.parsed.kind === 'month_actuals') S.monthHeld = undefined;   // a new drop replaces an open review of that month
     u.busy = false; render();
   };
   async function takeFiles(fs) {
@@ -8336,105 +8337,185 @@ function openShapeMenu(b, gl, acc, anchorBtn, inp) {
    here are rebuilt on the new T12 with a save point first. A budget pinned to an earlier T12 end keeps it. */
 const ymLabel = (ym) => { const m = String(ym || '').match(/^(\d{4})-(\d{2})$/); return m ? `${MONTHS[Number(m[2]) - 1]} ${m[1]}` : ''; };
 /* THE MONTH-ACTUALS REVIEW (Troy 2026-12-02: "Prior to applying those actuals, I should have some form of a review, as well
-   as a set of actions that I can perform from that review, such as apply changes, hold, import no recalculation, and no
-   import"). Nothing is saved until Carry out. Per property: the month, the month a year earlier it pushes out of the T12,
-   the T12 before → after, and each budget rebuilt on the new T12 as a dry run. */
+   as a set of actions … apply changes, hold, import no recalculation, and no import"; "I need a better way to compare in
+   more depth. I also should be able to drop in, leave the page or look at one specifically, then come back and not have
+   to redrop and redo the report"). The review is computed once and kept on the server; the choices save as they change;
+   the Data page lists open reviews. Compare ▸ opens a property line by line, rolled up to the budget's own total rows.
+   A budget taking the month gets only the month's change; hard codes, flat fees, rates and corporate lines are kept. */
 const MA_ACTIONS = [
-  ['apply', 'Apply changes', 'Save the month and rebuild the ticked budgets on the new T12 (a save point first; overrides kept). Budgets not ticked keep the T12 they had.'],
+  ['apply', 'Apply changes', 'Save the month and give the ticked budgets the month\'s change (a save point first). Hard codes, flat fees, rates, corporate and contract lines keep their months. Budgets not ticked keep the T12 they had.'],
   ['import', 'Import, no recalculation', 'Save the month; every budget of the property keeps the T12 it had (pinned to that end). Switch a budget to Latest in its data sources to take the month.'],
-  ['hold', 'Hold', 'Save nothing yet; the month waits on the Data page to be reviewed again.'],
+  ['hold', 'Hold', 'Save nothing yet; the property stays in this review on the Data page.'],
   ['skip', 'No import', 'Save nothing for this property.'],
 ];
+const MA_GRAND = new Set(['5500', '7279', '7280']);
+function maRoll(obj) {
+  const m = new Map(Object.entries(obj || {}).map(([g, v]) => [g, { gl_code: g, months: [Number(v) || 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] }]));
+  return clientRollup(m);
+}
+function maDetailHtml(p, b, onlyChanged, period) {
+  const D = p.detail || {};
+  const ser = [D.month, D.yearAgo, D.t12Before, D.t12After, b && b.byGl ? b.byGl.now : null, b && b.byGl ? b.byGl.after : null];
+  const rolls = ser.map((o) => (o ? maRoll(o) : null));
+  const kept = new Map(((b && b.kept) || []).map((k) => [k.gl, k]));
+  const val = (i, a) => { const o = ser[i]; if (!o) return null; return a.kind === 'total' ? ((rolls[i].get(a.code) || [0])[0] || 0) : (Number(o[a.code]) || 0); };
+  const dlt = (x, y) => (x == null || y == null ? null : y - x);
+  const cell = (v) => `<td class="num">${v == null ? '' : money(v)}</td>`;
+  const dcell = (v) => `<td class="num ${v != null && v < -0.5 ? 'neg' : ''}">${v == null || Math.abs(v) < 0.5 ? '' : `${v > 0 ? '+' : '−'}${money(Math.abs(v))}`}</td>`;
+  const coa = (S.state.coa || []).filter((a) => a.kind === 'detail' || a.kind === 'total').slice().sort((x, y) => (x.display_order || 0) - (y.display_order || 0));
+  const rows = [];
+  for (const a of coa) {
+    const v = ser.map((_, i) => val(i, a));
+    if (!v.some((x) => x && Math.abs(x) >= 0.5)) continue;
+    const dm = dlt(v[1], v[0]), dt = dlt(v[2], v[3]), db = dlt(v[4], v[5]);
+    const moves = [dt, db].some((x) => x != null && Math.abs(x) >= 0.5) || kept.has(a.code);
+    if (onlyChanged && a.kind !== 'total' && !moves) continue;
+    if (a.kind === 'total' && !MA_GRAND.has(a.code) && onlyChanged && ![dt, db].some((x) => x != null && Math.abs(x) >= 0.5)) continue;
+    const k = kept.get(a.code);
+    rows.push(`<tr class="${a.kind === 'total' ? (MA_GRAND.has(a.code) ? 'irgrand' : 'irsub') : ''}">
+      <td>${a.kind === 'total' ? '' : esc(a.code)}</td>
+      <td>${esc(a.name || '')}${k ? ` <span class="badge" title="${esc(`Kept as is (${k.reason}); the month would have moved it ${k.would > 0 ? '+' : '−'}${money(Math.abs(k.would))} for the year`)}">kept · ${esc(k.reason)}</span>` : ''}</td>
+      ${cell(v[0])}${cell(v[1])}${dcell(dm)}${cell(v[2])}${cell(v[3])}${dcell(dt)}${cell(v[4])}${cell(v[5])}${dcell(db)}</tr>`);
+  }
+  const ya = (p.yearAgo && p.yearAgo.label) || 'Year ago';
+  return `<table class="list ma-detail" style="font-size:11.5px">
+    <tr><th></th><th></th><th colspan="3" style="text-align:center">Month</th><th colspan="3" style="text-align:center">T12</th><th colspan="3" style="text-align:center">Budget${b ? ` ${esc(String(b.year))}` : ''} (year)</th></tr>
+    <tr><th>GL</th><th>Name</th><th class="num">${esc(period)}</th><th class="num">${esc(ya)}</th><th class="num">Δ</th><th class="num">Before</th><th class="num">After</th><th class="num">Δ</th><th class="num">Now</th><th class="num">After</th><th class="num">Δ</th></tr>
+    ${rows.join('') || '<tr><td colspan="11" class="muted">Nothing changes.</td></tr>'}</table>`;
+}
 function renderMonthActualsPreview(el, parsed) {
   const M = parsed.month, props = M.properties || [];
   const can = (p) => p.known && p.rows > 0;
-  const act = Object.fromEntries(props.map((p) => [p.code, can(p) ? p.action || 'import' : 'skip']));
-  const tick = new Set(props.flatMap((p) => (p.budgets || []).filter((b) => b.pick).map((b) => b.id)));
+  const act = Object.fromEntries(props.map((p) => [p.code, can(p) ? (parsed.actions || {})[p.code] || p.action || 'import' : 'skip']));
+  const tick = new Set(parsed.ticks || props.flatMap((p) => (p.budgets || []).filter((b) => b.pick).map((b) => b.id)));
+  const ui = parsed._ui || (parsed._ui = { open: new Set(), bud: {}, only: true });
+  let saveT = null;
+  const persist = () => {   // the choices are kept on the server as they change
+    parsed.actions = { ...act }; parsed.ticks = [...tick];
+    clearTimeout(saveT);
+    saveT = setTimeout(() => { if (parsed.reviewId) api(`/month-actuals/reviews/${parsed.reviewId}`, { method: 'PUT', body: { actions: act, ticks: [...tick] } }).catch(() => {}); }, 300);
+  };
   const dm = (v) => (v == null ? '' : `${v > 0 ? '+' : v < 0 ? '−' : ''}${money(Math.abs(v))}`);
   const arrow = (a, b) => (a == null || b == null ? '—' : `${money(a)} → ${money(b)} <span class="${b - a < 0 ? 'neg' : 'muted'}">(${dm(b - a)})</span>`);
   const ymLbl = (ym) => (ym ? ymLabel(ym) : '—');
+  const keptTitle = (b) => (b.kept || []).map((k) => `${k.gl} ${k.reason}: would move ${dm(k.would)}`).join('\n');
   const budgetHtml = (p, b) => {
     const a = act[p.code];
     const rebuild = a === 'apply' && tick.has(b.id);
     const what = !b.linked ? 'no T12 statement linked — not touched'
-      : rebuild ? `rebuilt · T12 ${ymLbl(b.t12Now)} → ${ymLbl(b.t12After)}${b.pinned ? ' (its pin is cleared — it follows the latest again)' : ''}`
+      : rebuild ? `takes the month · T12 ${ymLbl(b.t12Now)} → ${ymLbl(b.t12After)}${b.pinned ? ' (its pin is cleared)' : ''}`
       : a === 'apply' || a === 'import' ? `not recalculated · keeps the T12 ending ${ymLbl(b.t12Now)}`
       : 'not touched';
     const fig = b.after && rebuild
-      ? `NOI ${arrow(b.now.noi, b.after.noi)}<div class="muted" style="font-size:10.5px">income ${dm(b.after.income - b.now.income)} · expense ${dm(b.after.expense - b.now.expense)}</div>`
-      : `NOI ${money(b.now.noi)}${b.after && a !== 'skip' && a !== 'hold' ? ` <span class="muted" title="What a rebuild would give: income ${esc(dm(b.after.income - b.now.income))}, expense ${esc(dm(b.after.expense - b.now.expense))}">(rebuild would be ${esc(dm(b.after.noi - b.now.noi))})</span>` : ''}`;
+      ? `NOI ${arrow(b.now.noi, b.after.noi)}<div class="muted" style="font-size:10.5px">income ${dm(b.after.income - b.now.income)} · expense ${dm(b.after.expense - b.now.expense)} · ${b.changed || 0} line${b.changed === 1 ? '' : 's'} change</div>`
+      : `NOI ${money(b.now.noi)}${b.after && a !== 'skip' && a !== 'hold' ? ` <span class="muted">(the month would be ${esc(dm(b.after.noi - b.now.noi))})</span>` : ''}`;
     return `<div style="display:flex; gap:6px; align-items:flex-start; margin:2px 0; font-size:11.5px">
-      <input type="checkbox" data-mbud="${b.id}" ${rebuild ? 'checked' : ''} ${a === 'apply' && b.linked ? '' : 'disabled'} title="Rebuild this budget on the new T12">
+      <input type="checkbox" data-mbud="${b.id}" ${rebuild ? 'checked' : ''} ${a === 'apply' && b.linked ? '' : 'disabled'} title="Give this budget the month's change">
       <div><b>${esc(String(b.year))}</b> ${esc(b.label || '')} <span class="muted">· ${esc(bstLabel(b.status))}${b.pinned ? ' · T12 pinned' : ''}</span>
+        <span class="link" data-mopen="${b.id}" title="Open this budget; the review stays here">open ↗</span>
         ${(b.gaps || []).length ? ` <span class="warnflag" title="${esc(`No statement on file for ${b.gaps.join(', ')} — those months would be zero in the new T12`)}">⚠ ${b.gaps.length} mo not on file</span>` : ''}
+        ${(b.kept || []).length ? ` <span class="badge" title="${esc(`Kept as they are — the month does not overwrite them:\n${keptTitle(b)}`)}">${b.kept.length} kept</span>` : ''}
         <div>${fig}</div><div class="muted" style="font-size:10.5px">${esc(what)}</div></div></div>`;
   };
   const draw = () => {
     const n = (k) => props.filter((p) => act[p.code] === k).length;
     const nb = props.filter((p) => act[p.code] === 'apply').flatMap((p) => p.budgets || []).filter((b) => tick.has(b.id)).length;
-    el.innerHTML = `<h3>${esc(M.period)} actuals (${esc(M.book || 'Cash')}) — review${parsed.holdId ? ' <span class="badge">held</span>' : ''}</h3>
-      <p class="muted" style="font-size:11.5px">Nothing is saved until <b>Carry out</b>. Each budget is rebuilt on the new T12 as a dry run. Only the Actual columns are read; the month replaces any earlier copy of ${esc(M.period)}.</p>
-      <div class="row" style="align-items:center; gap:6px; font-size:12px"><span class="muted">Set every property to</span>
-        <select id="ma-all"><option value="">—</option>${MA_ACTIONS.map(([k, l]) => `<option value="${k}">${l}</option>`).join('')}</select></div>
+    el.innerHTML = `<div class="row" style="justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap">
+        <h3 style="margin:0">${esc(M.period)} actuals (${esc(M.book || 'Cash')}) — review</h3>
+        <span class="row" style="gap:6px; align-items:center"><span class="muted" style="font-size:11px">${esc(parsed.filename || '')} · figures as of ${new Date(parsed.computedAt || Date.now()).toLocaleString()}</span>
+          <button class="btn sub" id="ma-refresh" title="Work the figures out again against the budgets as they are now; your choices are kept">Refresh</button>
+          <button class="btn sub" id="ma-close" title="Put the review away; it stays under Month actuals in review">Close</button>
+          <button class="rb" id="ma-discard" title="Discard this review (nothing was saved from it)">✕</button></span></div>
+      <p class="muted" style="font-size:11.5px">Nothing is saved until <b>Carry out</b>; your choices are kept, so you can leave and come back. A budget taking the month gets only the month's change — hard codes, flat fees, rates, corporate, contract and roster lines keep their months.</p>
+      <div class="row" style="align-items:center; gap:10px; font-size:12px"><span class="muted">Set every property to</span>
+        <select id="ma-all"><option value="">—</option>${MA_ACTIONS.map(([k, l]) => `<option value="${k}">${l}</option>`).join('')}</select>
+        <label><input type="checkbox" id="ma-only" ${ui.only ? 'checked' : ''}> Compare: only lines that change</label></div>
       <div class="mapping"><table class="list"><tr><th>Action</th><th>Property</th><th>${esc(M.period)}</th><th>T12 NOI before → after</th><th>Budgets</th></tr>
-      ${props.map((p) => `<tr>
+      ${props.map((p) => {
+        const open = ui.open.has(p.code);
+        const linked = (p.budgets || []).filter((b) => b.linked);
+        const bSel = linked.find((b) => b.id === ui.bud[p.code]) || linked.find((b) => tick.has(b.id)) || linked[0] || null;
+        return `<tr>
         <td><select data-mact="${esc(p.code)}" ${can(p) ? '' : 'disabled'} title="${esc((MA_ACTIONS.find(([k]) => k === act[p.code]) || [])[2] || '')}">${MA_ACTIONS.filter(([k]) => can(p) || k === 'skip').map(([k, l]) => `<option value="${k}" ${act[p.code] === k ? 'selected' : ''}>${l}</option>`).join('')}</select></td>
         <td><b>${esc(p.code.toUpperCase())}</b>${p.name ? ` <span class="muted">${esc(p.name)}</span>` : ''}
+          ${can(p) ? `<div><span class="link" data-mcmp="${esc(p.code)}">${open ? 'Compare ▾' : 'Compare ▸'}</span></div>` : ''}
           ${p.known ? '' : '<div class="warnflag">not in the tool</div>'}
           <div class="muted" style="font-size:10.5px">${p.rows} rows${p.outside.length ? ` · <span class="warnflag" title="${esc(`Posted outside the chart, not read: ${p.outside.join(', ')}`)}">${p.outside.length} off-chart</span>` : ''}${p.onFile ? ` · ${esc(p.onFile)}` : ''}</div></td>
         <td class="num" title="${esc(`Income ${money(p.month.income)} · expense ${money(p.month.expense)} · GPR ${money(p.month.gpr)}`)}">NOI ${money(p.month.noi)}${p.yearAgo ? `<div class="muted" style="font-size:10.5px">${esc(p.yearAgo.label)} (leaves T12) ${money(p.yearAgo.noi)}</div>` : ''}</td>
         <td class="num" ${p.t12 ? `title="${esc(`${p.t12.before.period} → ${p.t12.after.period}. Income ${dm(p.t12.after.income - p.t12.before.income)}, expense ${dm(p.t12.after.expense - p.t12.before.expense)}`)}"` : ''}>${p.t12 ? arrow(p.t12.before.noi, p.t12.after.noi) : '—'}</td>
         <td>${(p.budgets || []).map((b) => budgetHtml(p, b)).join('') || '<span class="muted">no annual budget</span>'}</td>
-      </tr>`).join('')}</table></div>
+      </tr>${open ? `<tr><td></td><td colspan="4">
+        ${linked.length > 1 ? `<div style="font-size:11.5px; margin-bottom:4px">Budget columns: <select data-mbsel="${esc(p.code)}">${linked.map((b) => `<option value="${b.id}" ${bSel && bSel.id === b.id ? 'selected' : ''}>${esc(`${b.year} ${b.label || ''}`)}</option>`).join('')}</select></div>` : ''}
+        ${maDetailHtml(p, bSel, ui.only, M.period)}</td></tr>` : ''}`;
+      }).join('')}</table></div>
       <div class="row" style="margin-top:10px; align-items:center; gap:10px">
         <button class="btn" id="up-apply">Carry out</button>
-        <span class="muted" style="font-size:12px">Apply ${n('apply')} (${nb} budget${nb === 1 ? '' : 's'} rebuilt) · import only ${n('import')} · hold ${n('hold')} · no import ${n('skip')}</span>
+        <span class="muted" style="font-size:12px">Apply ${n('apply')} (${nb} budget${nb === 1 ? '' : 's'} take the month) · import only ${n('import')} · hold ${n('hold')} · no import ${n('skip')}</span>
       </div>`;
-    el.querySelectorAll('[data-mact]').forEach((sel) => sel.addEventListener('change', () => { act[sel.dataset.mact] = sel.value; draw(); }));
-    el.querySelectorAll('[data-mbud]').forEach((cb) => cb.addEventListener('change', () => { if (cb.checked) tick.add(Number(cb.dataset.mbud)); else tick.delete(Number(cb.dataset.mbud)); draw(); }));
-    el.querySelector('#ma-all').addEventListener('change', (e) => { const v = e.target.value; if (!v) return; for (const p of props) if (can(p)) act[p.code] = v; draw(); });
+    el.querySelectorAll('[data-mact]').forEach((sel) => sel.addEventListener('change', () => { act[sel.dataset.mact] = sel.value; persist(); draw(); }));
+    el.querySelectorAll('[data-mbud]').forEach((cb) => cb.addEventListener('change', () => { if (cb.checked) tick.add(Number(cb.dataset.mbud)); else tick.delete(Number(cb.dataset.mbud)); persist(); draw(); }));
+    el.querySelectorAll('[data-mcmp]').forEach((x) => x.addEventListener('click', () => { const c = x.dataset.mcmp; if (ui.open.has(c)) ui.open.delete(c); else ui.open.add(c); draw(); }));
+    el.querySelectorAll('[data-mbsel]').forEach((x) => x.addEventListener('change', () => { ui.bud[x.dataset.mbsel] = Number(x.value); draw(); }));
+    el.querySelectorAll('[data-mopen]').forEach((x) => x.addEventListener('click', () => openBudget(Number(x.dataset.mopen))));
+    el.querySelector('#ma-only').addEventListener('change', (e) => { ui.only = e.target.checked; draw(); });
+    el.querySelector('#ma-all').addEventListener('change', (e) => { const v = e.target.value; if (!v) return; for (const p of props) if (can(p)) act[p.code] = v; persist(); draw(); });
+    el.querySelector('#ma-close').addEventListener('click', () => { S.upload.parsed = null; S.upload.files = []; S.monthHeld = undefined; render(); });
+    el.querySelector('#ma-discard').addEventListener('click', async () => {
+      if (!confirm(`Discard the ${M.period} review? Nothing was saved from it; drop the file again to bring it back.`)) return;
+      try { await api(`/month-actuals/reviews/${parsed.reviewId}`, { method: 'DELETE' }); } catch (e) { S.upload.err = e.message; }
+      S.upload.parsed = null; S.upload.files = []; S.monthHeld = undefined; render();
+    });
+    el.querySelector('#ma-refresh').addEventListener('click', async (e) => {
+      e.target.disabled = true; e.target.textContent = 'Working…';
+      try { clearTimeout(saveT); await api(`/month-actuals/reviews/${parsed.reviewId}`, { method: 'PUT', body: { actions: act, ticks: [...tick] } });
+        const fresh = await POST(`/month-actuals/reviews/${parsed.reviewId}/refresh`, {}); fresh._ui = ui; S.upload.parsed = fresh; }
+      catch (err) { S.upload.err = err.message; }
+      render();
+    });
     el.querySelector('#up-apply').addEventListener('click', async () => {
       const actions = Object.fromEntries(props.filter(can).map((p) => [p.code, act[p.code]]));
       if (!Object.values(actions).some((a) => a !== 'skip')) { S.upload.err = 'Every property is set to No import — nothing to carry out'; render(); return; }
       const budgets = props.filter((p) => act[p.code] === 'apply').flatMap((p) => p.budgets || []).filter((b) => tick.has(b.id) && b.linked).map((b) => b.id);
       try {
-        const r = await POST('/uploads/apply', { kind: 'month_actuals', filename: parsed.filename, payload: parsed.comparison, mappings: { actions, budgets, holdId: parsed.holdId || null } });
+        clearTimeout(saveT);
+        const r = await POST('/uploads/apply', { kind: 'month_actuals', filename: parsed.filename, mappings: { reviewId: parsed.reviewId, actions, budgets } });
         const repl = r.saved.filter((x) => x.replaced).length;
+        const kept = r.rebuilt.reduce((a, x) => a + (x.kept || 0), 0);
         S.upload.msg = [
           r.saved.length ? `Saved ${r.period} actuals for ${r.saved.map((x) => x.code.toUpperCase()).join(', ')}${repl ? ` (${repl} replaced an earlier drop)` : ''}` : `Nothing saved for ${r.period}`,
-          r.rebuilt.length ? `rebuilt ${r.rebuilt.length} budget${r.rebuilt.length === 1 ? '' : 's'} (save point "Before ${r.period} actuals")` : '',
+          r.rebuilt.length ? `${r.rebuilt.length} budget${r.rebuilt.length === 1 ? '' : 's'} took the month (save point "Before ${r.period} actuals"${kept ? `; ${kept} protected line${kept === 1 ? '' : 's'} kept as is` : ''})` : '',
           r.pinned.length ? `${r.pinned.length} budget${r.pinned.length === 1 ? '' : 's'} kept on ${r.pinned.length === 1 ? 'its' : 'their'} T12 (pinned)` : '',
-          r.held.length ? `held ${r.held.map((c) => c.toUpperCase()).join(', ')} — below, to review again` : '',
+          r.held.length ? `held ${r.held.map((c) => c.toUpperCase()).join(', ')} — still under Month actuals in review` : '',
         ].filter(Boolean).join(' · ') + '.';
-        S.upload.parsed = null; S.monthHeld = undefined;
+        S.upload.parsed = null; S.upload.files = []; S.monthHeld = undefined;
       } catch (e) { S.upload.err = e.message; }
       await refreshState(); render();
     });
   };
   draw();
 }
-/* Held month actuals (the review's Hold): wait here until reviewed again or discarded. */
+/* Open month-actuals reviews: kept until carried out (held properties stay) or discarded. */
 function monthHeldHtml() {
-  if (S.monthHeld === undefined) { S.monthHeld = null; GET('/month-actuals/held').then((r) => { S.monthHeld = r.held || []; render(); }).catch(() => { S.monthHeld = []; }); return ''; }
-  const list = S.monthHeld || [];
+  if (S.monthHeld === undefined) { S.monthHeld = null; GET('/month-actuals/reviews').then((r) => { S.monthHeld = r.reviews || []; render(); }).catch(() => { S.monthHeld = []; }); return ''; }
+  const list = (S.monthHeld || []).filter((r) => !(S.upload.parsed && S.upload.parsed.reviewId === r.id));
   if (!list.length) return '';
-  return `<div class="card"><h2>Held month actuals</h2>
-    ${list.map((h) => `<div class="row" style="align-items:center; gap:8px; margin:4px 0; font-size:12.5px">
-      <b>${esc(h.period || '')}</b> <span>${esc((h.codes || []).map((c) => c.toUpperCase()).join(', '))}</span>
-      <span class="muted">· held ${new Date(h.at).toLocaleDateString()}${h.by ? ` by ${esc(h.by)}` : ''} · ${esc(h.filename || '')}</span>
-      <button class="btn sub" data-mh-review="${h.id}">Review</button><button class="rb" data-mh-discard="${h.id}" title="Discard this held month (nothing was saved from it)">✕</button>
+  return `<div class="card"><h2>Month actuals in review</h2>
+    ${list.map((r) => `<div class="row" style="align-items:center; gap:8px; margin:4px 0; font-size:12.5px">
+      <b>${esc(r.period || '')}</b> <span>${r.properties} propert${r.properties === 1 ? 'y' : 'ies'}${r.held.length ? ` · held ${esc(r.held.map((c) => c.toUpperCase()).join(', '))}` : ''}</span>
+      <span class="muted">· dropped ${new Date(r.at).toLocaleDateString()}${r.by ? ` by ${esc(r.by)}` : ''} · ${esc(r.filename || '')}</span>
+      <button class="btn sub" data-mh-review="${r.id}">Open</button><button class="rb" data-mh-discard="${r.id}" title="Discard this review (nothing was saved from it)">✕</button>
     </div>`).join('')}</div>`;
 }
 function wireMonthHeld(el) {
   el.querySelectorAll('[data-mh-review]').forEach((b) => b.addEventListener('click', async () => {
     S.upload.busy = true; S.upload.err = ''; S.upload.msg = ''; render();
-    try { S.upload.parsed = await POST(`/month-actuals/held/${b.dataset.mhReview}/review`, {}); S.upload.kind = 'month_actuals'; }
-    catch (e) { S.upload.err = e.message; }
+    try { S.upload.parsed = await GET(`/month-actuals/reviews/${b.dataset.mhReview}`); S.upload.kind = 'month_actuals'; }
+    catch (e) { S.upload.err = e.message; S.monthHeld = undefined; }
     S.upload.busy = false; render();
   }));
   el.querySelectorAll('[data-mh-discard]').forEach((b) => b.addEventListener('click', async () => {
-    if (!confirm('Discard this held month? Nothing was saved from it; drop the file again to bring it back.')) return;
-    try { await api(`/month-actuals/held/${b.dataset.mhDiscard}`, { method: 'DELETE' }); } catch (e) { S.upload.err = e.message; }
+    if (!confirm('Discard this review? Nothing was saved from it; drop the file again to bring it back.')) return;
+    try { await api(`/month-actuals/reviews/${b.dataset.mhDiscard}`, { method: 'DELETE' }); } catch (e) { S.upload.err = e.message; }
     S.monthHeld = undefined; render();
   }));
 }
