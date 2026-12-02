@@ -645,6 +645,16 @@ table.irtbl tr.irflag td.stick { box-shadow: inset 3px 0 0 var(--warn, #c98a00);
 .irflagb { background: color-mix(in srgb, var(--warn, #c98a00) 20%, var(--panel)); }
 .irseg button { font-size: 11px; padding: 2px 6px; }
 .irchg-key { color: var(--bad); font-weight: 600; }
+/* the T12 review (Troy 2026-12-02: "Maybe use different shading"): teal = a month a newer T12 moves; grey rows follow */
+.t12wrap { border-left: 3px solid #138a8a; }
+table.t12tbl td.tchg { background: color-mix(in srgb, #138a8a 15%, var(--panel)); color: #0e6f6f; font-weight: 600; }
+table.t12tbl tr.tfollow td { background: color-mix(in srgb, var(--muted, #888) 9%, var(--panel)); font-style: italic; }
+table.t12tbl td.tfol { color: var(--muted, #777); font-weight: 600; }
+.tchg-key { color: #0e6f6f; font-weight: 600; }
+.tfol-key { color: var(--muted, #777); font-style: italic; }
+.t12wait { color: #0e6f6f; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) table.t12tbl td.tchg, :root:not([data-theme="light"]) .tchg-key, :root:not([data-theme="light"]) .t12wait { color: #5fd0d0; } }
+:root[data-theme="dark"] table.t12tbl td.tchg, :root[data-theme="dark"] .tchg-key, :root[data-theme="dark"] .t12wait { color: #5fd0d0; }
 /* flagged GLs: month boxes (Troy 2026-11-24); blue = a number typed here */
 table.irtbl td.ircell { padding: 1px 2px; }
 table.irtbl input.irin { width: 66px; box-sizing: border-box; text-align: right; font: inherit; color: inherit; background: transparent; border: 1px solid var(--line); border-radius: 3px; padding: 2px 4px; }

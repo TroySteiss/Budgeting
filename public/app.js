@@ -639,7 +639,7 @@ function renderDash(el) {
         <td>${c.budget}</td>
         <td class="st pclick" data-p="${esc(p.code)}">${k === 0 ? repsPill(r) : ''}</td>
         ${c.figs}
-        <td>${bstPill(b.status)}${irWaiting(b) ? `<div class="gout" style="font-size:10.5px; white-space:nowrap" title="An imported draft is held on this budget: open it to accept, flag or deny each GL">⇪ ${irWaiting(b)} GL${irWaiting(b) === 1 ? '' : 's'} to review</div>` : ''}</td>
+        <td>${bstPill(b.status)}${irWaiting(b) ? `<div class="gout" style="font-size:10.5px; white-space:nowrap" title="An imported draft is held on this budget: open it to accept, flag or deny each GL">⇪ ${irWaiting(b)} GL${irWaiting(b) === 1 ? '' : 's'} to review</div>` : ''}${b.dash && b.dash.t12Waiting ? `<div class="t12wait" style="font-size:10.5px; white-space:nowrap" title="A newer T12 changes these lines: open the budget to accept, flag or deny each one">⟳ ${b.dash.t12Waiting} T12 line${b.dash.t12Waiting === 1 ? '' : 's'} to review</div>` : ''}</td>
         <td class="muted">${new Date(b.updated_at).toLocaleDateString()}</td>
         <td class="go" style="white-space:nowrap">${S.auth.isAdmin ? `<button class="rb" data-del="${b.id}" title="Delete this budget">🗑</button>` : ''}</td></tr>`;
     }).join('') + detail;
@@ -1410,6 +1410,7 @@ function renderEditor(el) {
     </div>
     ${staleBannerHtml(bv)}
     ${importReviewHtml(bv)}
+    ${t12ReviewHtml(bv)}
     <div class="kpis">
       ${kpiCard('Total income', k.income, prop.units)}
       ${kpiCard('Total expense', k.expense, prop.units)}
@@ -1601,6 +1602,7 @@ function renderEditor(el) {
     e.target.value = '';
   });
   wireImportReview(el, b);
+  wireT12Review(el, b);
   // review every change first (Troy 2026-11-30); the dialog's button saves
   document.getElementById('recalc').addEventListener('click', () => openRecalcReview(b));
   { const sr = document.getElementById('stale-recalc'); if (sr) sr.addEventListener('click', () => openRecalcReview(b)); }
@@ -1668,7 +1670,12 @@ function renderEditor(el) {
     S.bv = await PUT(`/budgets/${b.id}`, body);
     render();
   }));
-  { const t = el.querySelector('[data-t12thru]'); if (t) t.addEventListener('change', async () => { pushUndo(); S.bv = await PUT(`/budgets/${b.id}`, { inputs: { t12Through: t.value || null } }); render(); }); }
+  // the whole basis: lines AND labels on the end picked (any lines held on an earlier T12 and any T12 review are let go)
+  { const t = el.querySelector('[data-t12thru]'); if (t) t.addEventListener('change', async () => {
+    const tb = bv.t12Basis || {};
+    if ((tb.calc || bv.t12Review) && !confirm(`Put the whole budget — every line and label — on the T12 to ${ymLabel(t.value || tb.latest)}?\n\nLines held on an earlier T12${bv.t12Review ? ' and the open T12 review' : ''} are let go; the lines recalculate.`)) { t.value = tb.through || ''; return; }
+    pushUndo(); S.bv = await PUT(`/budgets/${b.id}`, { inputs: { t12Through: t.value || null, t12CalcThrough: null, t12GlThrough: null, t12Review: null } }); render(); }); }
+  { const t = el.querySelector('[data-t12rv]'); if (t) t.addEventListener('click', async () => { try { pushUndo(); S.bv = await POST(`/budgets/${b.id}/t12-review/build`, {}); if (!S.bv.t12Review) alert('No line changes on the newer T12.'); render(); } catch (e) { alert(e.message); } }); }
   // annual: which reference the tie-out compares to (+ typed targets)
   const refSel = el.querySelector('[data-refsrc]');
   if (refSel) refSel.addEventListener('change', async () => { pushUndo(); S.bv = await PUT(`/budgets/${b.id}`, { inputs: { refSource: refSel.value } }); render(); });
@@ -4035,6 +4042,117 @@ function wireImportReview(el, b) {
   });
 }
 
+/* ---- THE T12 REVIEW (Troy 2026-12-02: "review similar to the import function honestly, where it flags each line in the
+   budget that changes for review and apply. Maybe use different shading"). Held on the budget when its lines are built
+   on an earlier T12 than the one it shows (a month imported, or dropped in with Apply). Each line the newer T12 changes,
+   GL by GL: Accept = the line is built on the T12 shown from now on (still its own formula, nothing typed); Flag = held;
+   Deny = it stays on the T12 it has. Teal = a month the new T12 moves; grey rows follow (fees, % lines, chains) and
+   move with what is accepted. Protected lines (hard codes, flat fees, corporate rates …) are listed as kept. ---- */
+function t12ReviewHtml(bv) {
+  const tr = bv.t12Review;
+  if (!tr) return '';
+  if (!S.trDec || S.trDec.at !== tr.at) S.trDec = { at: tr.at, d: {} };
+  const D = S.trDec.d;
+  const own = tr.rows.filter((r) => !r.follows);
+  const flagged = own.filter((r) => r.status === 'flagged').length;
+  const yr = (m) => (m || []).reduce((a, v) => a + (Number(v) || 0), 0);
+  const fromL = `${ymLabel(tr.from)}${tr.fromPeriod ? ` (${tr.fromPeriod})` : ''}`, toL = `${ymLabel(tr.to)}${tr.toPeriod ? ` (${tr.toPeriod})` : ''}`;
+  const seg = (gl) => `<span class="edseg irseg">${[['accept', 'Accept', 'Build this line on the new T12 from now on (its own formula — nothing is typed)'], ['flag', 'Flag', 'Hold it here to decide later'], ['deny', 'Deny', 'Keep the line on the T12 it has']]
+    .map(([v, l, t]) => `<button class="${D[gl] === v ? 'on' : ''}" data-trdec="${esc(gl)}" data-v="${v}" title="${esc(t)}">${l}</button>`).join('')}</span>`;
+  const rowHtml = (r) => {
+    const f = yr(r.from), t = yr(r.to), d = t - f;
+    const sh = r.follows ? 'tfol' : 'tchg';
+    const months = r.to.map((v, i) => {
+      const ch = Math.abs(v - (Number(r.from[i]) || 0)) >= 0.5;
+      return `<td class="${ch ? sh : 'muted'}" title="${esc(`${r.gl} ${tr.months[i]}: now ${money(r.from[i] || 0)} → on the T12 to ${ymLabel(tr.to)} ${money(v)}`)}">${money(v)}</td>`;
+    }).join('');
+    return `<tr class="${r.follows ? 'tfollow' : r.status === 'flagged' ? 'irflag' : ''}">
+      <td class="l stick"><b>${esc(r.gl)}</b> ${esc(r.name)}${r.status === 'flagged' ? ' <span class="badge irflagb">flagged</span>' : ''}</td>
+      <td title="${esc(r.follows ? 'Its own GL\'s trailing-12 did not move: it follows the lines it is figured from' : `${r.gl}'s trailing-12: ${fromL} → ${toL}`)}">${r.follows ? '<span class="muted">—</span>' : `${money(r.t12From)} → ${money(r.t12To)}`}</td>
+      <td>${money(f)}</td><td class="${Math.abs(d) >= 1 ? sh : ''}"><b>${money(t)}</b></td>
+      <td class="${d < 0 ? 'neg' : ''}">${Math.abs(d) < 1 ? '<span class="muted">—</span>' : `${d > 0 ? '+' : ''}${money(d)}`}</td>
+      ${months}<td>${r.follows ? '<span class="muted" title="A fee, % line or chain: it moves with the lines accepted">follows</span>' : seg(r.gl)}</td></tr>`;
+  };
+  // the budget's own total rows: now, and with every listed line accepted
+  const now = new Map((bv.lines || []).map((l) => [l.gl_code, l]));
+  const rev = new Map(now);
+  for (const r of tr.rows) rev.set(r.gl, { gl_code: r.gl, months: r.to.map((v) => Number(v) || 0) });
+  const tc = { model: clientRollup(now), rev: clientRollup(rev) };
+  const totRow = (a) => {
+    const m = tc.model.get(a.code) || Array(12).fill(0), v = tc.rev.get(a.code) || Array(12).fill(0);
+    const d = sumM(v) - sumM(m);
+    return `<tr class="irsub${IR_ALWAYS.has(a.code) ? ' irgrand' : ''}"><td class="l stick">${esc(a.name)}</td><td></td><td>${money(sumM(m))}</td><td>${money(sumM(v))}</td>
+      <td class="${d < 0 ? 'neg' : ''}">${Math.abs(d) < 1 ? '<span class="muted">—</span>' : `${d > 0 ? '+' : ''}${money(d)}`}</td>
+      ${v.map((x, i) => `<td class="${Math.abs(x - m[i]) >= 0.5 ? 'tchg' : 'muted'}" title="${esc(`${a.name} ${tr.months[i]}: now ${money(m[i])} → with every line accepted ${money(x)}`)}">${money(x)}</td>`).join('')}<td></td></tr>`;
+  };
+  const coa = S.state.coa || [];
+  const ordOf = (gl) => { const k = coa.findIndex((a) => a.code === gl); return k < 0 ? 1e9 : k; };
+  const secOf = (gl) => ((coa.find((a) => a.code === gl) || {}).section || 'other');
+  const rows = tr.rows.slice().sort((x, y) => ordOf(x.gl) - ordOf(y.gl));
+  const tots = coa.map((a, k) => ({ a, k })).filter((x) => x.a.kind === 'total' && (IR_ALWAYS.has(x.a.code) || (tc.rev.get(x.a.code) || []).some((v, i) => Math.abs(v - ((tc.model.get(x.a.code) || [])[i] || 0)) >= 0.5)));
+  const out = []; let last = null, tk = 0;
+  const flushTo = (ord) => { while (tk < tots.length && tots[tk].k < ord) out.push(totRow(tots[tk++].a)); };
+  for (const r of rows) {
+    flushTo(ordOf(r.gl));
+    const sec = secOf(r.gl);
+    if (sec !== last) {
+      last = sec;
+      const n = rows.filter((x) => secOf(x.gl) === sec && !x.follows).length;
+      out.push(`<tr class="irsec"><td class="l stick" colspan="5"><b>${esc(sec.replace(/_/g, ' '))}</b> <span class="muted">${n} line${n === 1 ? '' : 's'} to decide</span></td><td colspan="12"></td>
+        <td>${n ? `<span class="edseg irseg">${['accept', 'flag', 'deny'].map((v) => `<button data-trsec="${esc(sec)}" data-v="${v}">${v[0].toUpperCase() + v.slice(1)} section</button>`).join('')}</span>` : ''}</td></tr>`);
+    }
+    out.push(rowHtml(r));
+  }
+  flushTo(1e9);
+  const nDec = Object.values(D).filter(Boolean).length;
+  const kept = tr.kept || [];
+  return `<div class="card irwrap t12wrap">
+    <div class="row" style="justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:6px">
+      <div><b>T12 review</b> <span class="badge">${own.length} line${own.length === 1 ? '' : 's'}${flagged ? ` · ${flagged} flagged` : ''}</span>
+        <span class="muted" style="font-size:11.5px"> · ${esc(tr.label || '')} · lines built on the T12 to ${esc(fromL)}; the budget shows the T12 to ${esc(toL)} · ${tr.by ? `${esc(tr.by)}, ` : ''}${new Date(tr.at).toLocaleString()}</span></div>
+      <div class="row" style="gap:6px; align-items:center">
+        <button class="btn sub sm" data-trall="accept">Accept all</button><button class="btn sub sm" data-trall="flag">Flag all</button><button class="btn sub sm" data-trall="deny">Deny all</button>
+        <button class="btn sub sm" id="tr-refresh" title="Work the lines out again against the budget as it is now (flags and denials kept)">Refresh</button>
+        <button class="btn sub sm" id="tr-away" title="Put the review away: every line stays on the T12 it has (bring it back from Data sources → T12 ends)">Put away</button>
+        <button class="btn sm" id="tr-apply" ${nDec ? '' : 'disabled'} title="Accepted lines move onto the new T12; denied ones stay; flagged and undecided lines stay here">Apply decisions${nDec ? ` (${nDec})` : ''}</button>
+      </div>
+    </div>
+    <div class="sumwrap"><table class="sumtbl irtbl t12tbl">
+      <tr><th class="l stick">GL</th><th title="The GL's trailing-12: the T12 its line is built on now → the T12 shown">T12 (GL)</th><th title="The line's year in the budget now">Now</th><th title="The line's year built on the T12 shown">New T12</th><th title="New minus now">Δ</th>
+        ${tr.months.map((m) => `<th>${esc(m)}</th>`).join('')}<th>Decision</th></tr>
+      ${out.join('')}
+    </table></div>
+    <p class="muted" style="font-size:11.5px; margin:6px 0 0"><span class="tchg-key">Teal</span> = a month the new T12 moves; <span class="tfol-key">grey rows</span> follow the lines they are figured from (fees, % lines, chains) and move with what you accept. Hover a month for now → new. Accepted lines keep their formula; a save point is taken first.
+    ${kept.length ? `<br><b>${kept.length} protected line${kept.length === 1 ? '' : 's'} kept as ${kept.length === 1 ? 'it is' : 'they are'}</b> (the GL's T12 moved, the line does not follow it): <span title="${esc(kept.map((k) => `${k.gl} ${k.name}: ${k.reason}`).join('\n'))}">${esc(kept.slice(0, 6).map((k) => `${k.gl} ${k.name} (${k.reason})`).join(' · '))}${kept.length > 6 ? ` · +${kept.length - 6} more` : ''}</span>` : ''}</p>
+  </div>`;
+}
+function wireT12Review(el, b) {
+  const tr = S.bv && S.bv.t12Review;
+  if (!tr) return;
+  const own = tr.rows.filter((r) => !r.follows);
+  el.querySelectorAll('[data-trdec]').forEach((x) => x.addEventListener('click', () => { const g = x.dataset.trdec; S.trDec.d[g] = S.trDec.d[g] === x.dataset.v ? '' : x.dataset.v; render(); }));
+  el.querySelectorAll('[data-trall]').forEach((x) => x.addEventListener('click', () => { for (const r of own) S.trDec.d[r.gl] = x.dataset.trall; render(); }));
+  el.querySelectorAll('[data-trsec]').forEach((x) => x.addEventListener('click', () => {
+    const coaBy = new Map((S.state.coa || []).map((a) => [a.code, a]));
+    for (const r of own) if (((coaBy.get(r.gl) || {}).section || 'other') === x.dataset.trsec) S.trDec.d[r.gl] = x.dataset.v;
+    render();
+  }));
+  const go = async (fn) => { try { pushUndo(); S.bv = await fn(); S.trDec = null; render(); } catch (e) { alert(e.message); } };
+  { const x = el.querySelector('#tr-refresh'); if (x) x.addEventListener('click', () => go(() => POST(`/budgets/${b.id}/t12-review/build`, {}))); }
+  { const x = el.querySelector('#tr-away'); if (x) x.addEventListener('click', () => { if (confirm('Put the T12 review away? Every line stays on the T12 it has; you can bring it back from Data sources → T12 ends.')) go(() => api(`/budgets/${b.id}/t12-review`, { method: 'DELETE' })); }); }
+  { const x = el.querySelector('#tr-apply'); if (x) x.addEventListener('click', () => {
+    const d = Object.fromEntries(Object.entries(S.trDec.d).filter(([, v]) => v));
+    const n = (v) => Object.values(d).filter((q) => q === v).length;
+    if (!confirm(`Apply the T12 decisions?\n\nAccept ${n('accept')} · flag ${n('flag')} · deny ${n('deny')}\n\nAccepted lines are built on the T12 to ${ymLabel(tr.to)} from now on (a save point is taken first). Flagged and undecided lines stay here.`)) return;
+    go(async () => {
+      const v = await POST(`/budgets/${b.id}/t12-review`, { decisions: d });
+      const am = (v.t12ReviewResult && v.t12ReviewResult.alsoMoved) || [];
+      if (am.length) setTimeout(() => alert(`Moved with the accepted lines (formulas figured from them — a fee, a % line or a chain):\n${am.map((x) => `${x.gl} ${x.name}`).join('\n')}`), 50);
+      return v;
+    });
+  }); }
+}
+
 /* ---- CHANGE LOG (Troy 2026-11-24: "keep a log of changes under more, with notes about who made them, and if they came
    from an import ... Admin only insight"). Newest first, 100 at a time; each entry: when, who, what, where it came from
    (an imported file or the tool), and the lines it moved (open the row). ---- */
@@ -5538,7 +5656,10 @@ function t12EndPickHtml(bv) {
       <label>T12 ends${tb.through ? ' <span class="badge" title="Pinned: a newer month on file does not move this budget">pinned</span>' : ''}</label>
       <select data-t12thru style="max-width:260px">
         ${tb.ends.map((e) => `<option value="${e.latest ? '' : esc(e.ym)}" ${(e.latest ? '' : e.ym) === cur ? 'selected' : ''}>${esc(e.latest ? `Latest — ${ymLabel(e.ym)}` : ymLabel(e.ym))} (from ${esc(nextOf(e.ym))})${e.missing ? ` · ${e.missing} mo not on file` : ''}</option>`).join('')}
-      </select><div class="muted" style="font-size:10.5px; margin-top:2px">The trailing-12 every formula reads; Latest follows each month dropped in.</div>
+      </select><div class="muted" style="font-size:10.5px; margin-top:2px">The whole basis — the trailing-12 every formula reads and every label, column, email and report shows; Latest follows each month dropped in.</div>
+      ${tb.calc ? `<div class="warnflag" style="font-size:10.5px; margin-top:3px" title="${esc(`Imported without recalculation: the lines are built on ${tb.calcPeriod || ymLabel(tb.calc)}; everything shown reads ${ymLabel(tb.used)}. Picking an end above puts every line and label on it.`)}">Lines built on the T12 to ${esc(ymLabel(tb.calc))}${tb.calcGls ? ` (${tb.calcGls} line${tb.calcGls === 1 ? '' : 's'} moved to a later end in the T12 review)` : ''} · shown: ${esc(ymLabel(tb.used))}
+        ${bv.t12Review ? ' · the T12 review is open above' : ' · <span class="link" data-t12rv>Review the lines ▸</span>'}</div>` : ''}
+      ${tb.budgetFy ? `<div class="muted" style="font-size:10.5px; margin-top:2px">Budget compared against: ${esc(tb.budgetFy.label || `${tb.budgetFy.year} budget`)}${tb.budgetFy.found ? '' : ` <span class="warnflag">no ${tb.budgetFy.year} budget on file — drop it on the Data page</span>`}</div>` : ''}
     </div>`;
 }
 
@@ -8343,52 +8464,16 @@ const ymLabel = (ym) => { const m = String(ym || '').match(/^(\d{4})-(\d{2})$/);
    the Data page lists open reviews. Compare ▸ opens a property line by line, rolled up to the budget's own total rows.
    A budget taking the month gets only the month's change; hard codes, flat fees, rates and corporate lines are kept. */
 const MA_ACTIONS = [
-  ['apply', 'Apply changes', 'Save the month and give the ticked budgets the month\'s change (a save point first). Hard codes, flat fees, rates, corporate and contract lines keep their months. Budgets not ticked keep the T12 they had.'],
-  ['import', 'Import, no recalculation', 'Save the month; every budget of the property keeps the T12 it had (pinned to that end). Switch a budget to Latest in its data sources to take the month.'],
+  ['apply', 'Apply — review lines', 'Save the month; every budget shows the new T12. Each ticked budget holds a T12 review: the lines the month changes, GL by GL, to accept, flag or deny on the budget. Nothing changes in a budget until a line is accepted.'],
+  ['import', 'Import, no recalculation', 'Save the month; every budget of the property shows the new T12 (headers, the T12 column, growth over T12, emails, reports). The lines stay built on the T12 they had; review them later from Data sources → T12 ends.'],
   ['hold', 'Hold', 'Save nothing yet; the property stays in this review on the Data page.'],
   ['skip', 'No import', 'Save nothing for this property.'],
 ];
-const MA_GRAND = new Set(['5500', '7279', '7280']);
-function maRoll(obj) {
-  const m = new Map(Object.entries(obj || {}).map(([g, v]) => [g, { gl_code: g, months: [Number(v) || 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] }]));
-  return clientRollup(m);
-}
-function maDetailHtml(p, b, onlyChanged, period) {
-  const D = p.detail || {};
-  const ser = [D.month, D.yearAgo, D.t12Before, D.t12After, b && b.byGl ? b.byGl.now : null, b && b.byGl ? b.byGl.after : null];
-  const rolls = ser.map((o) => (o ? maRoll(o) : null));
-  const kept = new Map(((b && b.kept) || []).map((k) => [k.gl, k]));
-  const val = (i, a) => { const o = ser[i]; if (!o) return null; return a.kind === 'total' ? ((rolls[i].get(a.code) || [0])[0] || 0) : (Number(o[a.code]) || 0); };
-  const dlt = (x, y) => (x == null || y == null ? null : y - x);
-  const cell = (v) => `<td class="num">${v == null ? '' : money(v)}</td>`;
-  const dcell = (v) => `<td class="num ${v != null && v < -0.5 ? 'neg' : ''}">${v == null || Math.abs(v) < 0.5 ? '' : `${v > 0 ? '+' : '−'}${money(Math.abs(v))}`}</td>`;
-  const coa = (S.state.coa || []).filter((a) => a.kind === 'detail' || a.kind === 'total').slice().sort((x, y) => (x.display_order || 0) - (y.display_order || 0));
-  const rows = [];
-  for (const a of coa) {
-    const v = ser.map((_, i) => val(i, a));
-    if (!v.some((x) => x && Math.abs(x) >= 0.5)) continue;
-    const dm = dlt(v[1], v[0]), dt = dlt(v[2], v[3]), db = dlt(v[4], v[5]);
-    const moves = [dt, db].some((x) => x != null && Math.abs(x) >= 0.5) || kept.has(a.code);
-    if (onlyChanged && a.kind !== 'total' && !moves) continue;
-    if (a.kind === 'total' && !MA_GRAND.has(a.code) && onlyChanged && ![dt, db].some((x) => x != null && Math.abs(x) >= 0.5)) continue;
-    const k = kept.get(a.code);
-    rows.push(`<tr class="${a.kind === 'total' ? (MA_GRAND.has(a.code) ? 'irgrand' : 'irsub') : ''}">
-      <td>${a.kind === 'total' ? '' : esc(a.code)}</td>
-      <td>${esc(a.name || '')}${k ? ` <span class="badge" title="${esc(`Kept as is (${k.reason}); the month would have moved it ${k.would > 0 ? '+' : '−'}${money(Math.abs(k.would))} for the year`)}">kept · ${esc(k.reason)}</span>` : ''}</td>
-      ${cell(v[0])}${cell(v[1])}${dcell(dm)}${cell(v[2])}${cell(v[3])}${dcell(dt)}${cell(v[4])}${cell(v[5])}${dcell(db)}</tr>`);
-  }
-  const ya = (p.yearAgo && p.yearAgo.label) || 'Year ago';
-  return `<table class="list ma-detail" style="font-size:11.5px">
-    <tr><th></th><th></th><th colspan="3" style="text-align:center">Month</th><th colspan="3" style="text-align:center">T12</th><th colspan="3" style="text-align:center">Budget${b ? ` ${esc(String(b.year))}` : ''} (year)</th></tr>
-    <tr><th>GL</th><th>Name</th><th class="num">${esc(period)}</th><th class="num">${esc(ya)}</th><th class="num">Δ</th><th class="num">Before</th><th class="num">After</th><th class="num">Δ</th><th class="num">Now</th><th class="num">After</th><th class="num">Δ</th></tr>
-    ${rows.join('') || '<tr><td colspan="11" class="muted">Nothing changes.</td></tr>'}</table>`;
-}
 function renderMonthActualsPreview(el, parsed) {
   const M = parsed.month, props = M.properties || [];
   const can = (p) => p.known && p.rows > 0;
   const act = Object.fromEntries(props.map((p) => [p.code, can(p) ? (parsed.actions || {})[p.code] || p.action || 'import' : 'skip']));
   const tick = new Set(parsed.ticks || props.flatMap((p) => (p.budgets || []).filter((b) => b.pick).map((b) => b.id)));
-  const ui = parsed._ui || (parsed._ui = { open: new Set(), bud: {}, only: true });
   let saveT = null;
   const persist = () => {   // the choices are kept on the server as they change
     parsed.actions = { ...act }; parsed.ticks = [...tick];
@@ -8398,24 +8483,21 @@ function renderMonthActualsPreview(el, parsed) {
   const dm = (v) => (v == null ? '' : `${v > 0 ? '+' : v < 0 ? '−' : ''}${money(Math.abs(v))}`);
   const arrow = (a, b) => (a == null || b == null ? '—' : `${money(a)} → ${money(b)} <span class="${b - a < 0 ? 'neg' : 'muted'}">(${dm(b - a)})</span>`);
   const ymLbl = (ym) => (ym ? ymLabel(ym) : '—');
-  const keptTitle = (b) => (b.kept || []).map((k) => `${k.gl} ${k.reason}: would move ${dm(k.would)}`).join('\n');
   const budgetHtml = (p, b) => {
     const a = act[p.code];
-    const rebuild = a === 'apply' && tick.has(b.id);
+    const rv = a === 'apply' && tick.has(b.id);
+    const lines = `${b.lines} line${b.lines === 1 ? '' : 's'}${b.follows ? ` (+${b.follows} that follow)` : ''}`;
     const what = !b.linked ? 'no T12 statement linked — not touched'
-      : rebuild ? `takes the month · T12 ${ymLbl(b.t12Now)} → ${ymLbl(b.t12After)}${b.pinned ? ' (its pin is cleared)' : ''}`
-      : a === 'apply' || a === 'import' ? `not recalculated · keeps the T12 ending ${ymLbl(b.t12Now)}`
+      : a === 'apply' || a === 'import' ? `shows the T12 to ${ymLbl(b.t12After)}; lines stay on ${ymLbl(b.linesOn)}${rv ? ` · ${lines} held for review on the budget` : ''}`
       : 'not touched';
-    const fig = b.after && rebuild
-      ? `NOI ${arrow(b.now.noi, b.after.noi)}<div class="muted" style="font-size:10.5px">income ${dm(b.after.income - b.now.income)} · expense ${dm(b.after.expense - b.now.expense)} · ${b.changed || 0} line${b.changed === 1 ? '' : 's'} change</div>`
-      : `NOI ${money(b.now.noi)}${b.after && a !== 'skip' && a !== 'hold' ? ` <span class="muted">(the month would be ${esc(dm(b.after.noi - b.now.noi))})</span>` : ''}`;
     return `<div style="display:flex; gap:6px; align-items:flex-start; margin:2px 0; font-size:11.5px">
-      <input type="checkbox" data-mbud="${b.id}" ${rebuild ? 'checked' : ''} ${a === 'apply' && b.linked ? '' : 'disabled'} title="Give this budget the month's change">
-      <div><b>${esc(String(b.year))}</b> ${esc(b.label || '')} <span class="muted">· ${esc(bstLabel(b.status))}${b.pinned ? ' · T12 pinned' : ''}</span>
-        <span class="link" data-mopen="${b.id}" title="Open this budget; the review stays here">open ↗</span>
+      <input type="checkbox" data-mbud="${b.id}" ${rv ? 'checked' : ''} ${a === 'apply' && b.linked && b.lines ? '' : 'disabled'} title="Hold a T12 review on this budget: each line the month changes, to accept, flag or deny">
+      <div><b>${esc(String(b.year))}</b> ${esc(b.label || '')} <span class="muted">· ${esc(bstLabel(b.status))}</span>
+        <span class="link" data-mopen="${b.id}" title="Open this budget; this review stays here">open ↗</span>
         ${(b.gaps || []).length ? ` <span class="warnflag" title="${esc(`No statement on file for ${b.gaps.join(', ')} — those months would be zero in the new T12`)}">⚠ ${b.gaps.length} mo not on file</span>` : ''}
-        ${(b.kept || []).length ? ` <span class="badge" title="${esc(`Kept as they are — the month does not overwrite them:\n${keptTitle(b)}`)}">${b.kept.length} kept</span>` : ''}
-        <div>${fig}</div><div class="muted" style="font-size:10.5px">${esc(what)}</div></div></div>`;
+        ${b.waiting ? ` <span class="badge" title="A T12 review is already open on this budget; this one replaces it">${b.waiting} waiting</span>` : ''}
+        <div>${b.linked ? `${lines} change${b.after ? ` · NOI ${arrow(b.now.noi, b.after.noi)} <span class="muted">if every line is accepted</span>` : ''}${(b.kept || []).length ? ` · <span class="badge" title="${esc(`Their T12 moves, but they are protected and keep their months:\n${b.kept.map((k) => `${k.gl} ${k.reason}`).join('\n')}`)}">${b.kept.length} protected kept</span>` : ''}` : ''}</div>
+        <div class="muted" style="font-size:10.5px">${esc(what)}</div></div></div>`;
   };
   const draw = () => {
     const n = (k) => props.filter((p) => act[p.code] === k).length;
@@ -8426,38 +8508,26 @@ function renderMonthActualsPreview(el, parsed) {
           <button class="btn sub" id="ma-refresh" title="Work the figures out again against the budgets as they are now; your choices are kept">Refresh</button>
           <button class="btn sub" id="ma-close" title="Put the review away; it stays under Month actuals in review">Close</button>
           <button class="rb" id="ma-discard" title="Discard this review (nothing was saved from it)">✕</button></span></div>
-      <p class="muted" style="font-size:11.5px">Nothing is saved until <b>Carry out</b>; your choices are kept, so you can leave and come back. A budget taking the month gets only the month's change — hard codes, flat fees, rates, corporate, contract and roster lines keep their months.</p>
+      <p class="muted" style="font-size:11.5px">Nothing is saved until <b>Carry out</b>; your choices are kept, so you can leave and come back. Carried out, every budget shows the new T12 and its lines stay where they are until you accept them line by line in the budget's T12 review — hard codes, flat fees, rates and corporate lines are never moved.</p>
       <div class="row" style="align-items:center; gap:10px; font-size:12px"><span class="muted">Set every property to</span>
-        <select id="ma-all"><option value="">—</option>${MA_ACTIONS.map(([k, l]) => `<option value="${k}">${l}</option>`).join('')}</select>
-        <label><input type="checkbox" id="ma-only" ${ui.only ? 'checked' : ''}> Compare: only lines that change</label></div>
+        <select id="ma-all"><option value="">—</option>${MA_ACTIONS.map(([k, l]) => `<option value="${k}">${l}</option>`).join('')}</select></div>
       <div class="mapping"><table class="list"><tr><th>Action</th><th>Property</th><th>${esc(M.period)}</th><th>T12 NOI before → after</th><th>Budgets</th></tr>
-      ${props.map((p) => {
-        const open = ui.open.has(p.code);
-        const linked = (p.budgets || []).filter((b) => b.linked);
-        const bSel = linked.find((b) => b.id === ui.bud[p.code]) || linked.find((b) => tick.has(b.id)) || linked[0] || null;
-        return `<tr>
+      ${props.map((p) => `<tr>
         <td><select data-mact="${esc(p.code)}" ${can(p) ? '' : 'disabled'} title="${esc((MA_ACTIONS.find(([k]) => k === act[p.code]) || [])[2] || '')}">${MA_ACTIONS.filter(([k]) => can(p) || k === 'skip').map(([k, l]) => `<option value="${k}" ${act[p.code] === k ? 'selected' : ''}>${l}</option>`).join('')}</select></td>
         <td><b>${esc(p.code.toUpperCase())}</b>${p.name ? ` <span class="muted">${esc(p.name)}</span>` : ''}
-          ${can(p) ? `<div><span class="link" data-mcmp="${esc(p.code)}">${open ? 'Compare ▾' : 'Compare ▸'}</span></div>` : ''}
           ${p.known ? '' : '<div class="warnflag">not in the tool</div>'}
           <div class="muted" style="font-size:10.5px">${p.rows} rows${p.outside.length ? ` · <span class="warnflag" title="${esc(`Posted outside the chart, not read: ${p.outside.join(', ')}`)}">${p.outside.length} off-chart</span>` : ''}${p.onFile ? ` · ${esc(p.onFile)}` : ''}</div></td>
         <td class="num" title="${esc(`Income ${money(p.month.income)} · expense ${money(p.month.expense)} · GPR ${money(p.month.gpr)}`)}">NOI ${money(p.month.noi)}${p.yearAgo ? `<div class="muted" style="font-size:10.5px">${esc(p.yearAgo.label)} (leaves T12) ${money(p.yearAgo.noi)}</div>` : ''}</td>
         <td class="num" ${p.t12 ? `title="${esc(`${p.t12.before.period} → ${p.t12.after.period}. Income ${dm(p.t12.after.income - p.t12.before.income)}, expense ${dm(p.t12.after.expense - p.t12.before.expense)}`)}"` : ''}>${p.t12 ? arrow(p.t12.before.noi, p.t12.after.noi) : '—'}</td>
         <td>${(p.budgets || []).map((b) => budgetHtml(p, b)).join('') || '<span class="muted">no annual budget</span>'}</td>
-      </tr>${open ? `<tr><td></td><td colspan="4">
-        ${linked.length > 1 ? `<div style="font-size:11.5px; margin-bottom:4px">Budget columns: <select data-mbsel="${esc(p.code)}">${linked.map((b) => `<option value="${b.id}" ${bSel && bSel.id === b.id ? 'selected' : ''}>${esc(`${b.year} ${b.label || ''}`)}</option>`).join('')}</select></div>` : ''}
-        ${maDetailHtml(p, bSel, ui.only, M.period)}</td></tr>` : ''}`;
-      }).join('')}</table></div>
+      </tr>`).join('')}</table></div>
       <div class="row" style="margin-top:10px; align-items:center; gap:10px">
         <button class="btn" id="up-apply">Carry out</button>
-        <span class="muted" style="font-size:12px">Apply ${n('apply')} (${nb} budget${nb === 1 ? '' : 's'} take the month) · import only ${n('import')} · hold ${n('hold')} · no import ${n('skip')}</span>
+        <span class="muted" style="font-size:12px">Apply ${n('apply')} (${nb} budget${nb === 1 ? '' : 's'} get a T12 review) · import only ${n('import')} · hold ${n('hold')} · no import ${n('skip')}</span>
       </div>`;
     el.querySelectorAll('[data-mact]').forEach((sel) => sel.addEventListener('change', () => { act[sel.dataset.mact] = sel.value; persist(); draw(); }));
     el.querySelectorAll('[data-mbud]').forEach((cb) => cb.addEventListener('change', () => { if (cb.checked) tick.add(Number(cb.dataset.mbud)); else tick.delete(Number(cb.dataset.mbud)); persist(); draw(); }));
-    el.querySelectorAll('[data-mcmp]').forEach((x) => x.addEventListener('click', () => { const c = x.dataset.mcmp; if (ui.open.has(c)) ui.open.delete(c); else ui.open.add(c); draw(); }));
-    el.querySelectorAll('[data-mbsel]').forEach((x) => x.addEventListener('change', () => { ui.bud[x.dataset.mbsel] = Number(x.value); draw(); }));
     el.querySelectorAll('[data-mopen]').forEach((x) => x.addEventListener('click', () => openBudget(Number(x.dataset.mopen))));
-    el.querySelector('#ma-only').addEventListener('change', (e) => { ui.only = e.target.checked; draw(); });
     el.querySelector('#ma-all').addEventListener('change', (e) => { const v = e.target.value; if (!v) return; for (const p of props) if (can(p)) act[p.code] = v; persist(); draw(); });
     el.querySelector('#ma-close').addEventListener('click', () => { S.upload.parsed = null; S.upload.files = []; S.monthHeld = undefined; render(); });
     el.querySelector('#ma-discard').addEventListener('click', async () => {
@@ -8468,7 +8538,7 @@ function renderMonthActualsPreview(el, parsed) {
     el.querySelector('#ma-refresh').addEventListener('click', async (e) => {
       e.target.disabled = true; e.target.textContent = 'Working…';
       try { clearTimeout(saveT); await api(`/month-actuals/reviews/${parsed.reviewId}`, { method: 'PUT', body: { actions: act, ticks: [...tick] } });
-        const fresh = await POST(`/month-actuals/reviews/${parsed.reviewId}/refresh`, {}); fresh._ui = ui; S.upload.parsed = fresh; }
+        S.upload.parsed = await POST(`/month-actuals/reviews/${parsed.reviewId}/refresh`, {}); }
       catch (err) { S.upload.err = err.message; }
       render();
     });
@@ -8480,11 +8550,11 @@ function renderMonthActualsPreview(el, parsed) {
         clearTimeout(saveT);
         const r = await POST('/uploads/apply', { kind: 'month_actuals', filename: parsed.filename, mappings: { reviewId: parsed.reviewId, actions, budgets } });
         const repl = r.saved.filter((x) => x.replaced).length;
-        const kept = r.rebuilt.reduce((a, x) => a + (x.kept || 0), 0);
+        const rl = r.reviewed.reduce((a, x) => a + (x.lines || 0), 0);
         S.upload.msg = [
           r.saved.length ? `Saved ${r.period} actuals for ${r.saved.map((x) => x.code.toUpperCase()).join(', ')}${repl ? ` (${repl} replaced an earlier drop)` : ''}` : `Nothing saved for ${r.period}`,
-          r.rebuilt.length ? `${r.rebuilt.length} budget${r.rebuilt.length === 1 ? '' : 's'} took the month (save point "Before ${r.period} actuals"${kept ? `; ${kept} protected line${kept === 1 ? '' : 's'} kept as is` : ''})` : '',
-          r.pinned.length ? `${r.pinned.length} budget${r.pinned.length === 1 ? '' : 's'} kept on ${r.pinned.length === 1 ? 'its' : 'their'} T12 (pinned)` : '',
+          r.pinned.length ? `${r.pinned.length} budget${r.pinned.length === 1 ? '' : 's'} now show the ${r.period} T12; ${r.pinned.length === 1 ? 'its' : 'their'} lines stay where they were` : '',
+          r.reviewed.length ? `${rl} line${rl === 1 ? '' : 's'} held for review on ${r.reviewed.length} budget${r.reviewed.length === 1 ? '' : 's'} (${r.reviewed.map((x) => x.code.toUpperCase()).join(', ')}) — open each budget to accept, flag or deny` : '',
           r.held.length ? `held ${r.held.map((c) => c.toUpperCase()).join(', ')} — still under Month actuals in review` : '',
         ].filter(Boolean).join(' · ') + '.';
         S.upload.parsed = null; S.upload.files = []; S.monthHeld = undefined;
@@ -8894,10 +8964,11 @@ const SUM_COLS = [
   { k: '14', h: 'Rehab', t: 'Rehab / Reserves', in: 'maint' },
   { k: 'toe', h: 'OpEx', t: 'Total OpEx', big: true },
   { k: 'noi', h: 'NOI', t: 'NOI', big: true },
-  // NOI net of the fixed lines (Troy 2026-11-18: "NOI growth net of MGMT fee, RE taxes, and Insurance"): NOI with
-  // insurance, the fee and RE taxes added back (expenses are positive, NOI = EGI - OpEx), so it moves only with what
-  // the site controls. No guidance colour of its own.
-  { k: 'noix', h: 'NOI x-Fix', t: 'NOI before Insurance, Management Fee and RE & PP Taxes (net of the fixed lines)', of: ['noi', '6', '7', '8'], big: true },
+  // NOI net of the fixed lines (Troy 2026-11-18; 2026-12-02: tie to the property summary box and the email, "no longer
+  // includes insurance"): the server's cat.noix — the reference NOI, and the budget's NOI with the change in RE tax
+  // (6116) and the fee (6112) taken out, so the growth is the box "NOI Growth Excluding RE Tax & MGMT FEE (T12)".
+  // No guidance colour of its own.
+  { k: 'noix', h: 'NOI x-Fix', t: 'NOI growth excluding RE Tax & MGMT FEE: the budget NOI with those two lines held at the T12, over the T12 NOI (the property summary box of the same name)', big: true },
 ];
 function sumVal(cat, c) {
   if (!cat) return null;

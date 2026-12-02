@@ -58,7 +58,7 @@ describe('Payroll sheet → Budget sheet', () => {
     expect(wagesRow).toBe(rowOfCode(pay, '6407') + 1);
     expect(formulaOf(pay.getCell(wagesRow, 3))).toBe(['6402', '6404', '6405', '6407'].map((g) => `C${rowOfCode(pay, g)}`).join('+'));
     // 6418: T12 ratio 3,600 / 36,000 = 10% → Ratio used (W) = T12 % of wages (U); months = $W × wages
-    expect(formulaOf(pay.getCell(rB, 23))).toBe(`U${rB}`);
+    expect(formulaOf(pay.getCell(rB, 23))).toBe(`IF(P${rB}<>0,U${rB},V${rB})`);   // no T12 history → the CY budget's ratio, as the engine
     expect(resultOf(pay.getCell(rB, 23))).toBeCloseTo(0.1, 4);
     // spec 1.2: each month = Ratio used × that month's factor (col Z on: its ratio ÷ the year's) × wages — the engine's month
     expect(formulaOf(pay.getCell(rB, 3))).toBe(`$W${rB}*Z${rB}*C${wagesRow}`);
@@ -87,10 +87,10 @@ describe('Payroll sheet → Budget sheet', () => {
     const mixWb = await load(await buildReviewWorkbook(args('mix', 'mix')));
     const pay = mixWb.getWorksheet('Payroll')!;
     const rB = rowOfCode(pay, '6418');
-    expect(formulaOf(pay.getCell(rB, 23))).toBe(`AVERAGE(U${rB},V${rB})`);
+    expect(formulaOf(pay.getCell(rB, 23))).toBe(`IF(P${rB}<>0,IF(Q${rB}<>0,AVERAGE(U${rB},V${rB}),U${rB}),V${rB})`);
     expect(resultOf(pay.getCell(rB, 23))).toBeCloseTo((0.1 + 0.15) / 2, 4);
     const budWb = await load(await buildReviewWorkbook(args('bud', 'budget')));
-    expect(formulaOf(budWb.getWorksheet('Payroll')!.getCell(rB, 23))).toBe(`V${rB}`);
+    expect(formulaOf(budWb.getWorksheet('Payroll')!.getCell(rB, 23))).toBe(`IF(Q${rB}<>0,V${rB},U${rB})`);
   });
 
   it('portfolio: a Payroll Summary behind the Portfolio tab, one live row per property', async () => {

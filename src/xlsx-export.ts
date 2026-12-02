@@ -1455,7 +1455,12 @@ function fillPayrollSheet(
   // the ratio the "Ratio used" cell computes (its formula reads the T12 / budget columns at full precision)
   const ratioT12 = (code: string) => (t12Wages ? t12Of(code) / t12Wages : 0);
   const ratioBud = (code: string) => (budWages ? budOf(code) / budWages : 0);
-  const usedRatio = (code: string): number => basis === 'budget' ? ratioBud(code) : basis === 'mix' ? (ratioT12(code) + ratioBud(code)) / 2 : ratioT12(code);
+  // a GL with no history on one side takes the other side's ratio, as the engine's pickRatio does (Troy 2026-12-02: a GL
+  // with no T12, e.g. 6416 on CLND, budgeted off the CY budget's ratio, came out 0 in the workbook)
+  const usedRatio = (code: string): number => {
+    const a = t12Of(code) ? ratioT12(code) : null, b = budOf(code) ? ratioBud(code) : null;
+    return (basis === 'budget' ? (b ?? a) : basis === 'mix' ? (a != null && b != null ? (a + b) / 2 : (a ?? b)) : (a ?? b)) ?? 0;
+  };
   const money = (cell: ExcelJS.Cell, bold = false) => { cell.numFmt = CUR; cell.font = bold ? f8b : f8; };
   for (const a of payGls) {
     const r = rowOf.get(a.code)!;
@@ -1507,7 +1512,9 @@ function fillPayrollSheet(
       cV.numFmt = PCT; cV.font = f8;
       if (asFormula) {
         const cW = ws.getCell(r, PC.used);
-        const f = basis === 'budget' ? `${L(PC.rBud)}${r}` : basis === 'mix' ? `AVERAGE(${L(PC.rT12)}${r},${L(PC.rBud)}${r})` : `${L(PC.rT12)}${r}`;
+        // the side with no history gives way to the other (the engine's pickRatio)
+        const hT = `${L(PC.t12)}${r}<>0`, hB = `${L(PC.bud)}${r}<>0`, uT = `${L(PC.rT12)}${r}`, uB = `${L(PC.rBud)}${r}`;
+        const f = basis === 'budget' ? `IF(${hB},${uB},${uT})` : basis === 'mix' ? `IF(${hT},IF(${hB},AVERAGE(${uT},${uB}),${uT}),${uB})` : `IF(${hT},${uT},${uB})`;
         cW.value = { formula: f, result: d.ratio || 0 } as any;
         cW.numFmt = '0.00%'; cW.font = f8b;
         cW.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: INPUT } };

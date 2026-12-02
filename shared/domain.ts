@@ -187,6 +187,14 @@ export interface BudgetInputs {
       month (Troy 2026-12-02: "regress back to Nov '25 for calculations, T12 basis, etc") moves the whole history —
       the T12 column, the last-actual month every formula starts from, T3/T4 — to that window. */
   t12Through?: string | null;
+  /** annual: the T12 end the LINES are built on when it is behind the one shown (Import, no recalculation — Troy
+      2026-12-02: the labels, emails and reports move to the new month, the lines stay). Unset = the shown one. */
+  t12CalcThrough?: string | null;
+  /** annual: single GLs whose lines are built on a later T12 end than t12CalcThrough ({ gl: 'YYYY-MM' }), accepted line by
+      line in the T12 review */
+  t12GlThrough?: Record<string, string> | null;
+  /** annual: the T12 review held on the budget — the lines a newer T12 would change, each to accept / flag / deny */
+  t12Review?: any;
   /** annual: the first-year management fee — `pct` for the first 12 months of ownership starting
       `start` ('YYYY-MM'). Unset = the property's acquisition budget / the template's acquisition
       date; pct null or 0 = no first-year rate. */

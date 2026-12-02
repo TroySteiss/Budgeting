@@ -212,29 +212,30 @@ export function monthKeepReason(l: BudgetLine | null | undefined): string | null
   if (d.reTax) return 'RE tax from the tax inputs';
   return null;
 }
-export function monthOnlyChange(saved: BudgetLine[], without: BudgetLine[], withMonth: BudgetLine[]): {
-  lines: BudgetLine[]; changed: { gl: string; before: number; after: number }[]; kept: { gl: string; reason: string; would: number }[];
-} {
-  const S = new Map(saved.map((l) => [l.gl_code, l])), A = new Map(without.map((l) => [l.gl_code, l])), B = new Map(withMonth.map((l) => [l.gl_code, l]));
-  const out: BudgetLine[] = [];
-  const changed: { gl: string; before: number; after: number }[] = [], kept: { gl: string; reason: string; would: number }[] = [];
-  const mo = (l: BudgetLine | undefined) => (l ? l.months.map((v) => Number(v) || 0) : zero12());
-  const gls = [...new Set([...S.keys(), ...B.keys()])];
-  for (const gl of gls) {
-    const s = S.get(gl), a = A.get(gl), b = B.get(gl);
-    const delta = mo(b).map((v, i) => r2(v - mo(a)[i]));
-    const moves = delta.some((v) => Math.abs(v) >= 0.5);
-    if (!moves) { if (s) out.push(s); continue; }
-    const why = monthKeepReason(s);
-    if (s && why) { out.push(s); kept.push({ gl, reason: why, would: r2(sum(delta as Months)) }); continue; }
-    if (!s) { if (b) { out.push(b); changed.push({ gl, before: 0, after: r2(sum(b.months)) }); } continue; }
-    const drift = mo(s).some((v, i) => Math.abs(v - mo(a)[i]) >= 0.5);
-    const rnd = Number(s.round) || 0;
-    const months = (drift ? mo(s).map((v, i) => r2(v + delta[i])) : mo(b)).map((v) => (rnd > 0 ? r2(Math.round(v / rnd) * rnd) : v)) as Months;
-    out.push({ ...(b || s), months, note: s.note, round: s.round });
-    changed.push({ gl, before: r2(sum(s.months)), after: r2(sum(months)) });
+/* THE T12 REVIEW (Troy 2026-12-02: "review similar to the import function … flags each line in the budget that changes for
+   review and apply"). The lines a newer T12 changes, GL by GL: `without` = the budget rebuilt on the T12 its lines use
+   now, `withT12` = rebuilt on the newer one, `saved` = what the budget holds. A line moves when its months differ between
+   the two builds (drift since the last save is not the T12's doing). Its own decision when its OWN GL's trailing-12 moved
+   (calBefore vs calAfter); otherwise it `follows` — a fee, a % line or a chain that moves with the GLs accepted. A GL
+   whose T12 moved but whose line did not, and that monthKeepReason names (hard codes, flat fees, corporate rates …), is
+   listed as kept. */
+export type T12ReviewRow = { gl: string; from: number[]; to: number[]; t12From: number; t12To: number; follows: boolean };
+export function t12ReviewRows(saved: BudgetLine[], without: BudgetLine[], withT12: BudgetLine[],
+  calBefore: Record<string, Months> | null, calAfter: Record<string, Months> | null): { rows: T12ReviewRow[]; kept: { gl: string; reason: string }[] } {
+  const S = new Map(saved.map((l) => [l.gl_code, l])), A = new Map(without.map((l) => [l.gl_code, l])), B = new Map(withT12.map((l) => [l.gl_code, l]));
+  const mo = (m: ArrayLike<number> | undefined | null) => Array.from({ length: 12 }, (_, i) => r2(Number(m?.[i]) || 0));
+  const own = (gl: string) => { const x = mo(calBefore?.[gl]), y = mo(calAfter?.[gl]); return x.some((v, i) => Math.abs(v - y[i]) >= 0.5); };
+  const rows: T12ReviewRow[] = [], kept: { gl: string; reason: string }[] = [];
+  for (const gl of [...new Set([...A.keys(), ...B.keys()])]) {
+    const a = mo(A.get(gl)?.months), b = mo(B.get(gl)?.months);
+    if (!b.some((v, i) => Math.abs(v - a[i]) >= 0.5)) {
+      const why = own(gl) ? monthKeepReason(S.get(gl)) : null;
+      if (why) kept.push({ gl, reason: why });
+      continue;
+    }
+    rows.push({ gl, from: mo((S.get(gl) || A.get(gl))?.months), to: b, t12From: r2(sum(mo(calBefore?.[gl]) as Months)), t12To: r2(sum(mo(calAfter?.[gl]) as Months)), follows: !own(gl) });
   }
-  return { lines: out, changed, kept };
+  return { rows, kept };
 }
 
 /** `through` (year*12 + month-1): columns after it are left out, so the window ends at the latest posted month on or
@@ -515,6 +516,9 @@ export function summaryColumn(tot: (code: string) => number, gl: (code: string) 
   const mtg1 = -Math.abs(n(gl('3080'))), mtg2 = -Math.abs(n(gl('3090')));   // principal reduces cash flow
   return { rental, other, income, fixedLess, tax, fee, admin, payroll, marketing, utilities, inHouse, exterior, contract, rehab, expense, noi, interest, mtg1, mtg2, cashFlow: n(noi - interest + mtg1 + mtg2) };
 }
+/** The GLs the dashboard's NOI x-Fix holds at the T12: RE tax and the fee, no insurance (Troy 2026-12-02: "Adjust x fix
+    so that it no longer includes insurance") — the box "NOI Growth Excluding RE Tax & MGMT FEE (T12)" */
+export const NOI_XFIX_GLS = ['6112', '6116'] as const;
 /** Add summary columns (a region's "Avg." sheet is the sum of its properties). */
 export function sumSummaryCols(cols: (SummaryCol | null | undefined)[]): SummaryCol | null {
   const list = cols.filter((c): c is SummaryCol => !!c);

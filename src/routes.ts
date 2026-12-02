@@ -8,9 +8,9 @@ import { logChange, withChangeCtx, changeLabel, noteLineDiffs, trackingChanges, 
 import { requireAuth, requireAdmin, login, logout, status } from './auth.js';
 import { parseUwBook, parseUad, parseComparison, parseSellerT12, parsePayrollModel, parseReviewDraft, parseReviewDrafts, type ReviewDraft, parseComparisonActuals, type ComparisonActualsParsed, parseBudgetCsvBlocks, budgetCsvBlockText, parseMonarchStatement, parseYardiBudgetTemplate, parsePayrollTemplate, detectUploadKind, parseReviewApply, type BudgetCsvParsed } from './importers.js';
 import {
-  generateAnnualLines, regenerateAnnual, defaultAnnualInputs, copyFormulas, sectionFormulaSource, applyY1Plan, clearY1Plan, y1Check, type Y1Plan, stmtCalendar, trailing12, monthKey, monthStatement, monthOnlyChange, annualizedFromCal,
+  generateAnnualLines, regenerateAnnual, defaultAnnualInputs, copyFormulas, sectionFormulaSource, applyY1Plan, clearY1Plan, y1Check, type Y1Plan, stmtCalendar, trailing12, monthKey, monthStatement, t12ReviewRows, annualizedFromCal,
   acqCalendarPlan, applyPlanSlice, postedSinceClosing, type AcqHistory, sellerFillT12, dqChain, fitToT12, acqDelinquency, applyT12Adjust, FIXED_ANNUAL_GLS, y1MonthsIn, uwCheck, sinceClosing, contractLine, ACQ_FIT_DEFAULT, TURN_EXPENSE_GLS, expirationsFromLeases, lagMonths, type AcqPlan,
-  refFromCalendar, refColumn, ENGINE_VERSION, changesSince, effectiveRules, followsDefaults, builtinShape, shapeRule, ruleShapeOf, isEngineRule, CORP_RATES, type AnnualRule, budgetRefLabel, formulaSetFromBudget, applyFormulaSet, formulaOverride, formulaSetGls, corpGuidanceLine, scalePlanLines, taxFloor, uwDqBundle, fillCalMonths, mgmtFeeOnIncome, mgmtFeeRates, vacancyMonthOverride, fillDeadMonths, capUtilityRecovery, timingDefaultsFromRules, flatFeeBilling, applyShapeFrom, summaryColumn, summaryLabels, type SummaryCol, type FormulaSet, type TemplateData, type StmtData, type AnnualSources, gprStepsForTarget, gprStepsSummary, FLAT_FEE_PROPERTIES, ALLOC_OUT_DEFAULTS, allocOutFor, guidanceCheck, DEFAULT_GUIDANCE, normalizeGuidance, elevatedInsuranceRate, type BudgetGuidance, noiQuarters, refollowMgmtFee, spikeShare, isFyBudgetStmt, clearRowFormula } from '../shared/annual.js';
+  refFromCalendar, refColumn, ENGINE_VERSION, changesSince, effectiveRules, followsDefaults, builtinShape, shapeRule, ruleShapeOf, isEngineRule, CORP_RATES, type AnnualRule, budgetRefLabel, formulaSetFromBudget, applyFormulaSet, formulaOverride, formulaSetGls, corpGuidanceLine, scalePlanLines, taxFloor, uwDqBundle, fillCalMonths, mgmtFeeOnIncome, mgmtFeeRates, vacancyMonthOverride, fillDeadMonths, capUtilityRecovery, timingDefaultsFromRules, flatFeeBilling, applyShapeFrom, summaryColumn, summaryLabels, NOI_XFIX_GLS, type SummaryCol, type FormulaSet, type TemplateData, type StmtData, type AnnualSources, gprStepsForTarget, gprStepsSummary, FLAT_FEE_PROPERTIES, ALLOC_OUT_DEFAULTS, allocOutFor, guidanceCheck, DEFAULT_GUIDANCE, normalizeGuidance, elevatedInsuranceRate, type BudgetGuidance, noiQuarters, refollowMgmtFee, spikeShare, isFyBudgetStmt, clearRowFormula } from '../shared/annual.js';
 import { loadAnnualRules } from './annual-rules.js';
 import { reviewCell, normalizeReviewRules, DEFAULT_REVIEW_RULES, REVIEW_KINDS, REVIEW_FIX_KINDS, type ReviewRule, type ReviewResult } from '../shared/review.js';
 import { planApply, refileReviewLine, type ApplyRow, type ApplyPlan } from '../shared/reviewApply.js';
@@ -193,6 +193,8 @@ router.get('/state', h(async (_req, res) => {
       // (only rows that still change something against the budget as it stands, as on the review itself)
       importWaiting: (b.inputs?.importReview?.rows?.length ? liveReviewRows(b.inputs.importReview.rows, ls.map((l: any) => ({ gl_code: l.gl_code, months: (l.months as any[]).map(Number) })) as BudgetLine[]).length : 0)
         + (b.inputs?.importReview?.capital ? 1 : 0),
+      // a T12 review held on the budget: the lines waiting for a decision (not the ones that follow)
+      t12Waiting: ((b.inputs?.t12Review?.rows || []) as any[]).filter((r) => !r.follows).length,
     };
     delete b.inputs;   // keep /state light
   }
@@ -639,13 +641,15 @@ router.post('/uploads/apply', h(async (req, res) => {
 
   if (kind === 'month_actuals') {
     /* THE REVIEW'S ACTIONS (Troy 2026-12-02: "Prior to applying those actuals, I should have some form of a review, as
-       well as a set of actions … apply changes, hold, import no recalculation, and no import"). payload = the parsed
-       comparison; mappings = { actions: { code: 'apply'|'import'|'hold'|'skip' }, budgets: [ids to rebuild], holdId? }.
-       The comparison comes from the stored review (mappings.reviewId); held properties stay in it, the rest leave it.
-       apply  = save the month; rebuild the budgets ticked (a save point first); the property's other budgets keep their T12
-       import = save the month; every budget of the property keeps the T12 it had (pinned to that end — switch it to Latest
-                in its data sources to take the month); nothing is recalculated
-       hold   = nothing saved; the month is kept on the Data page to review again
+       well as a set of actions … apply changes, hold, import no recalculation, and no import"; then "review similar to the
+       import function … flags each line in the budget that changes for review and apply" and "Import no Recalc changes
+       the headers, emails, reports, and all other T12 labels"). mappings = { reviewId, actions: { code: 'apply'|'import'|
+       'hold'|'skip' }, budgets: [ids to review] }; the comparison comes from the stored review.
+       import = save the month. Every budget of the property SHOWS the new T12 (column, labels, growth over T12, emails,
+                reports); its lines stay built on the T12 they had (inputs.t12CalcThrough). Nothing is recalculated.
+       apply  = import, and each budget ticked holds a T12 review: the lines the new T12 changes, GL by GL, to accept /
+                flag / deny on the budget (nothing changes in it until a line is accepted)
+       hold   = nothing saved; the property stays in this review on the Data page
        skip   = nothing saved */
     const rv = mappings?.reviewId ? (await query(`select id, payload from uploads where id=$1 and kind='month_actuals_review'`, [Number(mappings.reviewId)])).rows[0] : null;
     if (!rv) return res.status(404).json({ error: 'That review is gone (carried out or discarded) — drop the file again' });
@@ -656,12 +660,12 @@ router.post('/uploads/apply', h(async (req, res) => {
     const actions: Record<string, string> = Object.fromEntries(Object.entries((mappings?.actions || {}) as Record<string, string>).map(([k, v]) => [String(k).toLowerCase(), String(v)]));
     const tick = new Set(((mappings?.budgets || []) as any[]).map(Number).filter(Boolean));
     const known = new Set((await query('select code from properties')).rows.map((r: any) => r.code));
-    const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-    const period = `${MON[p.calMonth - 1]} ${p.calYear}`;
+    const period = monthPeriod(p);
+    const key = p.calYear * 12 + p.calMonth - 1;
     const ym = (k: number) => `${Math.floor(k / 12)}-${String((k % 12) + 1).padStart(2, '0')}`;
     const codes = p.properties.map((c) => c.toLowerCase()).filter((c) => known.has(c));
     const saved: { code: string; stmtId: number; replaced: number; rows: number }[] = [];
-    const rebuilt: { id: number; code: string; t12: string | null; changed?: number; kept?: number }[] = [];
+    const reviewed: { id: number; code: string; lines: number; follows: number; kept: number }[] = [];
     const pinned: { id: number; code: string; through: string }[] = [];
     const held: string[] = [];
     for (const code of codes) {
@@ -670,19 +674,13 @@ router.post('/uploads/apply', h(async (req, res) => {
       if (act !== 'apply' && act !== 'import') continue;
       const { stmt, kept } = monthStatement(p.rows, code, p.calYear, p.calMonth, detail);
       if (!kept) continue;
-      // each annual budget's T12 end BEFORE the month goes in — what a budget that is not rebuilt keeps
+      // each annual budget's lines' T12 end BEFORE the month goes in — where its lines stay
       const bs = (await query(`select id, py_stmt_id, inputs from budgets where property_code=$1 and (budget_type='annual' or inputs->>'mode'='annual')`, [code])).rows as any[];
       const before = new Map<number, string | null>();
       for (const b of bs) {
         const sa = b.py_stmt_id ? (await query('select data from stmt_snapshots where id=$1', [b.py_stmt_id])).rows[0]?.data : null;
-        const w = sa ? await composeT12(code, b.py_stmt_id, sa, undefined, 0, monthKey(b.inputs?.t12Through)) : null;
+        const w = sa ? await composeT12(code, b.py_stmt_id, sa, undefined, 0, monthKey(b.inputs?.t12CalcThrough || b.inputs?.t12Through)) : null;
         before.set(b.id, w && w.lastYear ? ym(w.lastYear * 12 + w.lastMonth - 1) : null);
-      }
-      // the ticked budgets rebuilt as they stand, WITHOUT the month: monthOnlyChange takes only the difference the month makes
-      const withoutLines = new Map<number, BudgetLine[]>();
-      if (act === 'apply') for (const b of bs) if (tick.has(Number(b.id))) {
-        const l0 = await loadBudget(b.id);
-        if (l0) withoutLines.set(b.id, buildLines(l0, l0.budget.inputs, l0.lines).lines);
       }
       // the same month dropped in before is REPLACED (a re-published month); other statements stay as they were
       const del = await query(`delete from stmt_snapshots where property_code=$1 and kind='actual' and data->>'source'='month'
@@ -693,32 +691,23 @@ router.post('/uploads/apply', h(async (req, res) => {
       )).rows[0].id;
       saved.push({ code, stmtId: id, replaced: del.rowCount || 0, rows: kept });
       for (const b of bs) {
-        if (act === 'apply' && tick.has(Number(b.id))) {
-          let lb = await loadBudget(b.id);
-          if (!lb) continue;
-          await captureSnapshot(lb, `Before ${period} actuals`, user);
-          // ticked under Apply = take the new month: a pinned T12 end goes back to following the latest
-          if (lb.budget.inputs?.t12Through) {
-            const { t12Through: _t, ...rest } = lb.budget.inputs;
-            await query('update budgets set inputs=$2 where id=$1', [b.id, JSON.stringify(rest)]);
-            logChange(user, 'T12 end back to latest', { from: _t, month: period }, b.id);
-            lb = (await loadBudget(b.id))!;
-          }
-          const built = buildLines(lb, lb.budget.inputs, lb.lines);
-          // only the month's change; hard codes, flat rates, corporate lines and the like keep their saved months
-          const g = monthOnlyChange(lb.lines, withoutLines.get(b.id) || lb.lines, built.lines);
-          await saveLines(b.id, g.lines, true);
-          await query('update budgets set updated_at=now() where id=$1', [b.id]);
-          rebuilt.push({ id: b.id, code, t12: lb.t12Basis?.used || null, changed: g.changed.length, kept: g.kept.length } as any);
-          continue;
-        }
-        // not rebuilt: it keeps the T12 it had. Already pinned = nothing to do; following the latest = pinned to the
-        // end it had, so neither the screen nor its next edit takes the new month until it is switched to Latest
+        // the T12 shown moves to the new month (a whole-basis pin gives way: the month was imported to be seen);
+        // the lines stay on the end they were built on until a line is accepted in the T12 review
+        const inp = { ...(b.inputs || {}) };
         const end = before.get(b.id);
-        if (!end || b.inputs?.t12Through || (monthKey(end) ?? 0) >= p.calYear * 12 + p.calMonth - 1) continue;
-        await query('update budgets set inputs=$2, updated_at=now() where id=$1', [b.id, JSON.stringify({ ...(b.inputs || {}), t12Through: end })]);
-        logChange(user, 'T12 end kept', { through: end, month: period }, b.id);
-        pinned.push({ id: b.id, code, through: end });
+        let moved = false;
+        if (inp.t12Through) { delete inp.t12Through; moved = true; }
+        if (end && (monthKey(end) ?? 0) < key && inp.t12CalcThrough !== end) { inp.t12CalcThrough = end; moved = true; }
+        if (moved) {
+          await query('update budgets set inputs=$2, updated_at=now() where id=$1', [b.id, JSON.stringify(inp)]);
+          logChange(user, 'T12 shown moves to the new month; lines kept', { lines: end, month: period }, b.id);
+          if (end) pinned.push({ id: b.id, code, through: end });
+        }
+        if (act === 'apply' && tick.has(Number(b.id))) {
+          const t = await t12ReviewBuild(Number(b.id), `${period} actuals`, user);
+          const own = t ? t.rows.filter((r: any) => !r.follows).length : 0;
+          reviewed.push({ id: b.id, code, lines: own, follows: t ? t.rows.length - own : 0, kept: t ? t.kept.length : 0 });
+        }
       }
     }
     // the review keeps only what is held; nothing held = the review is done
@@ -728,8 +717,8 @@ router.post('/uploads/apply', h(async (req, res) => {
       const heldBudgets = new Set(review.properties.flatMap((x: any) => (x.budgets || []).map((b: any) => b.id)));
       await query('update uploads set payload=$2 where id=$1', [rv.id, JSON.stringify({ ...pl, review, actions: Object.fromEntries(held.map((c) => [c, 'hold'])), ticks: ((mappings?.budgets || []) as any[]).map(Number).filter((b) => heldBudgets.has(b)) })]);
     } else await query('delete from uploads where id=$1', [rv.id]);
-    logChange(user, 'month actuals', { filename, period, actions, saved: saved.map((x) => x.code), rebuilt: rebuilt.map((b) => b.id), pinned: pinned.map((b) => b.id), held });
-    return res.json({ ok: true, uploadId, period, saved, rebuilt, pinned, held, reviewId: held.length ? rv.id : null });
+    logChange(user, 'month actuals', { filename, period, actions, saved: saved.map((x) => x.code), reviewed: reviewed.map((b) => b.id), pinned: pinned.map((b) => b.id), held });
+    return res.json({ ok: true, uploadId, period, saved, reviewed, pinned, held, reviewId: held.length ? rv.id : null });
   }
   if (kind === 'review_apply') {
     // saved as the upload itself (payload.rows); applying works off the newest one, from the Data page
@@ -955,6 +944,12 @@ interface LoadedBudget {
   noiTrend: { back: number; label: string; noi: number | null }[]; t12End: { month: number; year: number } | null; t12Live: number;
   /** the T12 end the budget uses and the ones it can pick ('YYYY-MM'; through null = following the latest) */
   t12Basis: T12Basis | null;
+  /** the lines' own T12 basis when it is behind the one shown (t12CalcThrough / t12GlThrough); null = the same. Read by
+      buildLines only (engineView) — every label, column, email and report reads the shown one above. */
+  calc: { actualCal: Record<string, Months>; lastMonth: number; t12End: { month: number; year: number }; t12Dead: string[]; t12Startup: string[];
+    t12Filled: number[] | null; budgetCal: Record<string, Months> | null; through: string; gls: number; period: string;
+    /** GLs accepted onto a later end, built in their own engine run on that window */
+    worlds: { gls: string[]; actualCal: Record<string, Months>; lastMonth: number; t12End: { month: number; year: number }; t12Dead: string[]; t12Startup: string[]; t12Filled: number[] | null; budgetCal: Record<string, Months> | null }[] } | null;
   /** the companion NOI cash on cash counts (TPNDC on TPND) and where it came from */
   companionNoi: { amount: number; from: 'typed' | 't12'; to: string; period?: string } | null;
   /** prior-year trailing-12s (windows ending 12 / 24 / 36 months before the current one) with every month on
@@ -1009,8 +1004,10 @@ const acqPlanOn = (inputs: any, y1Plan: LoadedBudget['y1Plan'] | null): boolean 
 const refOf = (lb: LoadedBudget): UwSnapshotData | null => (lb.annual ? lb.ref : lb.uw);
 
 /** `opts.extraActual`: a statement composed in front of the ones on file (the month-actuals review's dry run — the
-    budget as it would load once that month is in; nothing is saved). */
-export async function loadBudget(id: number, opts: { extraActual?: StmtData | null; latest?: boolean } = {}): Promise<LoadedBudget | null> {
+    budget as it would load once that month is in; nothing is saved). `opts.latest`: every T12 pin ignored (the whole
+    basis on the latest posted month). `opts.calcShown`: the lines' own basis (t12CalcThrough / t12GlThrough) ignored —
+    the lines built on the T12 the budget shows (the T12 review's "with every line accepted"). */
+export async function loadBudget(id: number, opts: { extraActual?: StmtData | null; latest?: boolean; calcShown?: boolean } = {}): Promise<LoadedBudget | null> {
   const XA = opts.extraActual || null;
   const budget = (await query('select * from budgets where id=$1', [id])).rows[0];
   if (!budget) return null;
@@ -1117,6 +1114,9 @@ export async function loadBudget(id: number, opts: { extraActual?: StmtData | nu
   const priorT12: { label: string; noi: Months; income: Months; expense: Months }[] = [];
   let t12End: { month: number; year: number } | null = null;
   let t12Basis: T12Basis | null = null;
+  let calc: LoadedBudget['calc'] = null;
+  let shownFy: number | null = null;
+  let shownStmt: any = null;
   let payrollTpl: LoadedBudget['payrollTpl'] = null;
   // the default wage source for an annual budget: the Pay-rates tab's roster + raise entries
   // (Troy 2026-11-09). Aggregates by wage GL only; null = no cycle for the year / nobody booked here.
@@ -1281,19 +1281,73 @@ export async function loadBudget(id: number, opts: { extraActual?: StmtData | nu
       const usedYm = t12 && t12.lastYear ? ym(t12.lastYear * 12 + t12.lastMonth - 1) : null;
       t12Basis = { through: pinned ? usedYm : null, used: usedYm, latest: ym(latestKey), ends };
     }
-    actualCal = t12?.cal || null;
-    // a new acquisition: the months before ownership follow the seller T12's pattern, not a flat average (sellerFillT12)
-    if (actualCal && t12 && y1Plan && (t12.dead.length || (t12.startup || []).length)) {
-      const MONS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-      const idx = [...t12.dead, ...(t12.startup || [])].map((n) => MONS.indexOf(String(n).slice(0, 3))).filter((i) => i >= 0);
-      y1Plan.t12Filled = idx;
-      if (y1Plan.seller) {
-        // the seller's own dollars, split over our GLs by the tied-out 2026 acquisition budget (Troy 2026-11-12)
-        // the 2026 budget's months laid on the calendar (its 12 ownership months cover each calendar month once)
-        const planCal: Record<string, Months> = {};
-        for (const l of y1Plan.lines) if (feedsNoiGl(l.gl_code)) { const m = zero12(); l.months.forEach((v, i) => { m[(y1Plan!.startMonth - 1 + i) % 12] = Number(v) || 0; }); planCal[l.gl_code] = m; }
-        const f = sellerFillT12(actualCal, idx, y1Plan.seller, (gl) => String(coaMap.get(gl)?.pcode || ''), planCal);
-        actualCal = f.cal; t12SellerShaped = f.shaped;
+    // a new acquisition: the months before ownership follow the seller T12's pattern, not a flat average (sellerFillT12).
+    // Per window: the shown T12 and the lines' own basis each fill their own pre-ownership months.
+    const fillWin = (w: typeof t12) => {
+      let cal = w?.cal || null; let shaped: string[] = []; let idx: number[] | null = null;
+      if (cal && w && y1Plan && (w.dead.length || (w.startup || []).length)) {
+        const MONS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+        idx = [...w.dead, ...(w.startup || [])].map((n) => MONS.indexOf(String(n).slice(0, 3))).filter((i) => i >= 0);
+        if (y1Plan.seller) {
+          // the seller's own dollars, split over our GLs by the tied-out 2026 acquisition budget (Troy 2026-11-12)
+          // the 2026 budget's months laid on the calendar (its 12 ownership months cover each calendar month once)
+          const planCal: Record<string, Months> = {};
+          for (const l of y1Plan.lines) if (feedsNoiGl(l.gl_code)) { const m = zero12(); l.months.forEach((v, i) => { m[(y1Plan!.startMonth - 1 + i) % 12] = Number(v) || 0; }); planCal[l.gl_code] = m; }
+          const f = sellerFillT12(cal, idx, y1Plan.seller, (gl) => String(coaMap.get(gl)?.pcode || ''), planCal);
+          cal = f.cal; shaped = f.shaped;
+        }
+      }
+      return { cal, shaped, idx };
+    };
+    const shownFill = fillWin(t12);
+    actualCal = shownFill.cal; t12SellerShaped = shownFill.shaped;
+    if (y1Plan && shownFill.idx) y1Plan.t12Filled = shownFill.idx;
+    /* THE LINES' OWN BASIS (Troy 2026-12-02: "make sure that Import no Recalc changes the headers, emails, reports, and all
+       other T12 labels … with a way to change the entire basis back along with labels"). Everything shown — the T12
+       column, labels, growth over T12, emails, reports, hovers — reads the T12 above (t12Through, else the latest). The
+       lines can stay built on an earlier one: inputs.t12CalcThrough (Import, no recalculation keeps them where they
+       were), with single GLs moved onto a later end by inputs.t12GlThrough (accepted in the T12 review). buildLines
+       reads this (engineView); nothing else does. */
+    const shownKey = t12 && t12.lastYear ? t12.lastYear * 12 + t12.lastMonth - 1 : null;
+    const calcThr = opts.latest || opts.calcShown ? null : monthKey(budget.inputs?.t12CalcThrough);
+    const glThr: Record<string, string> = opts.latest || opts.calcShown ? {} : (budget.inputs?.t12GlThrough || {});
+    if (t12 && stmtActual && shownKey != null && ((calcThr != null && calcThr < shownKey) || Object.keys(glThr).length)) {
+      const wins = new Map<number, { w: NonNullable<typeof t12>; cal: Record<string, Months> | null; idx: number[] | null } | null>();
+      wins.set(shownKey, { w: t12, cal: actualCal, idx: shownFill.idx });
+      const winAt = async (k: number) => {
+        const kk = Math.min(k, shownKey);
+        if (!wins.has(kk)) {
+          const w = await composeT12(budget.property_code, budget.py_stmt_id, stmtActual!, budget.inputs?.startupExclude, 0, kk, XA);
+          wins.set(kk, w ? { w, ...fillWin(w) } : null);
+        }
+        return wins.get(kk) || null;
+      };
+      const base = (calcThr != null && calcThr < shownKey ? await winAt(calcThr) : null) || wins.get(shownKey)!;
+      if (base.cal) {
+        // a GL accepted in the T12 review is built whole on the window it was accepted on (its history, its % bases,
+        // its last month — everything as the review showed it): one engine run per such window, its GLs taken from it
+        const bk0 = base.w.lastYear * 12 + base.w.lastMonth - 1;
+        const byWin = new Map<number, string[]>();
+        for (const [gl, y] of Object.entries(glThr)) {
+          const k = monthKey(y);
+          if (k == null) continue;
+          const kk = Math.min(k, shownKey);
+          if (kk === bk0) continue;
+          byWin.set(kk, [...(byWin.get(kk) || []), gl]);
+        }
+        const worlds: NonNullable<LoadedBudget['calc']>['worlds'] = [];
+        let moved = 0;
+        for (const [kk, gls] of byWin) {
+          const g = await winAt(kk);
+          if (!g || !g.cal) continue;
+          worlds.push({ gls, actualCal: g.cal, lastMonth: g.w.lastMonth, t12End: { month: g.w.lastMonth, year: g.w.lastYear }, t12Dead: g.w.dead || [], t12Startup: g.w.startup || [], t12Filled: g.idx, budgetCal: null });
+          moved += gls.length;
+        }
+        const cal: Record<string, Months> = { ...base.cal };
+        const bk = base.w.lastYear * 12 + base.w.lastMonth - 1;
+        calc = { actualCal: cal, lastMonth: base.w.lastMonth, t12End: { month: base.w.lastMonth, year: base.w.lastYear },
+          t12Dead: base.w.dead || [], t12Startup: base.w.startup || [], t12Filled: base.idx, budgetCal: null, worlds,
+          through: `${Math.floor(bk / 12)}-${String((bk % 12) + 1).padStart(2, '0')}`, gls: moved, period: base.w.period || '' };
       }
     }
     t12Missing = t12?.missing || [];
@@ -1327,7 +1381,28 @@ export async function loadBudget(id: number, opts: { extraActual?: StmtData | nu
     t12Startup = t12?.startup || [];
     t12Early = t12?.early || [];
     t12Live = t12?.liveMonths || 12;
-    budgetCal = stmtBudget ? stmtCalendar(stmtBudget) : null;
+    /* THE CY BUDGET FOLLOWS THE T12 (Troy 2026-12-02: "'25 Budget needs to be changed as well, including any and all
+       labels"). The budget statement compared against is the year the T12 ends in (never later than the year before
+       this budget): a basis moved back to a T12 ending Nov 2025 shows — and, when the lines are on it, builds from —
+       the 2025 budget on file, labels and all. On the usual basis nothing changes: the linked statement, as always. */
+    const fyDefault = Number(budget.year) - 1;
+    const budgetStmtOf = async (fy: number): Promise<any | null> => {
+      if (sb && isFyBudgetStmt(sb.data, sb.period, fy)) return sb;
+      return ((await query(`select id, period, data from stmt_snapshots where property_code=$1 and kind='budget' order by created_at desc`, [budget.property_code])).rows as any[])
+        .find((r) => isFyBudgetStmt(r.data, r.period, fy)) || null;
+    };
+    shownFy = t12 && t12.lastYear ? Math.min(fyDefault, t12.lastYear) : fyDefault;
+    const calcFy = calc ? Math.min(fyDefault, calc.t12End.year) : shownFy;
+    const linkedCal = stmtBudget ? stmtCalendar(stmtBudget) : null;
+    const calcStmt = calcFy !== fyDefault ? await budgetStmtOf(calcFy) : null;
+    budgetCal = calcStmt ? stmtCalendar(calcStmt.data) : linkedCal;
+    if (calc) {
+      calc.budgetCal = budgetCal;
+      for (const w of calc.worlds) { const fy = Math.min(fyDefault, w.t12End.year); const st = fy !== fyDefault ? await budgetStmtOf(fy) : null; w.budgetCal = st ? stmtCalendar(st.data) : linkedCal; }
+    }
+    shownStmt = shownFy !== fyDefault ? (calcFy === shownFy ? calcStmt : await budgetStmtOf(shownFy)) : null;
+    if (t12Basis) t12Basis.budgetFy = { year: shownFy, found: shownFy === fyDefault || !!shownStmt, label: shownStmt ? budgetRefLabel(shownStmt.period) : budgetRefLabel(sb?.period) };
+    if (t12Basis && calc) { t12Basis.calc = calc.through; t12Basis.calcGls = calc.gls; t12Basis.calcPeriod = calc.period; }
     lastMonth = t12 ? t12.lastMonth : (template?.lastActual?.month || 10);
     const pt = (await query(
       `select id, label, period, data from stmt_snapshots where property_code=$1 and kind='payroll_template' and (data->>'year')::int = $2 order by created_at desc limit 1`,
@@ -1362,7 +1437,7 @@ export async function loadBudget(id: number, opts: { extraActual?: StmtData | nu
     /* the FY budget (see LoadedBudget.fyBudget): the linked statement when it is the calendar year before the budget's,
        else the newest one on file that is */
     {
-      const fy = Number(budget.year) - 1;
+      const fy = shownFy ?? Number(budget.year) - 1;
       let pick: any = sb && isFyBudgetStmt(sb.data, sb.period, fy) ? sb : null;
       if (!pick) pick = ((await query(`select id, period, data from stmt_snapshots where property_code=$1 and kind='budget' order by created_at desc`, [budget.property_code])).rows as any[])
         .find((r) => isFyBudgetStmt(r.data, r.period, fy)) || null;
@@ -1383,26 +1458,28 @@ export async function loadBudget(id: number, opts: { extraActual?: StmtData | nu
           nMonths: covered(cal).filter(Boolean).length, isFy: !!pick, linked: Number(use.id) === Number(budget.cy_budget_stmt_id) };
       }
     }
-    if (budgetCal) {
-      const cov = covered(budgetCal);
+    const shownBudgetCal = shownStmt ? stmtCalendar(shownStmt.data) : (stmtBudget ? stmtCalendar(stmtBudget) : null);
+    const shownBudgetPeriod = shownStmt ? shownStmt.period : sb?.period;
+    if (shownBudgetCal) {
+      const cov = covered(shownBudgetCal);
       /* A NEW ACQUISITION'S CY BUDGET, WHOLE YEAR (Troy 2026-11-16: "I would like for those brand new properties to have
          Jan-Aug pulled into the 2026 budget comparison/reference per line"): the months of the CY before the budget's first
          month are taken from the trailing-12, GL by GL (the seller's actuals before closing, split over our GLs), so the
          column reads as a full 2026 instead of four months annualized. Only months the T12 holds for that calendar year;
          the engine's own budgetCal is unchanged. */
-      budgetRefCal = budgetCal;
+      budgetRefCal = shownBudgetCal;
       let fillLabel = '';
       const first = cov.indexOf(true);
-      if (y1Plan && actualCal && t12End && t12End.year === Number(budget.year) - 1 && first > 0) {
+      if (y1Plan && actualCal && t12End && t12End.year === shownFy && first > 0) {
         const fill = Array.from({ length: Math.min(first, t12End.month) }, (_, i) => i);
         if (fill.length) {
-          budgetRefCal = fillCalMonths(budgetCal, actualCal, fill);
+          budgetRefCal = fillCalMonths(shownBudgetCal, actualCal, fill);
           const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
           fillLabel = `${MON[fill[0]]}–${MON[fill[fill.length - 1]]} ${t12End.year} actuals (seller before closing) + `;
         }
       }
       const nMonths = covered(budgetRefCal).filter(Boolean).length;
-      refs.push({ key: 'budget', label: budgetRefLabel(sb?.period), period: `${fillLabel}${sb?.period || ''}`, ...refColumn(budgetRefCal), nMonths });
+      refs.push({ key: 'budget', label: budgetRefLabel(shownBudgetPeriod), period: `${fillLabel}${shownBudgetPeriod || ''}`, ...refColumn(budgetRefCal), nMonths });
     }
     if (actualCal && t12) { const a4 = annualizedFromCal(actualCal, t12.lastMonth, 4); if (Object.keys(a4).length) refs.push({ key: 'ann4', label: '4 mo annualized', period: '', ...refColumn(a4) }); }
     // UW for the calendar year (Troy 2026-11-12, a new acquisition): each category n1/12 of the Year-1 plan plus n2/12
@@ -1447,7 +1524,7 @@ export async function loadBudget(id: number, opts: { extraActual?: StmtData | nu
     : typedCo ? { amount: typedCo, from: 'typed', to: coSplit.to }
     : await companionT12Noi(coSplit.to);
   return { budget, lines, coa, coaMap, uw, comps, catShapes, payrollWages, leases, companionNoi, rollAsOf, rollMarket, sellerUtil, charges, sellerRows, defaultRules, timingDefaults, savePoints, payrollTpl, rosterLink, acquisition, y1Plan, uwBasisLatest, burdenSrc, burdenGlSrc, shapeGlSrc, guidance, refKey,
-           annual, stmtActual, stmtBudget, template, actualCal, budgetCal, budgetRefCal, fyBudget, lastMonth, t12Missing, t12Dead, t12Live, t12Startup, t12Early, noiTrend, t12End, t12Basis, ref, refLabel, refs, priorT12 };
+           annual, stmtActual, stmtBudget, template, actualCal, budgetCal, budgetRefCal, fyBudget, lastMonth, t12Missing, t12Dead, t12Live, t12Startup, t12Early, noiTrend, t12End, t12Basis, ref, refLabel, refs, priorT12, calc };
 }
 
 /* SAVING A BUDGET'S LINES IN ONE STATEMENT (Troy 2026-11-18: "Changes are getting extremely slow"): the lines used to go
@@ -1671,6 +1748,17 @@ function compareOf(lb: LoadedBudget, lines: BudgetLine[]) {
   cat.egi = { ref: t.egi.uw, bud: t.egi.budget };
   cat.toe = { ref: t.toe.uw, bud: t.toe.budget };
   cat.noi = { ref: t.noi.uw, bud: t.noi.budget };
+  // NOI x-Fix (Troy 2026-12-02: tie to the property summary's box "NOI Growth Excluding RE Tax & MGMT FEE (T12)" and the
+  // email; "no longer includes insurance"): the reference NOI, and the budget's NOI with the CHANGE in RE tax and the fee
+  // taken out (NOI_XFIX_GLS) — growth over the reference's own NOI. A reference without GL detail (an acquisition
+  // budget's UW) holds the fee / tax categories instead.
+  {
+    const refGl = uwOn ? uwRef!.byGl : lb.annual ? t12?.byGl : null;
+    const budGl = (g: string) => sum(lines.find((l) => l.gl_code === g)?.months || zero12());
+    const dFixed = refGl ? NOI_XFIX_GLS.reduce((a, g) => a + budGl(g) - (Number(refGl[g]) || 0), 0)
+      : ['7', '8'].reduce((a, p) => a + (cat[p] ? cat[p].bud - cat[p].ref : 0), 0);
+    cat.noix = { ref: cat.noi.ref, bud: cat.noi.bud + dFixed };
+  }
   const k = kpis(new Map(lines.map((l) => [l.gl_code, l.months])), Number(lb.budget.inputs?.capital) || 0, lb.companionNoi?.amount || 0);
   const gr = uwOn && lb.y1Plan ? uwGuide(lb, lines) : lb.annual && lb.actualCal ? guidanceCheck({ lines, coaList: lb.coa, t12: lb.actualCal, cyBudget: lb.fyBudget?.rawCal ?? lb.budgetCal, lastMonth: lb.lastMonth || 10,
     startMonth: Number(lb.budget.inputs?.startMonth) || 1, units, capital: Number(lb.budget.inputs?.capital) || 0, guidance: lb.guidance, insurancePerUnit: uwInsuranceRate(lb) }) : null;
@@ -1709,6 +1797,8 @@ function budgetView(lb: LoadedBudget) {
     summary: summaryOf(lb, lines),
     // an imported draft waiting for its GL-by-GL review (Troy 2026-11-19)
     importReview: importReviewView(lb, lines),
+    // the lines a newer T12 changes, held for a GL-by-GL decision (Troy 2026-12-02)
+    t12Review: lb.annual ? t12ReviewView(lb) : null,
     // the formula version in force now; budget.calc_version is the one this budget was last built on
     engineVersion: ENGINE_VERSION,
     lines,
@@ -1966,7 +2056,17 @@ function applyDependentPasses(lb: LoadedBudget, input: BudgetLine[], inputs?: Bu
 
 /** Full generation pipeline: ownership-year plan (UW Year 1) → income tie
     (LTL) → NOI tie (flex). The whole 12-month window ties to UW Y1 in full. */
+/** The budget as the engine sees it: the lines' own T12 basis (LoadedBudget.calc) in place of the one shown. */
+export function engineView(lb: LoadedBudget, w?: NonNullable<LoadedBudget['calc']>['worlds'][number]): LoadedBudget {
+  const c = w || lb.calc;
+  if (!c) return lb;
+  return { ...lb, actualCal: c.actualCal, lastMonth: c.lastMonth, t12End: c.t12End, t12Dead: c.t12Dead, t12Startup: c.t12Startup, budgetCal: c.budgetCal,
+    y1Plan: lb.y1Plan ? { ...lb.y1Plan, t12Filled: c.t12Filled || undefined } : lb.y1Plan };
+}
 export function buildLines(lb: LoadedBudget, inputs: BudgetInputs, existing?: BudgetLine[]): { lines: BudgetLine[] } {
+  const worlds = lb.calc?.worlds || [];
+  const lbLoaded = lb;
+  lb = engineView(lb);
   /* NO SMOOTHING ON A CONTRACT LINE (Troy 2026-11-19): a GL that carries a contract is the contract's months. Smoothing
      laid on it earlier (an override with nothing typed) is released, so the line rebuilds from its contracts and follows
      every change to them; months typed by hand stay. */
@@ -1991,13 +2091,21 @@ export function buildLines(lb: LoadedBudget, inputs: BudgetInputs, existing?: Bu
   let lines: BudgetLine[];
   if (lb.annual) {
     // ANNUAL: the property's own statements + the Yardi template rules (shared/annual.ts)
-    const src: AnnualSources = { actual: lb.actualCal, budget: lb.budgetCal, lastMonth: lb.lastMonth, template: lb.template, rules: effectiveRules(inputs, loadAnnualRules() as any, lb.defaultRules) as any, comps: lb.comps, payrollWages: wages, wagesLive: live ? { label: live.label, effective: live.effective, draft: live.draft, monthly: live.monthly as Record<string, Months> } : null, leases: lb.leases, rollAsOf: lb.rollAsOf, charges: lb.charges, propertyCode: lb.budget.property_code, staffHeads: lb.rosterLink?.heads ?? null, acquisition: lb.acquisition,
+    const srcOf = (lb: LoadedBudget): AnnualSources => ({ actual: lb.actualCal, budget: lb.budgetCal, lastMonth: lb.lastMonth, template: lb.template, rules: effectiveRules(inputs, loadAnnualRules() as any, lb.defaultRules) as any, comps: lb.comps, payrollWages: wages, wagesLive: live ? { label: live.label, effective: live.effective, draft: live.draft, monthly: live.monthly as Record<string, Months> } : null, leases: lb.leases, rollAsOf: lb.rollAsOf, charges: lb.charges, propertyCode: lb.budget.property_code, staffHeads: lb.rosterLink?.heads ?? null, acquisition: lb.acquisition,
       burdenSrc: lb.burdenSrc && lb.burdenSrc.found && String(inputs.burdenFrom || '').toLowerCase() === lb.burdenSrc.code ? { code: lb.burdenSrc.code, actual: lb.burdenSrc.actual, budget: lb.burdenSrc.budget } : null,
       // the borrowed curve is laid on once, at the end of buildLines (applyShapeFrom), on the final months
       shapeGl: {},
       timingDefaults: lb.timingDefaults || null,
-      burdenGl: Object.fromEntries(Object.entries(lb.burdenGlSrc || {}).filter(([gl, d]) => d.actual && (inputs.burdenFromGl || {})[gl]?.length).map(([gl, d]) => [gl, { code: d.code, actual: d.actual, budget: d.budget }])) };
-    lines = existing ? regenerateAnnual(existing, lb.coa, inputs, src) : generateAnnualLines(lb.coa, inputs, src);
+      burdenGl: Object.fromEntries(Object.entries(lb.burdenGlSrc || {}).filter(([gl, d]) => d.actual && (inputs.burdenFromGl || {})[gl]?.length).map(([gl, d]) => [gl, { code: d.code, actual: d.actual, budget: d.budget }])) });
+    const run = (src: AnnualSources) => (existing ? regenerateAnnual(existing, lb.coa, inputs, src) : generateAnnualLines(lb.coa, inputs, src));
+    lines = run(srcOf(lb));
+    // GLs accepted onto a later T12 (the T12 review): their lines from an engine run on that window, the rest as built
+    for (const w of worlds) {
+      const wl = new Map(run(srcOf(engineView(lbLoaded, w))).map((l) => [l.gl_code, l]));
+      const take = new Set(w.gls);
+      lines = lines.map((l) => (take.has(l.gl_code) && wl.has(l.gl_code) ? wl.get(l.gl_code)! : l));
+      for (const gl of take) if (!lines.some((l) => l.gl_code === gl) && wl.has(gl)) lines.push(wl.get(gl)!);
+    }
   } else {
     lines = existing
       ? regenerate(existing, lb.coa, inputs, lb.uw, lb.comps, lb.catShapes, wages, lb.leases, lb.sellerUtil, lb.charges, lb.rollAsOf)
@@ -2143,7 +2251,11 @@ export function buildLines(lb: LoadedBudget, inputs: BudgetInputs, existing?: Bu
     }
   }
   // taxes never go down: at least the trailing-12 x 1.03 on every tax line (Troy 2026-11-13), the last step
-  if (lb.annual) lines = taxFloor(lines, lb.actualCal);
+  // a tax GL accepted onto a later T12 (the T12 review) floors on that T12, as the review showed it
+  if (lb.annual) {
+    const floorCal = worlds.length ? { ...lb.actualCal, ...Object.fromEntries(worlds.flatMap((w) => w.gls.map((g) => [g, w.actualCal[g] || zero12()]))) } : lb.actualCal;
+    lines = taxFloor(lines, floorCal);
+  }
   // HAP stays on its own lines (4995 / 4996): Troy 2026-11-12 asked for the separate HAP line back after the fold
   // ("Add HAP rent back in too" → "Separate 4996 line again"); foldHapLines is no longer applied
   return { lines };
@@ -2179,10 +2291,11 @@ async function companionT12Noi(code: string | null | undefined): Promise<{ amoun
 }
 
 /** THE MONTH-ACTUALS REVIEW (Troy 2026-12-02): per property in the file — the month's income / expense / NOI, the same
-    month a year earlier that it pushes out of the T12, the T12 before → after, and per annual budget a DRY RUN: the budget
-    loaded with the month in front of its statements and rebuilt, nothing saved — its income / expense / NOI now → after.
-    The default action: Apply when a budget would be rebuilt (a later year, not Submitted / Approved, no gap in the new
-    T12), Import (no recalculation) when the property has no such budget, No import when the tool does not know it. */
+    month a year earlier that it pushes out of the T12, the T12 before → after, and per annual budget a DRY RUN (nothing
+    saved): the lines the new T12 would put up for review on the budget (t12ReviewRows), the ones that follow them, the
+    protected ones kept, and NOI now → with every line accepted. The default action: Apply when a budget would be
+    reviewed (a later year, not Submitted / Approved, no gap in the new T12), Import (no recalculation) when the property
+    has no such budget, No import when the tool does not know it. */
 async function monthActualsPreview(p: ComparisonActualsParsed, only?: string[] | null) {
   const coa = await loadCoa();
   const detail = new Set(coa.filter((a) => a.kind === 'detail').map((a) => a.code));
@@ -2191,11 +2304,6 @@ async function monthActualsPreview(p: ComparisonActualsParsed, only?: string[] |
   const props = new Map((await query('select code, name from properties')).rows.map((r: any) => [r.code, r.name]));
   const rowOf = (gl: string, code: string) => r2(Number(p.rows.find((r) => r.gl === gl)?.actual?.[code]) || 0);
   const t12Of = (lb: LoadedBudget | null) => { const r = lb?.refs.find((x) => x.key === 'actual'); return r ? { period: r.period, income: r2(r.totals['5500'] || 0), expense: r2(r.totals['7279'] || 0), noi: r2(r.totals['7280'] || 0) } : null; };
-  // the compare's columns, by detail GL (the screen rolls them up to the budget's own total rows)
-  const isDetail = (gl: string) => detail.has(gl);
-  const nz = (o: Record<string, number>) => Object.fromEntries(Object.entries(o).filter(([gl, v]) => isDetail(gl) && Math.abs(v) >= 0.005).map(([gl, v]) => [gl, r2(v)]));
-  const byGlOf = (lb: LoadedBudget | null) => { const r = lb?.refs.find((x) => x.key === 'actual'); return r ? nz(r.byGl) : null; };
-  const linesByGl = (lines: BudgetLine[]) => nz(Object.fromEntries(lines.map((l) => [l.gl_code, sum(l.months)])));
   const kOf = (lb: LoadedBudget, lines: BudgetLine[]) => { const k = kpis(new Map(lines.map((l) => [l.gl_code, l.months])), Number(lb.budget.inputs?.capital) || 0); return { income: r2(k.income), expense: r2(k.expense), noi: r2(k.noi) }; };
   const out: any[] = [];
   for (const code0 of p.properties) {
@@ -2204,8 +2312,7 @@ async function monthActualsPreview(p: ComparisonActualsParsed, only?: string[] |
     const { stmt: mst, kept, outside } = monthStatement(p.rows, code, p.calYear, p.calMonth, detail);
     const row: any = { code, name: props.get(code) || null, known: props.has(code), rows: kept, outside,
       month: { income: rowOf('5500', code), expense: rowOf('7279', code), noi: rowOf('7280', code), gpr: rowOf('4994', code) },
-      yearAgo: null as any, t12: null as any, budgets: [] as any[], onFile: null as string | null, action: 'skip',
-      detail: { month: Object.fromEntries(mst.rows.map((r) => [r.gl, r.months[0]])), yearAgo: null as Record<string, number> | null, t12Before: null as Record<string, number> | null, t12After: null as Record<string, number> | null } };
+      yearAgo: null as any, t12: null as any, budgets: [] as any[], onFile: null as string | null, action: 'skip' };
     if (row.known && kept) {
       const st = (await query(`select id, period, label, data from stmt_snapshots where property_code=$1 and kind='actual' order by created_at desc`, [code])).rows as any[];
       const hit = st.find((s) => (s.data?.monthCal || []).some((m: number, i: number) => (s.data.monthYear?.[i] || 0) * 12 + m - 1 === key && (s.data.rows || []).some((r: any) => Number(r.months?.[i]) || 0)));
@@ -2216,33 +2323,29 @@ async function monthActualsPreview(p: ComparisonActualsParsed, only?: string[] |
         if (!lb0) continue;
         const b = lb0.budget;
         const linked = !!lb0.stmtActual;
-        // ticked under Apply = rebuilt on the new month, so a pinned budget is dry-run as following the latest
+        // the budget with the month in, shown and built on the latest T12 (every line accepted)
         const lb1 = linked ? await loadBudget(id, { extraActual: mst, latest: true }) : null;
         const t0 = t12Of(lb0), t1 = t12Of(lb1);
         // the property's T12 and the month a year earlier, from the first budget that has one
         if (!row.t12 && t0 && t1) {
           row.t12 = { before: t0, after: t1 };
-          row.detail.t12Before = byGlOf(lb0); row.detail.t12After = byGlOf(lb1);
           const e = lb0.t12End;
           if (e && lb0.actualCal && (e.year * 12 + e.month - 1) - 11 === key - 12) {
             const ru = rollup(new Map(Object.entries(lb0.actualCal)));
             const m = (gl: string) => r2((ru.get(gl) || zero12())[p.calMonth - 1] || 0);
             row.yearAgo = { label: `${MON[p.calMonth - 1]} ${p.calYear - 1}`, income: m('5500'), expense: m('7279'), noi: m('7280') };
-            row.detail.yearAgo = nz(Object.fromEntries(Object.entries(lb0.actualCal).map(([gl, mo]) => [gl, Number(mo[p.calMonth - 1]) || 0])));
           }
         }
         const gaps = lb1 ? lb1.t12Missing || [] : [];
-        const pinned = !!b.inputs?.t12Through;
         const now = kOf(lb0, lb0.lines);
-        // the same guard Carry out uses: the month's change only; protected lines keep their saved months
-        const g = lb1 ? monthOnlyChange(lb0.lines, buildLines(lb0, lb0.budget.inputs, lb0.lines).lines, buildLines(lb1, lb1.budget.inputs, lb1.lines).lines) : null;
-        const afterLines = g ? g.lines : null;
-        const after = lb1 && afterLines ? kOf(lb1, afterLines) : null;
-        row.budgets.push({ id, year: b.year, label: b.label, status: b.status || 'draft', linked, pinned, gaps,
-          t12Now: lb0.t12Basis?.used || null, t12After: lb1?.t12Basis?.used || null, now, after,
-          byGl: { now: linesByGl(lb0.lines), after: afterLines ? linesByGl(afterLines) : null },
-          changed: g ? g.changed.length : 0, kept: g ? g.kept : [],
-          pick: linked && !gaps.length && !pinned && Number(b.year) > p.calYear && !['submitted', 'approved'].includes(b.status) });
+        const B = lb1 ? buildLines(lb1, lb1.budget.inputs, lb1.lines).lines : null;
+        const rv = B ? t12ReviewRows(lb0.lines, buildLines(lb0, lb0.budget.inputs, lb0.lines).lines, B, engineView(lb0).actualCal, lb1!.actualCal) : null;
+        const own = rv ? rv.rows.filter((r) => !r.follows).length : 0;
+        row.budgets.push({ id, year: b.year, label: b.label, status: b.status || 'draft', linked, gaps,
+          shownNow: lb0.t12Basis?.used || null, linesOn: lb0.calc?.through || lb0.t12Basis?.used || null, t12After: lb1?.t12Basis?.used || null,
+          waiting: ((b.inputs?.t12Review?.rows || []) as any[]).filter((r) => !r.follows).length,
+          now, after: lb1 && B ? kOf(lb1, B) : null, lines: own, follows: rv ? rv.rows.length - own : 0, kept: rv ? rv.kept : [],
+          pick: linked && !gaps.length && own > 0 && Number(b.year) > p.calYear && !['submitted', 'approved'].includes(b.status) });
       }
       row.action = row.budgets.some((b: any) => b.pick) ? 'apply' : 'import';
     }
@@ -2250,6 +2353,102 @@ async function monthActualsPreview(p: ComparisonActualsParsed, only?: string[] |
   }
   return { label: p.label, period: p.period, book: p.book, calYear: p.calYear, calMonth: p.calMonth, properties: out };
 }
+
+/* THE T12 REVIEW ON A BUDGET (Troy 2026-12-02: "review similar to the import function … flags each line in the budget
+   that changes for review and apply"). Held in inputs.t12Review while the budget's lines are built on an earlier T12
+   than the one it shows (Import, no recalculation; Apply from a month drop holds it straight away). The rows:
+   t12ReviewRows between the lines as they are built now and as they would be on the T12 shown. Per GL: Accept = the
+   GL's line is built on the T12 shown from now on (inputs.t12GlThrough — still its own formula, not a typed number);
+   Flag = held to decide later; Deny = the line stays on the T12 it has. Rows that `follow` (fees, % lines, chains) take
+   no decision: they move with what is accepted. Rebuilding the review (Refresh) keeps flags and denials. */
+async function t12ReviewBuild(id: number, label: string | null, user: string) {
+  const lb = await loadBudget(id);
+  if (!lb) return null;
+  const prev = lb.budget.inputs?.t12Review;
+  const inputs: any = { ...lb.budget.inputs };
+  if (!lb.calc) {   // the lines are on the T12 shown: nothing to review
+    if (prev) { delete inputs.t12Review; await query('update budgets set inputs=$2, updated_at=now() where id=$1', [id, JSON.stringify(inputs)]); }
+    return null;
+  }
+  const lbAll = (await loadBudget(id, { calcShown: true }))!;
+  const r = t12ReviewRows(lb.lines, buildLines(lb, lb.budget.inputs, lb.lines).lines, buildLines(lbAll, lbAll.budget.inputs, lbAll.lines).lines, lb.calc.actualCal, lb.actualCal);
+  const denied = new Set<string>((prev?.denied || []).map(String));
+  const flagged = new Set<string>(((prev?.rows || []) as any[]).filter((x) => x.status === 'flagged').map((x) => String(x.gl)));
+  let rows = r.rows.filter((x) => !denied.has(x.gl)).map((x) => ({ ...x, status: flagged.has(x.gl) ? 'flagged' : 'pending' }));
+  if (!rows.some((x) => !x.follows)) rows = [];
+  const ref = lb.refs.find((x) => x.key === 'actual');
+  const review = { label: label || prev?.label || `T12 to ${lb.t12Basis?.used || ''}`, from: lb.calc.through, fromPeriod: lb.calc.period,
+    to: lb.t12Basis?.used || null, toPeriod: ref?.period || '', at: new Date().toISOString(), by: user, rows, kept: r.kept, denied: [...denied] };
+  if (rows.length) inputs.t12Review = review; else delete inputs.t12Review;
+  await query('update budgets set inputs=$2, updated_at=now() where id=$1', [id, JSON.stringify(inputs)]);
+  logChange(user, 'T12 review held', { label: review.label, from: review.from, to: review.to, lines: rows.filter((x) => !x.follows).length, follows: rows.filter((x) => x.follows).length, kept: r.kept.length }, id);
+  return review;
+}
+function t12ReviewView(lb: LoadedBudget) {
+  const rv = lb.budget.inputs?.t12Review;
+  if (!rv || !(rv.rows || []).length) return null;
+  const start = Number(lb.budget.inputs?.startMonth) || 1;
+  const rows = (rv.rows as any[]).map((r) => { const a = lb.coaMap.get(r.gl); return { ...r, name: a?.name || '', section: a?.section || '', order: a?.display_order ?? 0 }; })
+    .sort((x, y) => (x.order || 0) - (y.order || 0));
+  const kept = ((rv.kept || []) as any[]).map((k) => ({ ...k, name: lb.coaMap.get(k.gl)?.name || '' }));
+  return { ...rv, rows, kept, months: monthLabels(lb.budget.year, start), closed: [...closedMonthIdx(lb)].sort((a, b) => a - b) };
+}
+// hold (or rebuild) the T12 review for the T12 the budget shows
+router.post('/budgets/:id/t12-review/build', h(async (req, res) => {
+  const id = Number(req.params.id);
+  if (!(await loadBudget(id))) return res.status(404).json({ error: 'Not found' });
+  const t = await t12ReviewBuild(id, null, req.session.username || '');
+  const view: any = budgetView((await loadBudget(id))!);
+  view.t12ReviewResult = { built: true, lines: t ? t.rows.filter((r: any) => !r.follows).length : 0 };
+  res.json(view);
+}));
+// the decisions. body { decisions: { [gl]: 'accept' | 'flag' | 'deny' } }
+router.post('/budgets/:id/t12-review', h(async (req, res) => {
+  const id = Number(req.params.id);
+  const lb = await loadBudget(id);
+  if (!lb) return res.status(404).json({ error: 'Not found' });
+  const rv = lb.budget.inputs?.t12Review;
+  if (!rv) return res.status(400).json({ error: 'No T12 review waiting on this budget' });
+  const dec: Record<string, string> = req.body?.decisions || {};
+  const user = req.session.username || '';
+  const own = (rv.rows as any[]).filter((r) => !r.follows);
+  const acc = own.filter((r) => dec[r.gl] === 'accept').map((r) => String(r.gl));
+  const den = own.filter((r) => dec[r.gl] === 'deny').map((r) => String(r.gl));
+  if (acc.length) await captureSnapshot(lb, `Before T12 review (${String(rv.label || '').slice(0, 30)})`, user);
+  const inputs: any = { ...lb.budget.inputs };
+  if (acc.length && rv.to) inputs.t12GlThrough = { ...(inputs.t12GlThrough || {}), ...Object.fromEntries(acc.map((g) => [g, rv.to])) };
+  const rest = (rv.rows as any[]).filter((r) => r.follows || (!acc.includes(r.gl) && !den.includes(r.gl)))
+    .map((r) => (dec[r.gl] === 'flag' ? { ...r, status: 'flagged' } : r));
+  if (rest.some((r) => !r.follows)) inputs.t12Review = { ...rv, rows: rest, denied: [...new Set([...(rv.denied || []), ...den])] };
+  else delete inputs.t12Review;
+  await query('update budgets set inputs=$2, updated_at=now() where id=$1', [id, JSON.stringify(inputs)]);
+  // lines that moved without being accepted: formulas figured from the accepted lines (a fee, a % line, a chain) — said
+  let alsoMoved: string[] = [];
+  if (acc.length) {
+    const lb2 = (await loadBudget(id))!;
+    const built = buildLines(lb2, lb2.budget.inputs, lb2.lines).lines;
+    const was = new Map(lb.lines.map((l) => [l.gl_code, l.months.map((v) => Number(v) || 0)]));
+    alsoMoved = built.filter((l) => !acc.includes(l.gl_code) && l.months.some((v, i) => Math.abs((Number(v) || 0) - ((was.get(l.gl_code) || [])[i] || 0)) >= 0.5)).map((l) => l.gl_code);
+    await saveLines(id, built, true);
+  }
+  const flagged = rest.filter((r) => !r.follows && r.status === 'flagged').length;
+  logChange(user, 'T12 review decisions', { label: rv.label, to: rv.to, accepted: acc, denied: den, flagged, alsoMoved }, id);
+  const view: any = budgetView((await loadBudget(id))!);
+  view.t12ReviewResult = { decided: true, accepted: acc.length, denied: den.length, flagged, pending: rest.filter((r) => !r.follows && r.status !== 'flagged').length,
+    alsoMoved: alsoMoved.map((gl) => ({ gl, name: lb.coaMap.get(gl)?.name || '' })) };
+  res.json(view);
+}));
+// put the review away: the lines stay on the T12 they have (rebuild it from the T12 line in Data sources)
+router.delete('/budgets/:id/t12-review', h(async (req, res) => {
+  const id = Number(req.params.id);
+  const lb = await loadBudget(id);
+  if (!lb) return res.status(404).json({ error: 'Not found' });
+  const inputs: any = { ...lb.budget.inputs };
+  delete inputs.t12Review;
+  await query('update budgets set inputs=$2, updated_at=now() where id=$1', [id, JSON.stringify(inputs)]);
+  logChange(req.session.username || '', 'T12 review put away', {}, id);
+  res.json(budgetView((await loadBudget(id))!));
+}));
 
 /* STORED MONTH-ACTUALS REVIEWS (uploads kind month_actuals_review: { period, comparison, review, actions, ticks, computedAt }).
    Kept until carried out (held properties stay) or discarded; the choices are saved as they change. An older Hold
@@ -2314,7 +2513,11 @@ router.delete('/month-actuals/reviews/:id', h(async (req, res) => {
   res.json({ ok: true });
 }));
 
-interface T12Basis { through: string | null; used: string | null; latest: string; ends: { ym: string; period: string; latest: boolean; missing: number }[] }
+interface T12Basis { through: string | null; used: string | null; latest: string; ends: { ym: string; period: string; latest: boolean; missing: number }[];
+  /** the lines' own basis when behind `used` (Import, no recalculation), the GLs moved past it, its window */
+  calc?: string | null; calcGls?: number; calcPeriod?: string;
+  /** the CY budget compared against: the year the T12 ends in (found = a statement for it is on file) */
+  budgetFy?: { year: number; found: boolean; label: string } }
 /* The trailing-12 composed over every actual statement on file for the property. Precedence where two cover a month:
    a month dropped in from a one-month Property Comparison (data.source 'month', newest first — the published month
    REPLACES what any statement had for it, Troy 2026-12-02), then the budget's linked statement, then the others newest first. */
