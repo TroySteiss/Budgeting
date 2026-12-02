@@ -55,14 +55,36 @@ describe('pay math', () => {
       return cur + (cur + nxt) / 2 + nxt * 10;
     };
     expect(wages['6402']).toBeCloseTo(annual(18, 1), 1);
-    // two buckets (Troy 2026-11-02): the rover is MAINT — joins the tech in 6404
-    expect(wages['6404']).toBeCloseTo(annual(20, 1) + annual(24, 0.4), 1);
-    expect(wages['6407']).toBeUndefined();
+    // the rover books to 6407 MAINT. ROVER GROSS WAGES (Troy 2026-12-02), on its own 40% share
+    expect(wages['6404']).toBeCloseTo(annual(20, 1), 1);
+    expect(wages['6407']).toBeCloseTo(annual(24, 0.4), 1);
     // nothing lands in 6405 (landscaping is contracted work, not payroll)
     expect(wages['6405']).toBeUndefined();
     // no raise entry = 0%
     const flat = annualWagesByGl(people, 'spnd', {}, '2027-04', 2027).wages;
-    expect(flat['6404']).toBeCloseTo(seatMonthly('Hourly', 20, 1) * 12 + seatMonthly('Hourly', 24, 0.4) * 12, 1);
+    expect(flat['6404']).toBeCloseTo(seatMonthly('Hourly', 20, 1) * 12, 1);
+    expect(flat['6407']).toBeCloseTo(seatMonthly('Hourly', 24, 0.4) * 12, 1);
+  });
+  it('rovers book to 6407 whatever GL the detail report booked them to; the split and the total are unchanged', () => {
+    // a support-staff "Maintenance Rover" split 50/30/20, one booked to 6404 by the detail report, one with no booked GL
+    const alloc = [{ code: 'clnd', pct: 0.5 }, { code: 'spnd', pct: 0.3 }, { code: 'wynd', pct: 0.2 }];
+    const people = [
+      person({ key: 'r1', position: 'Maintenance Rover', payRate: 25, gl: '6404', allocations: alloc.map((a) => ({ ...a })) } as any),
+      person({ key: 'r2', position: 'Regional Maint Rover', payRate: 22, allocations: alloc.map((a) => ({ ...a })) }),
+      person({ key: 't', position: 'Maintenance Tech I', payRate: 20, gl: '6404', allocations: [{ code: 'clnd', pct: 1 }] } as any),
+    ];
+    expect(people[1].rm).toBe(false);
+    for (const { code, pct } of alloc) {
+      const { wages } = annualWagesByGl(people, code, {}, '2027-01', 2027);
+      expect(wages['6407']).toBeCloseTo((seatMonthly('Hourly', 25, pct) + seatMonthly('Hourly', 22, pct)) * 12, 1);
+      expect(wages['6402']).toBeUndefined();
+      expect(wages['6404'] || 0).toBeCloseTo(code === 'clnd' ? seatMonthly('Hourly', 20, 1) * 12 : 0, 1);
+      const m = monthlyWagesByGl(people, code, {}, '2027-01', 2027);
+      expect(m['6407'].reduce((x, y) => x + y, 0)).toBeCloseTo(wages['6407'], 1);
+    }
+    // the RM 70% rescale leaves a regional maint rover's split alone
+    expect(normalizeRmCorporateShare(people)).toBe(0);
+    expect(people[1].allocations.map((a) => a.pct)).toEqual([0.5, 0.3, 0.2]);
   });
   it('raises ALWAYS phase in the same way: January old rate, February half the increase, March on in full', () => {
     const people = [
@@ -87,11 +109,14 @@ describe('pay math', () => {
     expect(monthlyWagesByGl(people, 'spnd', raises, '2027-01', 2028)['6402'][0]).toBeCloseTo(nxt, 2);
     expect(monthlyWagesByGl(people, 'spnd', raises, '2028-01', 2027)['6402'][11]).toBeCloseTo(cur, 2);
   });
-  it('positionGl: two buckets — office → 6402, maintenance (rovers included) → 6404', () => {
+  it('positionGl: office → 6402, maintenance → 6404, rovers → 6407', () => {
     expect(positionGl('Regional Property Mgr I').gl).toBe('6402');
     expect(positionGl('Bookkeeper').gl).toBe('6402');
-    expect(positionGl('Maint Rover I').gl).toBe('6404');
-    expect(positionGl('Maintenance Rover').gl).toBe('6404');
+    expect(positionGl('Maint Rover I').gl).toBe('6407');
+    expect(positionGl('Maintenance Rover').gl).toBe('6407');
+    expect(positionGl('Regional Maint Rover').gl).toBe('6407');
+    expect(isRmPosition('Regional Maint Rover')).toBe(false);
+    expect(positionGl('Roving Leasing Consultant').gl).toBe('6402');
     expect(positionGl('Housekeeper').gl).toBe('6404');
     expect(isRmPosition('Regional Property Mgr I')).toBe(true);
     expect(isRmPosition('Property Manager II')).toBe(false);
@@ -104,7 +129,7 @@ describe('pay math', () => {
     expect(isRmPosition('Registered Maint Tech')).toBe(false);
     expect(isSalariedPosition('Dual Site Property Mgr')).toBe(true);
     expect(isSalariedPosition('Roving Asst Prop Mgr')).toBe(false);
-    expect(positionGl('Maint Rover II').gl).toBe('6404');
+    expect(positionGl('Maint Rover II').gl).toBe('6407');
     expect(marginalBurdenPct('Leasing Consultant')).toBeLessThan(marginalBurdenPct('Maintenance Tech I'));
   });
 });

@@ -758,7 +758,7 @@ payrollRouter.post('/iterations/:id/apply', requireAdmin, h(async (req, res) => 
     if (!budget) { skipped.push({ code, reason: `no ${year} budget` }); continue; }
     const { wages, unmappedPositions } = annualWagesByGl(people, code, raises, it.effective, year);
     // the roster is AUTHORITATIVE for every wage GL: zero the ones it doesn't
-    // produce (6405 always, 6407 since rovers are maint — Troy 2026-11-02) so
+    // produce (6405 always; 6407 where no rover is allocated) so
     // a stale payroll-model figure can't double-count underneath
     const base: Record<string, number> = { '6402': 0, '6404': 0, '6405': 0, '6407': 0 };
     // roster wages already carry each raise prorated from its effective month —

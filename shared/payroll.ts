@@ -124,24 +124,37 @@ export function applyStaffingDetail(people: StaffingPerson[], details: DetailPer
   return { matched, flippedToSalary: flipped };
 }
 
-/* Position → Monarch wage GL. TWO BUCKETS (Troy 2026-11-02): office staff →
-   6402 ADMIN GROSS WAGES, maintenance staff (rovers, housekeepers and grounds
-   crews included) → 6404 MAINT GROSS WAGES. Nothing maps to 6405 landscaping
-   (Troy 2026-08-21: landscaping is contracted work, not payroll) and nothing
-   maps to 6407 any more — rovers are maintenance. Unrecognized titles land in
-   6404 and are reported in unmappedPositions. */
+/* Position → Monarch wage GL. Office staff → 6402 ADMIN GROSS WAGES; maintenance
+   staff (housekeepers and grounds crews included) → 6404 MAINT GROSS WAGES; ROVERS →
+   6407 MAINT. ROVER GROSS WAGES (Troy 2026-12-02: "Regional Maint rovers are rovers,
+   and their payroll should flow to the correct GL" — the support-staff sections'
+   "Maintenance Rover" / "Maint Rover I-III"). Only the GL moves: each rover's property
+   split stays as the workbook has it, so the money shifts 6404 → 6407 net zero.
+   Nothing maps to 6405 landscaping (Troy 2026-08-21: landscaping is contracted work,
+   not payroll). Unrecognized titles land in 6404 and are reported in unmappedPositions.
+   The rover rule comes FIRST so "Regional Maint Rover" is not read as office. "Roving"
+   office titles (Roving Asst Prop Mgr, Roving Leasing Consultant) are not rovers. */
+export const isRoverPosition = (position: string): boolean => /rover/i.test(String(position || ''));
 export const POSITION_GL: [RegExp, string][] = [
+  [/rover/i, '6407'],
   // 2027 HRIS titles abbreviate: "Dual Site Property Mgr", "Roving Asst Prop Mgr", "Asst Reg Property Mgr II"
   [/regional|\breg\b|lms|arm|bookkeep|office|leasing|apm|\bpm\b|manager|\bmgr\b|property|\bprop\b|dual ?site|market/i, '6402'],
-  [/rover|supervisor|tech|housekeep|maint|janitor|porter|ground|landscap/i, '6404'],
+  [/supervisor|tech|housekeep|maint|janitor|porter|ground|landscap/i, '6404'],
 ];
 export function positionGl(position: string): { gl: string; mapped: boolean } {
   for (const [re, gl] of POSITION_GL) if (re.test(position)) return { gl, mapped: true };
   return { gl: '6404', mapped: false };
 }
+/** The wage GL a roster person is budgeted to: a rover's title wins (6407, whatever the
+    detail report booked them to), otherwise the detail report's booked-to GL, otherwise the title map. */
+export function wageGlOf(p: { position: string; gl?: string | null }): string {
+  if (isRoverPosition(p.position)) return '6407';
+  return p.gl || positionGl(p.position).gl;
+}
 
 /** Regional-Manager-level positions: pay masked for everyone outside RM_PAY_USERS. */
-export const isRmPosition = (position: string): boolean => /regional|\breg\b(?=.*\bprop)/i.test(String(position || ''));   // "Asst Reg Property Mgr II" too
+export const isRmPosition = (position: string): boolean =>   // "Asst Reg Property Mgr II" too
+  /regional|\breg\b(?=.*\bprop)/i.test(String(position || '')) && !/rover|maint/i.test(String(position || ''));   // a regional MAINT rover is a rover, not an RM
 
 /** THE pay-basis rule (Troy 2026-11-02, final): ALL PMs are Salary — as are
     Regionals, Area/Dual-Site managers and the LMS; assistants and site staff
@@ -233,7 +246,7 @@ export function annualWagesByGl(people: StaffingPerson[], code: string, raises: 
     const alloc = (p.allocations || []).find((a) => a.code === code);
     if (!alloc || !alloc.pct) continue;
     const fromMap = positionGl(p.position);
-    const gl = p.gl || fromMap.gl;   // the detail report's booked-to GL wins
+    const gl = wageGlOf(p);   // a rover → 6407; else the detail report's booked-to GL wins
     if (!p.gl && !fromMap.mapped) unmapped.add(p.position);
     const f = isOpenSeat(p.name) ? OPEN_SEAT_PCT : 1;   // an open seat budgets below full wages (vacancy)
     const cur = r2(seatMonthly(p.payMethod, p.payRate, alloc.pct) * f);
@@ -253,7 +266,7 @@ export function monthlyWagesByGl(people: StaffingPerson[], code: string, raises:
   for (const p of people) {
     const alloc = (p.allocations || []).find((a) => a.code === code);
     if (!alloc || !alloc.pct) continue;
-    const gl = p.gl || positionGl(p.position).gl;
+    const gl = wageGlOf(p);
     const f = isOpenSeat(p.name) ? OPEN_SEAT_PCT : 1;
     const cur = r2(seatMonthly(p.payMethod, p.payRate, alloc.pct) * f);
     const next = r2(seatMonthly(p.payMethod, newRate(p.payMethod, p.payRate, Number(raises[p.key]) || 0), alloc.pct) * f);
