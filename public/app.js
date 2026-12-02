@@ -3788,19 +3788,30 @@ function irMonthCell(ir, r, i) {
   if (!irEditable(r) || (ir.closed || []).includes(i)) return `<td class="${cls}" title="${esc(tip)}">${money(v || 0)}</td>`;
   return `<td class="${cls} ircell" title="${esc(tip + ' · type to adjust')}"><input class="irin" inputmode="decimal" data-irgl="${esc(r.gl)}" data-iri="${i}" value="${money(v || 0)}"></td>`;
 }
-// a section's subtotal in the import review (Troy 2026-12-01: "Add subtotal lines to the import review"): the GLs listed
-// in that section added up, Prior T12 / current model / revised (Excel, with any months typed here) / Δ and each month
-const irSecOf = (gl) => ((S.state.coa || []).find((a) => a.code === gl) || {}).section || 'other';
-function irSubCells(sec, rs) {
-  const add = (f) => rs.reduce((a, r) => a + (Number(f(r)) || 0), 0);
-  const hasT12 = rs.some((r) => r.t12Year != null);
-  const model = add((r) => r.modelYear), file = add((r) => r.fileYear), d = file - model;
-  const mons = Array.from({ length: 12 }, (_, i) => add((r) => r.months[i]));
-  const modelM = Array.from({ length: 12 }, (_, i) => add((r) => r.model[i]));
-  return `<td class="l stick" colspan="2">Subtotal ${esc(sec.replace(/_/g, ' '))} <span class="muted" style="font-weight:400">· ${rs.length} GL${rs.length === 1 ? '' : 's'} listed</span></td>
-    <td>${hasT12 ? money(add((r) => r.t12Year)) : '<span class="muted">—</span>'}</td><td>${money(model)}</td><td>${money(file)}</td>
-    <td class="${d < 0 ? 'neg' : ''}">${Math.abs(d) < 1 ? '<span class="muted">—</span>' : money(d)}</td>
-    ${mons.map((v, i) => `<td title="${esc(`model ${money(modelM[i])} → revised ${money(v)}`)}">${money(v)}</td>`).join('')}<td></td>`;
+// the budget's own subtotals in the import review (Troy 2026-12-01: "Subtotals should mirror the budget. I should be able to
+// see change to income, expenses, NOI"): the chart's total rows (clientRollup, as the grid) over the whole budget, now and
+// with every listed change in. Shown where the import moves them, and always Total income, Total expenses and NOI.
+const IR_ALWAYS = new Set(['5500', '7279', '7280']);
+function irTotalsCalc(bv, ir) {
+  const now = new Map((bv.lines || []).map((l) => [l.gl_code, l]));
+  const rev = new Map(now);
+  for (const r of ir.rows) rev.set(r.gl, { gl_code: r.gl, months: r.months.map((v) => Number(v) || 0) });
+  const t12 = ((bv.refs || []).find((x) => x.key === 'actual') || {}).totals || null;
+  return { model: clientRollup(now), rev: clientRollup(rev), t12 };
+}
+const irTotShown = (code, c) => {
+  const m = c.model.get(code), v = c.rev.get(code);
+  if (!m || !v) return false;
+  return IR_ALWAYS.has(code) || v.some((x, i) => Math.abs(x - m[i]) >= 0.5);
+};
+function irTotCells(a, c) {
+  const m = c.model.get(a.code) || Array(12).fill(0), v = c.rev.get(a.code) || Array(12).fill(0);
+  const my = sumM(m), vy = sumM(v), d = vy - my, t = c.t12 ? c.t12[a.code] : null;
+  const changed = (i) => Math.abs(v[i] - m[i]) >= 0.5;
+  return `<td class="l stick" colspan="2">${esc(a.name)}</td>
+    <td>${t == null ? '<span class="muted">—</span>' : money(t)}</td><td>${money(my)}</td><td class="${Math.abs(d) >= 1 ? 'irchg' : ''}">${money(vy)}</td>
+    <td class="${d < 0 ? 'neg' : ''}">${Math.abs(d) < 1 ? '<span class="muted">—</span>' : `${d > 0 ? '+' : ''}${money(d)}`}</td>
+    ${v.map((x, i) => `<td class="${changed(i) ? 'irchg' : 'muted'}" title="${esc(`${a.name}: model ${money(m[i])} → revised ${money(x)}`)}">${money(x)}</td>`).join('')}<td></td>`;
 }
 function importReviewHtml(bv) {
   const ir = bv.importReview;
@@ -3851,17 +3862,23 @@ function importReviewHtml(bv) {
     const out = []; let last = null;
     const secs = {};
     ordered.forEach(({ sec }) => { secs[sec] = (secs[sec] || 0) + 1; });
-    const subOf = (sec) => `<tr class="irsub" data-irsub="${esc(sec)}">${irSubCells(sec, ordered.filter((o) => o.sec === sec).map((o) => o.r))}</tr>`;
-    for (const { i, sec } of ordered) {
+    const coa = S.state.coa || [];
+    const tc = irTotalsCalc(bv, ir);
+    const totRow = (a) => `<tr class="irsub${IR_ALWAYS.has(a.code) ? ' irgrand' : ''}" data-irtot="${esc(a.code)}">${irTotCells(a, tc)}</tr>`;
+    // the chart's total rows go in after the last listed GL before them (a total with nothing listed above it waits)
+    const tots = coa.map((a, k) => ({ a, k })).filter((x) => x.a.kind === 'total' && irTotShown(x.a.code, tc));
+    let tk = 0;
+    const flushTo = (ord) => { while (tk < tots.length && tots[tk].k < ord) out.push(totRow(tots[tk++].a)); };
+    for (const { i, sec, ord } of ordered) {
+      flushTo(ord < 0 ? 1e9 : ord);
       if (sec !== last) {
-        if (last != null) out.push(subOf(last));
         last = sec;
         out.push(`<tr class="irsec"><td class="l stick" colspan="6"><b>${esc(sec.replace(/_/g, ' '))}</b> <span class="muted">${secs[sec]} GL${secs[sec] === 1 ? '' : 's'}</span></td><td colspan="12"></td>
           <td><span class="edseg irseg">${['accept', 'flag', 'deny'].map((v) => `<button data-irsec="${esc(sec)}" data-v="${v}" title="${v === 'accept' ? 'Accept' : v === 'flag' ? 'Flag' : 'Deny'} every GL in this section">${v === 'accept' ? 'Accept' : v === 'flag' ? 'Flag' : 'Deny'} section</button>`).join('')}</span></td></tr>`);
       }
       out.push(rowHtml[i]);
     }
-    if (last != null) out.push(subOf(last));
+    flushTo(1e9);
     return out.join('');
   })();
   return `<div class="card irwrap">
@@ -3879,7 +3896,7 @@ function importReviewHtml(bv) {
         ${ir.months.map((m) => `<th>${esc(m)}</th>`).join('')}<th>Decision</th></tr>
       ${grouped}${capRow}
     </table></div>
-    <p class="muted" style="font-size:11.5px; margin:6px 0 0"><span class="irchg-key">Red</span> = changed in the Excel file (vs what it was exported with); hover a month for the model and T12. Accepted months come in as typed cells (bold in the grid); the line keeps its formula elsewhere. A save point is taken before anything is applied. Flagged or undecided GLs stay here, not applied. On a flagged GL, type over any month to adjust it before you accept (<span class="iredit-key">blue</span> = your number; typing the model's number back takes that month out of the change).</p>
+    <p class="muted" style="font-size:11.5px; margin:6px 0 0"><span class="irchg-key">Red</span> = changed in the Excel file (vs what it was exported with); hover a month for the model and T12. Accepted months come in as typed cells (bold in the grid); the line keeps its formula elsewhere. A save point is taken before anything is applied. Flagged or undecided GLs stay here, not applied. On a flagged GL, type over any month to adjust it before you accept (<span class="iredit-key">blue</span> = your number; typing the model's number back takes that month out of the change). The shaded rows are the budget's own subtotals over every line, now and with every listed change in: Total income, Total expenses and NOI always, any other subtotal where the import moves it.</p>
   </div>`;
 }
 function wireImportReview(el, b) {
@@ -3931,7 +3948,7 @@ function wireImportReview(el, b) {
       if (yr) { yr.className = r.typed.length ? 'irchg' : ''; yr.innerHTML = `<b>${money(r.fileYear)}</b>`; }
       const dl = el.querySelector(`[data-irdelta="${CSS.escape(gl)}"]`);
       if (dl) { const d = r.fileYear - (r.modelYear || 0); dl.className = d < 0 ? 'neg' : ''; dl.innerHTML = Math.abs(d) < 1 ? '<span class="muted">—</span>' : money(d); }
-      { const sec = irSecOf(gl), sub = el.querySelector(`[data-irsub="${CSS.escape(sec)}"]`); if (sub) sub.innerHTML = irSubCells(sec, ir.rows.filter((q) => irSecOf(q.gl) === sec)); }
+      { const tc = irTotalsCalc(S.bv, ir); el.querySelectorAll('tr[data-irtot]').forEach((tr) => { const a = (S.state.coa || []).find((x) => x.code === tr.dataset.irtot); if (a) tr.innerHTML = irTotCells(a, tc); }); }
       S.irSaving = (S.irSaving || Promise.resolve()).then(() => PUT(`/budgets/${b.id}/import-review/cell`, { gl, i, value: v }))
         .then((got) => { if (got && got.gl === gl) { r.months = got.months; r.typed = got.typed; r.edited = got.edited; if (got.fileMonths) r.fileMonths = got.fileMonths; else delete r.fileMonths; } })
         .catch((e) => { alert(`Could not save ${gl} ${ir.months[i]}: ${e.message}`); });
