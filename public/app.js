@@ -211,6 +211,10 @@ function drvMetaBase(l) {
     case 'burdenRatio': { const bs = l.driver.basis === 'budget' ? 'CY budget ratio' : l.driver.basis === 'mix' ? 'avg of T12 actual & CY budget ratios' : 'T12 actual ratio';
       return { cls: 'drv-pay', tag: l.driver.from ? `%WAGES·${String(l.driver.from).toUpperCase()}` : '%WAGES', label: `${((l.driver.ratio || 0) * 100).toFixed(1)}% of wages (${S.bv && S.bv.annual ? `same-month ${bs} × that month's budgeted wages — keeps the quarterly / seasonal shape` : 'Minot ratio'})${l.driver.from ? ` — the % and the monthly shape are taken from ${String(l.driver.from).toUpperCase()}'s history, applied to this property's own wages` : ''}` }; }
     case 'mgmtPct': { const fy = l.driver.firstYear;
+      if (Array.isArray(l.driver.picked) && l.driver.picked.some((v) => v != null)) {
+        const ql = quarterLabels(), au = Array.isArray(l.driver.autoRates) ? l.driver.autoRates : [];
+        return { cls: 'drv-fee', tag: '%INC·QTR', label: `Management fee on the prior month's income, set by quarter: ${l.driver.picked.map((v, i) => `${ql[i]} ${v == null ? `auto ${au.length ? `${+(au[i * 3] * 100).toFixed(2)}%` : ''}` : `${+(v * 100).toFixed(2)}% (picked)`}`).join(', ')}${fy ? `. First-year rate ${((fy.pct || 0) * 100).toFixed(2)}% through ${fy.through} where no quarter is picked` : ''}` };
+      }
       const bq = Array.isArray(l.driver.byQuarter) ? l.driver.byQuarter : null;
       const qLab = quarterLabels();
       // a quarter's tier starts the month after it ends (Troy 2026-11-30): Q1's from the 4th budget month; Q4's is next year's
@@ -2748,7 +2752,7 @@ function openMultiParams(b, gl, anchorBtn) {
   menu.innerHTML = `
     <div class="rm-head">${esc(prm.title || '')}</div>
     <div class="mfields">${prm.multi.map((p) => `<div class="mf"><label>${esc(p.short)}</label>
-      <span class="mfin"><input class="pop-multi" data-k="${p.k}" value="${p.value}"${p.blank ? ' placeholder="default"' : ''}><span class="unit">${esc(p.unit || '')}</span>${p.reset ? `<button class="inline mf-reset" data-reset="${p.k}" title="Empty this box so the line goes back to the ${esc(p.reset)}">↺ ${esc(p.reset)}</button>` : ''}</span>
+      <span class="mfin">${p.options ? `<select class="pop-multi" data-k="${p.k}">${p.options.map(([v, l]) => `<option value="${esc(String(v))}" ${String(v) === String(p.value) ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>` : `<input class="pop-multi" data-k="${p.k}" value="${p.value}"${p.blank ? ' placeholder="default"' : ''}><span class="unit">${esc(p.unit || '')}</span>`}${p.reset ? `<button class="inline mf-reset" data-reset="${p.k}" title="Empty this box so the line goes back to the ${esc(p.reset)}">↺ ${esc(p.reset)}</button>` : ''}</span>
       <span class="hint">${esc(p.label)}</span></div>`).join('')}</div>
     <div class="rm-foot"><span class="muted">${esc(prm.summary)}</span>
       <span><button class="inline" data-act="x">Cancel</button> <button class="primary" data-act="save">Save &amp; regenerate</button></span></div>`;
@@ -2759,7 +2763,7 @@ function openMultiParams(b, gl, anchorBtn) {
   menu.addEventListener('click', (e) => e.stopPropagation());
   const close = () => menu.remove();
   setTimeout(() => document.addEventListener('click', close, { once: true }), 0);
-  const first = menu.querySelector('input.pop-multi');
+  const first = menu.querySelector('.pop-multi');
   if (first) { first.focus(); first.select(); }
   menu.querySelectorAll('button[data-reset]').forEach((rb) => rb.addEventListener('click', () => {
     const box = menu.querySelector(`input.pop-multi[data-k="${rb.dataset.reset}"]`);
@@ -2769,7 +2773,7 @@ function openMultiParams(b, gl, anchorBtn) {
     // fold the changed boxes into one patch: each patch is built against the
     // inputs as updated so far, so the last one carries every change
     let cur = inputs, patch = {};
-    for (const box of menu.querySelectorAll('input.pop-multi')) {
+    for (const box of menu.querySelectorAll('.pop-multi')) {
       const p0 = prm.multi.find((x) => x.k === box.dataset.k);
       const v = parseFloat(String(box.value).replace(/[$,%\s]/g, ''));
       const raw = String(box.value).trim();
@@ -2795,6 +2799,23 @@ function openMultiParams(b, gl, anchorBtn) {
 function quarterLabels() {
   const lab = (S.bv && S.bv.monthLabels) || MONTHS;
   return [0, 1, 2, 3].map((q) => `${String(lab[q * 3]).split(/[-\s]/)[0]}–${String(lab[q * 3 + 2]).split(/[-\s]/)[0]}`);
+}
+/* THE FEE PICKED BY QUARTER (Troy 2026-12-02: "The whole point is that I should be able to select it for each quarter"):
+   a dropdown per quarter. Auto = what the fee % / first-year rate / a typed return gives that quarter; a picked % bills
+   that quarter's own three months and wins over all of them. */
+function feeQuarterChoices(inp, line) {
+  const d = (line && line.driver) || {};
+  const auto = Array.isArray(d.autoRates) && d.autoRates.length === 12 ? d.autoRates : Array.isArray(d.rates) && d.rates.length === 12 && !d.picked ? d.rates : null;
+  const mx = (S.bv && S.bv.template && S.bv.template.mgmtFee && S.bv.template.mgmtFee.matrix) || {};
+  const fyp = (inp.mgmtFirstYear && inp.mgmtFirstYear.pct) || ((S.bv && S.bv.acquisition) || {}).firstYearPct;
+  const set = new Set([0.03, inp.mgmtPct || 0, fyp || 0, ...Object.values(mx).map(Number), ...((inp.mgmtQuarterPct || []).filter((v) => v != null))].filter((v) => v > 0).map((v) => Math.round(v * 10000) / 10000));
+  const fmt = (v) => `${+(v * 100).toFixed(2)}%`;
+  const opts = [...set].sort((a, b) => a - b).map((v) => [+(v * 100).toFixed(2), `${fmt(v)}${fyp && Math.abs(v - fyp) < 1e-9 ? ' (first year)' : Math.abs(v - (inp.mgmtPct || 0)) < 1e-9 ? ' (fee %)' : ''}`]);
+  return (q) => {
+    const r = auto ? [auto[q * 3], auto[q * 3 + 1], auto[q * 3 + 2]] : [inp.mgmtPct || 0, inp.mgmtPct || 0, inp.mgmtPct || 0];
+    const autoTxt = r.every((x) => Math.abs(x - r[0]) < 1e-9) ? fmt(r[0]) : r.map(fmt).join(' / ');
+    return [['', `Auto · ${autoTxt}`], ...opts];
+  };
 }
 /* each quarter's cash-on-cash as the budget stands, annualized: (NOI − interest − principal) × 4 ÷ capital */
 function budgetQuarterReturns() {
@@ -2930,11 +2951,17 @@ function paramForBase(gl, line, inp) {
     const ql = quarterLabels(), proj = budgetQuarterReturns();
     const mx = feeMatrixText();
     const retPatch = (q) => (v) => ({ mgmtReturns: [0, 1, 2, 3].map((j) => (j === q ? (v == null ? null : v / 100) : (mr[j] ?? null))) });
+    const mq = Array.isArray(inp.mgmtQuarterPct) ? inp.mgmtQuarterPct : [];
+    const qPatch = (q) => (v) => { const nx = [0, 1, 2, 3].map((j) => (j === q ? (v == null ? null : v / 100) : (mq[j] ?? null))); return { mgmtQuarterPct: nx.some((x) => x != null) ? nx : null }; };
+    const choices = feeQuarterChoices(inp, line);
     return {
-      title: `6112 Management fee — % of the prior month's income. Type a quarter's return (annualized): the fee moves to that return's tier on the template's fee matrix${mx ? ` (${mx})` : ' (none on the linked template)'} the month after the quarter ends (Q2's return sets the fee from its 7th month). The first three months stay at the fee %; a Q4 return is next year's. Blank = the fee %.`,
-      summary: `${pct(inp.mgmtPct || 0)}%${mr.some((v) => v != null) ? ` · returns ${[0, 1, 2, 3].map((q) => (mr[q] == null ? '—' : `${+(mr[q] * 100).toFixed(1)}%`)).join(' / ')}` : ' · returns'}`,
+      title: `6112 Management fee — % of the prior month's income. Pick a quarter's fee to set it outright for that quarter's months. Or type a quarter's return (annualized): the fee moves to that return's tier on the template's fee matrix${mx ? ` (${mx})` : ' (none on the linked template)'} the month after the quarter ends (Q2's return sets the fee from its 7th month). The first three months stay at the fee %; a Q4 return is next year's. Blank = the fee %.`,
+      summary: `${pct(inp.mgmtPct || 0)}%${mq.some((v) => v != null) ? ` · by quarter ${[0, 1, 2, 3].map((q) => (mq[q] == null ? 'auto' : `${+(mq[q] * 100).toFixed(2)}%`)).join(' / ')}` : ''}${mr.some((v) => v != null) ? ` · returns ${[0, 1, 2, 3].map((q) => (mr[q] == null ? '—' : `${+(mr[q] * 100).toFixed(1)}%`)).join(' / ')}` : ' · returns'}`,
       multi: [
-        { k: 'mgmtPct', short: 'Fee %', unit: '%', label: 'Of the prior month\'s income; any quarter left blank', value: pct(inp.mgmtPct || 0), patch: (v) => ({ mgmtPct: v / 100 }) },
+        { k: 'mgmtPct', short: 'Fee %', unit: '%', label: 'Of the prior month\'s income; any quarter left on Auto', value: pct(inp.mgmtPct || 0), patch: (v) => ({ mgmtPct: v / 100 }) },
+        ...[0, 1, 2, 3].map((q) => ({ k: `qfee${q}`, short: `${ql[q]} fee`, blank: true, options: choices(q),
+          label: `The fee billed in ${ql[q]}. Auto = the fee %, the first-year rate or a return's tier below; a picked % wins over all of them`,
+          value: mq[q] == null ? '' : +(mq[q] * 100).toFixed(2), patch: qPatch(q) })),
         ...[0, 1, 2, 3].map((q) => ({ k: `ret${q}`, short: `${ql[q]} return`, unit: '%', blank: true,
           label: `Annualized. Blank = the fee %${proj && proj[q] != null ? `. The budget projects ${(proj[q] * 100).toFixed(1)}%` : ''}`,
           value: mr[q] == null ? '' : +(mr[q] * 100).toFixed(2), patch: retPatch(q) })),
@@ -4158,7 +4185,9 @@ function defaultsInUse(bv) {
     if (tier != null && Math.abs(tier - fee) > 0.0005) tierWarn = `the template's tier table reads ${pc(tier, 0)} at ${pc(coc, 1)} cash-on-cash — verify`;
   }
   const fy = ((lines.get('6112') || {}).driver || {}).firstYear;
-  add('fee', 'Management fee', fy ? `${pc(fy.pct, 2)} for the first 12 months of ownership (income through ${fy.through}), then ${pc(fee, 2)} — on prior-month income` : `${pc(fee, 2)} of prior-month income, flat all year`, !(inp.mgmtFirstYear), tierWarn);
+  const fdr = (lines.get('6112') || {}).driver || {};
+  const qPick = Array.isArray(fdr.picked) && fdr.picked.some((v) => v != null) && Array.isArray(fdr.rates) ? quarterLabels().map((ql, q) => `${ql} ${pc(fdr.rates[q * 3], 2)}${fdr.picked[q] != null ? '' : ' (auto)'}`).join(', ') : '';
+  add('fee', 'Management fee', qPick ? `set by quarter: ${qPick} — on prior-month income` : fy ? `${pc(fy.pct, 2)} for the first 12 months of ownership (income through ${fy.through}), then ${pc(fee, 2)} — on prior-month income` : `${pc(fee, 2)} of prior-month income, flat all year`, !(inp.mgmtFirstYear) && !qPick, tierWarn);
   // corporate rates
   const cd = corpDefaults(bv.budget.year), cr = inp.corpRates || {};
   add('corp', 'Corporate rates', `insurance $${(cr[6108] || cd[6108]).perUnitYr}/unit · 6310 $${(cr[6310] || cd[6310]).perUnitYr}/unit + $${(cr[6310] || cd[6310]).flatMo}/mo · legal $${(cr[6320] || cd[6320]).perUnitYr} · marketing $${(cr[6560] || cd[6560]).perUnitYr}`, !Object.keys(cr).length,
@@ -7997,6 +8026,12 @@ function annualInputsHtml(inp) {
       return f('Returns by quarter % (annualized)', `<span class="row" style="gap:4px; flex-wrap:nowrap">${[0, 1, 2, 3].map((q) => `<input id="in-mret${q}" value="${mr[q] == null ? '' : +(mr[q] * 100).toFixed(2)}" placeholder="${esc(ql[q])}" title="${esc(`${ql[q]} return, annualized${proj && proj[q] != null ? ` · the budget projects ${(proj[q] * 100).toFixed(1)}%` : ''}`)}" style="width:58px">`).join('')}</span>`,
         `Each typed return sets the fee's tier on the template's fee matrix${mx ? `: ${mx}` : ' (none on the linked template: the fee % stays)'}, starting the month after that quarter ends (Q1's from the 4th month, Q2's from the 7th, Q3's from the 10th; Q4's is next year's). Blank = the Mgmt fee %.${proj ? ` The budget projects ${proj.map((v, q) => `${ql[q]} ${(v * 100).toFixed(1)}%`).join(', ')}.` : ''}`, 'wide');
     })(),
+    (() => {
+      const mq = Array.isArray(inp.mgmtQuarterPct) ? inp.mgmtQuarterPct : [];
+      const ql = quarterLabels(), ch = feeQuarterChoices(inp, (S.bv.lines || []).find((x) => x.gl_code === '6112'));
+      return f('Fee by quarter', `<span class="row" style="gap:4px; flex-wrap:nowrap">${[0, 1, 2, 3].map((q) => `<select id="in-mq${q}" title="${esc(`The fee billed in ${ql[q]}`)}">${ch(q).map(([v, l]) => `<option value="${v}" ${String(v) === String(mq[q] == null ? '' : +(mq[q] * 100).toFixed(2)) ? 'selected' : ''}>${esc(`${ql[q]}: ${l}`)}</option>`).join('')}</select>`).join('')}</span>`,
+        'The fee billed in each quarter\'s own months. Auto = the Mgmt fee %, the first-year rate, or a typed return\'s tier; a picked % wins over all of them.', 'wide');
+    })(),
     f('First-year fee %', `<input id="in-mgmt1" value="${fyPct != null && fyPct > 0 ? +(fyPct * 100).toFixed(2) : ''}" placeholder="none" style="width:70px">`, `The first 12 months of ownership (from Ownership began) bill at this rate, then the Mgmt fee %. Blank = none.${acq.firstYearPct != null ? ' On file from the acquisition budget: ' + (acq.firstYearPct * 100).toFixed(2) + '%.' : ''}`),
     debtSched ? `<div class="fld"><label>Debt</label><span class="muted" style="font-size:11.5px">Yardi amortization schedule (${esc((tpl.debt.loans || []).join(', '))}: interest ${money(tpl.debt.interest.reduce((a, b) => a + b, 0))}/yr)</span></div>`
       : f('Loan $', `<input id="in-loan" value="${inp.loan ?? 0}" style="width:110px">`, 'No amortization schedule on file: interest = loan × rate.') + f('Rate %', `<input id="in-rate" value="${((inp.rate || 0) * 100).toFixed(2)}" style="width:70px">`),
@@ -8177,6 +8212,11 @@ async function applyAnnualInputs(b, el) {
     vacancyPct: parse12(q('#in-vac').value, cur.vacancyPct || Array(12).fill(0.05)),
     vacancyExpWeight: q('#in-vacw') ? Math.min(1, Math.max(0, num('#in-vacw', 100) / 100)) : (cur.vacancyExpWeight ?? 1),
     mgmtPct: num('#in-mgmt') / 100,
+    mgmtQuarterPct: (() => {
+      if (!q('#in-mq0')) return cur.mgmtQuarterPct ?? null;
+      const r = [0, 1, 2, 3].map((i) => { const v = parseFloat(q(`#in-mq${i}`).value); return Number.isFinite(v) ? v / 100 : null; });
+      return r.some((v) => v != null) ? r : null;
+    })(),
     mgmtReturns: (() => {
       if (!q('#in-mret0')) return cur.mgmtReturns ?? null;
       const r = [0, 1, 2, 3].map((i) => { const t = String(q(`#in-mret${i}`).value || '').trim().replace(/[%,]/g, ''); const v = parseFloat(t); return t === '' || !Number.isFinite(v) ? null : v / 100; });

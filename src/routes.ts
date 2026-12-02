@@ -3702,7 +3702,7 @@ const summaryEmailRoute = h(async (req, res) => {
     t12Mon: mon, t12: s.t12, t4: s.t4, bud: s.bud, coc: k.coc,
     fy: s.cyBudgetNoi != null ? { year: year - 1, noi: s.cyBudgetNoi } : null,
     dist: distQ,
-    fee: { pct: Number(inputs.mgmtPct || feeD.pct || 0), byQuarter: Array.isArray(feeD.byQuarter) ? feeD.byQuarter : null },
+    fee: { pct: Number(inputs.mgmtPct || feeD.pct || 0), byQuarter: Array.isArray(feeD.byQuarter) ? feeD.byQuarter : null, picked: Array.isArray(feeD.picked) ? feeD.picked : null, rates: Array.isArray(feeD.rates) ? feeD.rates.map(Number) : null },
     sp, taxBasis, sender: sender ? { name: sender.name, title: sender.title, email: sender.email } : null,
     // every guidance line item, as the budget's Guidance panel shows it (Troy 2026-11-30: "touch on all of the guidance
     // line items in the email to Andy")

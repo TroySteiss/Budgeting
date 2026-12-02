@@ -3046,10 +3046,15 @@ export function generateAnnualLines(coaList: CoaAccount[], inputs: BudgetInputs,
        sets next year's first quarter, so it does not move this budget. A blank quarter keeps the fee %. */
     const regular = byQ ? Array.from({ length: 12 }, (_, i) => (i < 3 ? feePct : byQ[Math.floor(i / 3) - 1]?.pct ?? feePct)) as Months : feePct;
     const fr = mgmtFeeRates(inputs.year, startMonth, regular, fy);
-    mk('6112', basis.map((v, i) => Math.round(v * fr.rates[i])) as Months, { method: 'mgmtPct', pct: feePct, priorMonth: true, ...(extra ? { feeExtra: extra, feeExtraFrom: feeExtraFrom } : {}), ...(fr.firstMonths ? { firstYear: { pct: fy.pct, months: fr.firstMonths, through: fr.through } } : {}),
+    // the fee picked for a quarter (Troy 2026-12-02) bills that quarter's own three months, over the automatic rate
+    const picked = Array.isArray(inputs.mgmtQuarterPct) ? [0, 1, 2, 3].map((q) => { const v = Number(inputs.mgmtQuarterPct![q]); return inputs.mgmtQuarterPct![q] == null || !Number.isFinite(v) || v < 0 ? null : v; }) : null;
+    const anyPick = !!picked && picked.some((v) => v != null);
+    const rates = (anyPick ? fr.rates.map((r, i) => picked![Math.floor(i / 3)] ?? r) : fr.rates) as Months;
+    mk('6112', basis.map((v, i) => Math.round(v * rates[i])) as Months, { method: 'mgmtPct', pct: feePct, priorMonth: true, ...(extra ? { feeExtra: extra, feeExtraFrom: feeExtraFrom } : {}), ...(fr.firstMonths ? { firstYear: { pct: fy.pct, months: fr.firstMonths, through: fr.through } } : {}),
       ...(byQ ? { byQuarter: byQ, ...(byQ.some((q) => q && q.pct == null) ? { noMatrix: true } : {}) } : {}),
       // each month's rate when they differ (quarterly returns, the first year): the workbook export writes it per month
-      ...(byQ || fr.firstMonths ? { rates: fr.rates } : {}) } as any);
+      ...(anyPick ? { picked, autoRates: fr.rates } : {}),
+      ...(byQ || fr.firstMonths || anyPick ? { rates } : {}) } as any);
   };
   if (isSet('6112')) {
     // a shape chosen on the row: already built above

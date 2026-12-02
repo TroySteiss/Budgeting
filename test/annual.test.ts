@@ -3209,6 +3209,27 @@ describe('management fee by quarterly return (Troy 2026-11-19)', () => {
     expect(sum(l.months)).toBeCloseTo(sum(run({}).months), 2);
     expect((l.driver as any).noMatrix).toBe(true);
   });
+  it("the fee picked for a quarter (Troy 2026-12-02) bills that quarter's own months and wins over first year and returns", () => {
+    const base = run({});
+    // FHND: 3% Jan-Jun, 4% Jul-Dec, picked outright
+    const l = run({ mgmtQuarterPct: [0.03, 0.03, 0.04, 0.04] });
+    const rates = (l.driver as any).rates as number[];
+    expect(rates).toEqual([0.03, 0.03, 0.03, 0.03, 0.03, 0.03, 0.04, 0.04, 0.04, 0.04, 0.04, 0.04]);
+    for (const i of [0, 4]) expect(Math.abs(l.months[i] - base.months[i] * 0.75)).toBeLessThanOrEqual(1);
+    expect(l.months[8]).toBe(base.months[8]);
+    expect((l.driver as any).picked).toEqual([0.03, 0.03, 0.04, 0.04]);
+    // a picked quarter beats a return's tier and the first-year rate; an Auto quarter keeps them
+    const mix = run({ mgmtQuarterPct: [null, 0.035, null, null], mgmtReturns: [0.16, 0.16, 0.16, 0.16], mgmtFirstYear: { pct: 0.03, start: '2025-03' } });
+    const mr = (mix.driver as any).rates as number[];
+    expect(mr.slice(0, 3)).toEqual([0.03, 0.03, 0.03]);           // Auto: the first year (owned from Mar 2025: income through Feb 2026)
+    expect(mr.slice(3, 6)).toEqual([0.035, 0.035, 0.035]);        // picked
+    expect(mr.slice(6, 9)).toEqual([0.05, 0.05, 0.05]);           // Auto: Q2's 16% return → 5%
+    expect((mix.driver as any).autoRates.slice(3, 6)).toEqual([0.05, 0.05, 0.05]);   // what Auto would have been: Q1's return tier
+    // nothing picked: no marker, same months
+    const none = run({ mgmtQuarterPct: [null, null, null, null] });
+    expect((none.driver as any).picked).toBeUndefined();
+    expect(none.months).toEqual(base.months);
+  });
 });
 
 /* ---------------------------------------------------------------------------------------------------------------

@@ -32,6 +32,12 @@ describe('budget summary email (Riley\'s template)', () => {
     expect(m.text).not.toContain('accretion');
     expect(m.text).toContain('Attached please find the 2027 budget analysis for South Pointe in Minot.');
   });
+  it('a fee picked by quarter says so, quarter by quarter', () => {
+    const rates = [0.03, 0.03, 0.03, 0.03, 0.03, 0.03, 0.04, 0.04, 0.04, 0.04, 0.04, 0.04];
+    const m = budgetEmail({ ...base, fee: { pct: 0.04, picked: [0.03, 0.03, 0.04, 0.04], rates } });
+    expect(m.text).toContain('with the fee set by quarter (Q1 3%, Q2 3%, Q3 4%, Q4 4%)');
+    expect(m.text).not.toContain('for all of 2027');
+  });
   it('the adjusted NOI and expense growth tie to the Summary boxes, NOI to two decimals as the box shows it', () => {
     // the box: ((E26 + (E13-C13 + E14-C14)) - C26) / C26 = (628000 + 3000 + 5720 - 600000) / 600000
     expect(noiGrowthExTaxFee(bud, t12)).toBeCloseTo(0.0612, 10);
