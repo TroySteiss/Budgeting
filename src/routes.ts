@@ -630,20 +630,43 @@ router.post('/uploads/apply', h(async (req, res) => {
   )).rows[0].id;
 
   if (kind === 'month_actuals') {
-    // payload = the parsed comparison; mappings = { properties: [codes], budgets: [ids] } picked in the preview
+    /* THE REVIEW'S ACTIONS (Troy 2026-12-02: "Prior to applying those actuals, I should have some form of a review, as
+       well as a set of actions … apply changes, hold, import no recalculation, and no import"). payload = the parsed
+       comparison; mappings = { actions: { code: 'apply'|'import'|'hold'|'skip' }, budgets: [ids to rebuild], holdId? }.
+       apply  = save the month; rebuild the budgets ticked (a save point first); the property's other budgets keep their T12
+       import = save the month; every budget of the property keeps the T12 it had (pinned to that end — switch it to Latest
+                in its data sources to take the month); nothing is recalculated
+       hold   = nothing saved; the month is kept on the Data page to review again
+       skip   = nothing saved */
     const p = payload as ComparisonActualsParsed;
     if (!p || !Array.isArray(p.rows) || !(p.calMonth >= 1 && p.calMonth <= 12) || !(p.calYear > 2000)) return res.status(400).json({ error: 'No month to apply' });
     const coa = await loadCoa();
     const detail = new Set(coa.filter((a) => a.kind === 'detail').map((a) => a.code));
-    const want = new Set(((mappings?.properties || []) as any[]).map((c) => String(c).toLowerCase()));
+    const actions: Record<string, string> = Object.fromEntries(Object.entries((mappings?.actions || {}) as Record<string, string>).map(([k, v]) => [String(k).toLowerCase(), String(v)]));
+    const tick = new Set(((mappings?.budgets || []) as any[]).map(Number).filter(Boolean));
     const known = new Set((await query('select code from properties')).rows.map((r: any) => r.code));
     const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
     const period = `${MON[p.calMonth - 1]} ${p.calYear}`;
+    const ym = (k: number) => `${Math.floor(k / 12)}-${String((k % 12) + 1).padStart(2, '0')}`;
+    const codes = p.properties.map((c) => c.toLowerCase()).filter((c) => known.has(c));
     const saved: { code: string; stmtId: number; replaced: number; rows: number }[] = [];
-    for (const code of p.properties.map((c) => c.toLowerCase())) {
-      if (!want.has(code) || !known.has(code)) continue;
+    const rebuilt: { id: number; code: string; t12: string | null }[] = [];
+    const pinned: { id: number; code: string; through: string }[] = [];
+    const held: string[] = [];
+    for (const code of codes) {
+      const act = actions[code] || 'skip';
+      if (act === 'hold') { held.push(code); continue; }
+      if (act !== 'apply' && act !== 'import') continue;
       const { stmt, kept } = monthStatement(p.rows, code, p.calYear, p.calMonth, detail);
       if (!kept) continue;
+      // each annual budget's T12 end BEFORE the month goes in — what a budget that is not rebuilt keeps
+      const bs = (await query(`select id, py_stmt_id, inputs from budgets where property_code=$1 and (budget_type='annual' or inputs->>'mode'='annual')`, [code])).rows as any[];
+      const before = new Map<number, string | null>();
+      for (const b of bs) {
+        const sa = b.py_stmt_id ? (await query('select data from stmt_snapshots where id=$1', [b.py_stmt_id])).rows[0]?.data : null;
+        const w = sa ? await composeT12(code, b.py_stmt_id, sa, undefined, 0, monthKey(b.inputs?.t12Through)) : null;
+        before.set(b.id, w && w.lastYear ? ym(w.lastYear * 12 + w.lastMonth - 1) : null);
+      }
       // the same month dropped in before is REPLACED (a re-published month); other statements stay as they were
       const del = await query(`delete from stmt_snapshots where property_code=$1 and kind='actual' and data->>'source'='month'
         and (data->'monthCal'->>0)::int=$2 and (data->'monthYear'->>0)::int=$3`, [code, p.calMonth, p.calYear]);
@@ -652,21 +675,42 @@ router.post('/uploads/apply', h(async (req, res) => {
         [code, uploadId, 'actual', `${filename || 'Property Comparison'} — ${period} actuals`, period, p.book || '', JSON.stringify(stmt)]
       )).rows[0].id;
       saved.push({ code, stmtId: id, replaced: del.rowCount || 0, rows: kept });
+      for (const b of bs) {
+        if (act === 'apply' && tick.has(Number(b.id))) {
+          let lb = await loadBudget(b.id);
+          if (!lb) continue;
+          await captureSnapshot(lb, `Before ${period} actuals`, user);
+          // ticked under Apply = take the new month: a pinned T12 end goes back to following the latest
+          if (lb.budget.inputs?.t12Through) {
+            const { t12Through: _t, ...rest } = lb.budget.inputs;
+            await query('update budgets set inputs=$2 where id=$1', [b.id, JSON.stringify(rest)]);
+            logChange(user, 'T12 end back to latest', { from: _t, month: period }, b.id);
+            lb = (await loadBudget(b.id))!;
+          }
+          const built = buildLines(lb, lb.budget.inputs, lb.lines);
+          await saveLines(b.id, built.lines, true);
+          await query('update budgets set updated_at=now() where id=$1', [b.id]);
+          rebuilt.push({ id: b.id, code, t12: lb.t12Basis?.used || null });
+          continue;
+        }
+        // not rebuilt: it keeps the T12 it had. Already pinned = nothing to do; following the latest = pinned to the
+        // end it had, so neither the screen nor its next edit takes the new month until it is switched to Latest
+        const end = before.get(b.id);
+        if (!end || b.inputs?.t12Through || (monthKey(end) ?? 0) >= p.calYear * 12 + p.calMonth - 1) continue;
+        await query('update budgets set inputs=$2, updated_at=now() where id=$1', [b.id, JSON.stringify({ ...(b.inputs || {}), t12Through: end })]);
+        logChange(user, 'T12 end kept', { through: end, month: period }, b.id);
+        pinned.push({ id: b.id, code, through: end });
+      }
     }
-    // regenerate the budgets picked in the preview on the new T12 (a save point first; overrides kept)
-    const savedCodes = new Set(saved.map((s) => s.code));
-    const rebuilt: { id: number; code: string; t12: string | null }[] = [];
-    for (const bid of ((mappings?.budgets || []) as any[]).map(Number).filter(Boolean)) {
-      const lb = await loadBudget(bid);
-      if (!lb || !lb.annual || !savedCodes.has(String(lb.budget.property_code).toLowerCase())) continue;
-      await captureSnapshot(lb, `Before ${period} actuals`, user);
-      const built = buildLines(lb, lb.budget.inputs, lb.lines);
-      await saveLines(bid, built.lines, true);
-      await query('update budgets set updated_at=now() where id=$1', [bid]);
-      rebuilt.push({ id: bid, code: String(lb.budget.property_code), t12: lb.t12Basis?.used || null });
+    // held months wait on the Data page; a review opened from a hold replaces that hold
+    let holdId: number | null = null;
+    if (held.length) {
+      holdId = (await query('insert into uploads(kind, filename, uploaded_by, payload) values($1,$2,$3,$4) returning id',
+        ['month_actuals_hold', filename || '', user, JSON.stringify({ comparison: p, codes: held, period })])).rows[0].id;
     }
-    logChange(user, 'month actuals', { filename, period, saved: saved.map((s) => s.code), rebuilt: rebuilt.map((b) => b.id) });
-    return res.json({ ok: true, uploadId, period, saved, rebuilt });
+    if (mappings?.holdId) await query(`delete from uploads where id=$1 and kind='month_actuals_hold'`, [Number(mappings.holdId)]);
+    logChange(user, 'month actuals', { filename, period, actions, saved: saved.map((x) => x.code), rebuilt: rebuilt.map((b) => b.id), pinned: pinned.map((b) => b.id), held });
+    return res.json({ ok: true, uploadId, period, saved, rebuilt, pinned, held, holdId });
   }
   if (kind === 'review_apply') {
     // saved as the upload itself (payload.rows); applying works off the newest one, from the Data page
@@ -945,7 +989,10 @@ const acqPlanOn = (inputs: any, y1Plan: LoadedBudget['y1Plan'] | null): boolean 
     statement for annual budgets. */
 const refOf = (lb: LoadedBudget): UwSnapshotData | null => (lb.annual ? lb.ref : lb.uw);
 
-export async function loadBudget(id: number): Promise<LoadedBudget | null> {
+/** `opts.extraActual`: a statement composed in front of the ones on file (the month-actuals review's dry run — the
+    budget as it would load once that month is in; nothing is saved). */
+export async function loadBudget(id: number, opts: { extraActual?: StmtData | null; latest?: boolean } = {}): Promise<LoadedBudget | null> {
+  const XA = opts.extraActual || null;
   const budget = (await query('select * from budgets where id=$1', [id])).rows[0];
   if (!budget) return null;
   // contracts come from the register (migration 019, Troy 2026-11-17), not the budget's own copy
@@ -1191,12 +1238,12 @@ export async function loadBudget(id: number): Promise<LoadedBudget | null> {
     // the trailing-12 window is composed across every actual statement on file
     // for the property (the linked one wins): a Jan–Dec export in November
     // carries empty Nov–Dec, and those come from last year's statement
-    const t12Latest = stmtActual ? await composeT12(budget.property_code, budget.py_stmt_id, stmtActual, budget.inputs?.startupExclude) : null;
+    const t12Latest = stmtActual ? await composeT12(budget.property_code, budget.py_stmt_id, stmtActual, budget.inputs?.startupExclude, 0, null, XA) : null;
     // the budget's chosen T12 end (inputs.t12Through, Troy 2026-12-02); unset = the latest posted month
-    const thr = monthKey(budget.inputs?.t12Through);
+    const thr = opts.latest ? null : monthKey(budget.inputs?.t12Through);   // opts.latest: as if following the latest (the review's dry run)
     const latestKey = t12Latest && t12Latest.lastYear ? t12Latest.lastYear * 12 + t12Latest.lastMonth - 1 : null;
     const pinned = thr != null && latestKey != null && thr < latestKey;
-    const t12 = pinned && stmtActual ? (await composeT12(budget.property_code, budget.py_stmt_id, stmtActual, budget.inputs?.startupExclude, 0, thr)) || t12Latest : t12Latest;
+    const t12 = pinned && stmtActual ? (await composeT12(budget.property_code, budget.py_stmt_id, stmtActual, budget.inputs?.startupExclude, 0, thr, XA)) || t12Latest : t12Latest;
     if (latestKey != null) {
       // the ends a budget can pick: the latest, and each of the three before it whose whole window is on file
       const ym = (k: number) => `${Math.floor(k / 12)}-${String((k % 12) + 1).padStart(2, '0')}`;
@@ -1209,7 +1256,7 @@ export async function loadBudget(id: number): Promise<LoadedBudget | null> {
         if (!ends.some((x) => x.ym === e)) ends.push({ ym: e, period: w.period, latest, missing: (w.missing || []).length });
       };
       add(t12Latest, true);
-      for (const back of [1, 2, 3]) add(await composeT12(budget.property_code, budget.py_stmt_id, stmtActual!, budget.inputs?.startupExclude, 0, latestKey - back), false);
+      for (const back of [1, 2, 3]) add(await composeT12(budget.property_code, budget.py_stmt_id, stmtActual!, budget.inputs?.startupExclude, 0, latestKey - back, XA), false);
       if (pinned) add(t12, false);
       ends.sort((a, b) => (a.ym < b.ym ? 1 : -1));
       const usedYm = t12 && t12.lastYear ? ym(t12.lastYear * 12 + t12.lastMonth - 1) : null;
@@ -1237,7 +1284,7 @@ export async function loadBudget(id: number): Promise<LoadedBudget | null> {
       // the trend columns stay on the LATEST posted month whatever T12 end the budget picked
       const tl = t12Latest || t12;
       for (const back of [2, 1, 0]) {
-        const w = back === 0 ? tl : await composeT12(budget.property_code, budget.py_stmt_id, stmtActual, budget.inputs?.startupExclude, back);
+        const w = back === 0 ? tl : await composeT12(budget.property_code, budget.py_stmt_id, stmtActual, budget.inputs?.startupExclude, back, null, XA);
         const end = (tl.lastYear * 12 + (tl.lastMonth - 1)) - back;
         const label = `${['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][((end % 12) + 12) % 12]}.`;
         noiTrend.push({ back, label, noi: w ? r2(refColumn(w.cal).totals['7280'] || 0) : null });
@@ -1246,7 +1293,7 @@ export async function loadBudget(id: number): Promise<LoadedBudget | null> {
       // prior-year T12s dropped in on the Data page: the same window one, two, three years back,
       // only where every month is on file (no gaps filled in)
       for (const back of [12, 24, 36]) {
-        const w = await composeT12(budget.property_code, budget.py_stmt_id, stmtActual, 0, back, pinned ? thr : null);
+        const w = await composeT12(budget.property_code, budget.py_stmt_id, stmtActual, 0, back, pinned ? thr : null, XA);
         if (!w || (w.missing || []).length || (w.dead || []).length) continue;
         const end = (t12.lastYear * 12 + (t12.lastMonth - 1)) - back;
         const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -2112,44 +2159,83 @@ async function companionT12Noi(code: string | null | undefined): Promise<{ amoun
   } catch { return null; }
 }
 
-/** The Data page's preview of a one-month Property Comparison: per property in the file, whether the tool knows it,
-    the rows kept, whether the month is already on file (and from where), and its annual budgets with their T12 end now
-    and after. Budgets default to picked when they are for a later year and not yet Submitted / Approved. */
-async function monthActualsPreview(p: ComparisonActualsParsed) {
+/** THE MONTH-ACTUALS REVIEW (Troy 2026-12-02): per property in the file — the month's income / expense / NOI, the same
+    month a year earlier that it pushes out of the T12, the T12 before → after, and per annual budget a DRY RUN: the budget
+    loaded with the month in front of its statements and rebuilt, nothing saved — its income / expense / NOI now → after.
+    The default action: Apply when a budget would be rebuilt (a later year, not Submitted / Approved, no gap in the new
+    T12), Import (no recalculation) when the property has no such budget, No import when the tool does not know it. */
+async function monthActualsPreview(p: ComparisonActualsParsed, only?: string[] | null) {
   const coa = await loadCoa();
   const detail = new Set(coa.filter((a) => a.kind === 'detail').map((a) => a.code));
   const key = p.calYear * 12 + p.calMonth - 1;
-  const ym = (k: number) => `${Math.floor(k / 12)}-${String((k % 12) + 1).padStart(2, '0')}`;
+  const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
   const props = new Map((await query('select code, name from properties')).rows.map((r: any) => [r.code, r.name]));
-  const total = (gl: string, code: string) => r2(Number(p.rows.find((r) => r.gl === gl)?.actual?.[code]) || 0);
+  const rowOf = (gl: string, code: string) => r2(Number(p.rows.find((r) => r.gl === gl)?.actual?.[code]) || 0);
+  const t12Of = (lb: LoadedBudget | null) => { const r = lb?.refs.find((x) => x.key === 'actual'); return r ? { period: r.period, income: r2(r.totals['5500'] || 0), expense: r2(r.totals['7279'] || 0), noi: r2(r.totals['7280'] || 0) } : null; };
+  const kOf = (lb: LoadedBudget, lines: BudgetLine[]) => { const k = kpis(new Map(lines.map((l) => [l.gl_code, l.months])), Number(lb.budget.inputs?.capital) || 0); return { income: r2(k.income), expense: r2(k.expense), noi: r2(k.noi) }; };
   const out: any[] = [];
   for (const code0 of p.properties) {
     const code = code0.toLowerCase();
+    if (only && !only.includes(code)) continue;
     const { stmt: mst, kept, outside } = monthStatement(p.rows, code, p.calYear, p.calMonth, detail);
-    const row: any = { code, name: props.get(code) || null, known: props.has(code), rows: kept, outside, gpr: total('4994', code), noi: total('7280', code), budgets: [] as any[], onFile: null as string | null };
-    if (row.known) {
+    const row: any = { code, name: props.get(code) || null, known: props.has(code), rows: kept, outside,
+      month: { income: rowOf('5500', code), expense: rowOf('7279', code), noi: rowOf('7280', code), gpr: rowOf('4994', code) },
+      yearAgo: null as any, t12: null as any, budgets: [] as any[], onFile: null as string | null, action: 'skip' };
+    if (row.known && kept) {
       const st = (await query(`select id, period, label, data from stmt_snapshots where property_code=$1 and kind='actual' order by created_at desc`, [code])).rows as any[];
       const hit = st.find((s) => (s.data?.monthCal || []).some((m: number, i: number) => (s.data.monthYear?.[i] || 0) * 12 + m - 1 === key && (s.data.rows || []).some((r: any) => Number(r.months?.[i]) || 0)));
       row.onFile = hit ? (hit.data?.source === 'month' ? 'dropped in before — replaced' : `in ${hit.period || hit.label} — this file wins the month`) : null;
-      const bs = (await query(`select id, year, label, status, py_stmt_id, inputs->>'t12Through' as thr from budgets
-        where property_code=$1 and (budget_type='annual' or inputs->>'mode'='annual') order by year desc, id`, [code])).rows as any[];
-      for (const b of bs) {
-        const sa = b.py_stmt_id ? (await query('select data from stmt_snapshots where id=$1', [b.py_stmt_id])).rows[0]?.data : null;
-        const thr = monthKey(b.thr);
-        const now = sa ? await composeT12(code, b.py_stmt_id, sa, undefined, 0, thr) : null;
-        const after = sa ? await composeT12(code, b.py_stmt_id, sa, undefined, 0, thr, mst) : null;
-        const end = (w: typeof now) => (w && w.lastYear ? ym(w.lastYear * 12 + w.lastMonth - 1) : null);
-        // the months the new window has no statement for (history on file stops short of the month before)
-        const gaps = after ? (after.missing || []) : [];
-        row.budgets.push({ id: b.id, year: b.year, label: b.label, status: b.status || 'draft', linked: !!sa,
-          t12Now: end(now), t12After: end(after), pinned: thr != null, gaps,
-          pick: !!sa && !gaps.length && Number(b.year) > p.calYear && !['submitted', 'approved'].includes(b.status) });
+      const bs = (await query(`select id from budgets where property_code=$1 and (budget_type='annual' or inputs->>'mode'='annual') order by year desc, id`, [code])).rows as any[];
+      for (const { id } of bs) {
+        const lb0 = await loadBudget(id);
+        if (!lb0) continue;
+        const b = lb0.budget;
+        const linked = !!lb0.stmtActual;
+        // ticked under Apply = rebuilt on the new month, so a pinned budget is dry-run as following the latest
+        const lb1 = linked ? await loadBudget(id, { extraActual: mst, latest: true }) : null;
+        const t0 = t12Of(lb0), t1 = t12Of(lb1);
+        // the property's T12 and the month a year earlier, from the first budget that has one
+        if (!row.t12 && t0 && t1) {
+          row.t12 = { before: t0, after: t1 };
+          const e = lb0.t12End;
+          if (e && lb0.actualCal && (e.year * 12 + e.month - 1) - 11 === key - 12) {
+            const ru = rollup(new Map(Object.entries(lb0.actualCal)));
+            const m = (gl: string) => r2((ru.get(gl) || zero12())[p.calMonth - 1] || 0);
+            row.yearAgo = { label: `${MON[p.calMonth - 1]} ${p.calYear - 1}`, income: m('5500'), expense: m('7279'), noi: m('7280') };
+          }
+        }
+        const gaps = lb1 ? lb1.t12Missing || [] : [];
+        const pinned = !!b.inputs?.t12Through;
+        const now = kOf(lb0, lb0.lines);
+        const after = lb1 ? kOf(lb1, buildLines(lb1, lb1.budget.inputs, lb1.lines).lines) : null;
+        row.budgets.push({ id, year: b.year, label: b.label, status: b.status || 'draft', linked, pinned, gaps,
+          t12Now: lb0.t12Basis?.used || null, t12After: lb1?.t12Basis?.used || null, now, after,
+          pick: linked && !gaps.length && !pinned && Number(b.year) > p.calYear && !['submitted', 'approved'].includes(b.status) });
       }
+      row.action = row.budgets.some((b: any) => b.pick) ? 'apply' : 'import';
     }
     out.push(row);
   }
   return { label: p.label, period: p.period, book: p.book, calYear: p.calYear, calMonth: p.calMonth, properties: out };
 }
+
+/* Held month actuals (the review's Hold): kept as uploads of kind month_actuals_hold until reviewed again or discarded. */
+router.get('/month-actuals/held', h(async (_req, res) => {
+  const rows = (await query(`select id, filename, uploaded_at, uploaded_by, payload->>'period' as period, payload->'codes' as codes from uploads where kind='month_actuals_hold' order by uploaded_at desc`)).rows;
+  res.json({ held: rows.map((r: any) => ({ id: r.id, filename: r.filename, period: r.period, codes: r.codes || [], at: r.uploaded_at, by: r.uploaded_by })) });
+}));
+router.post('/month-actuals/held/:id/review', h(async (req, res) => {
+  const r = (await query(`select id, filename, payload from uploads where id=$1 and kind='month_actuals_hold'`, [Number(req.params.id)])).rows[0];
+  if (!r) return res.status(404).json({ error: 'That held month is gone (reviewed or discarded)' });
+  const p = r.payload.comparison as ComparisonActualsParsed;
+  res.json({ kind: 'month_actuals', filename: r.filename, holdId: r.id, month: await monthActualsPreview(p, r.payload.codes || []), comparison: p });
+}));
+router.delete('/month-actuals/held/:id', h(async (req, res) => {
+  await query(`delete from uploads where id=$1 and kind='month_actuals_hold'`, [Number(req.params.id)]);
+  logChange(req.session.username || '', 'discard held month actuals', { id: Number(req.params.id) });
+  res.json({ ok: true });
+}));
+
 interface T12Basis { through: string | null; used: string | null; latest: string; ends: { ym: string; period: string; latest: boolean; missing: number }[] }
 /* The trailing-12 composed over every actual statement on file for the property. Precedence where two cover a month:
    a month dropped in from a one-month Property Comparison (data.source 'month', newest first — the published month

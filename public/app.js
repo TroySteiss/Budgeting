@@ -1141,6 +1141,7 @@ function renderUploads(el) {
       ${u.msg ? `<div class="ok">${esc(u.msg)}</div>` : ''}
       <div id="up-preview"></div>
     </div>
+    ${monthHeldHtml()}
     ${reviewStoredHtml()}
     <div class="card">
       <h2>On file</h2>
@@ -1195,6 +1196,7 @@ function renderUploads(el) {
   if (clearBtn) clearBtn.addEventListener('click', () => { u.files = []; u.parsed = null; u.err = ''; u.msg = ''; render(); });
   if (u.parsed) renderUploadPreview(el.querySelector('#up-preview'), u.parsed);
   wireDataOnFile(el);
+  wireMonthHeld(el);
   { const b = el.querySelector('#rv-open'); if (b) b.addEventListener('click', () => openReviewApply()); }
   { const b = el.querySelector('#rv-refile'); if (b) b.addEventListener('click', async () => {
     if (!confirm('Move what the review workbook already put in as REVIEW lines (set / at-least / add rows) under Contracts & known costs on every budget it went into? Each line is rebuilt from its contracts; fee-rate and reclass rows stay. A save point is taken first on each budget.')) return;
@@ -8333,39 +8335,108 @@ function openShapeMenu(b, gl, acc, anchorBtn, inp) {
    (replacing the month if it was dropped in before; it wins the month over any other statement), and the budgets ticked
    here are rebuilt on the new T12 with a save point first. A budget pinned to an earlier T12 end keeps it. */
 const ymLabel = (ym) => { const m = String(ym || '').match(/^(\d{4})-(\d{2})$/); return m ? `${MONTHS[Number(m[2]) - 1]} ${m[1]}` : ''; };
+/* THE MONTH-ACTUALS REVIEW (Troy 2026-12-02: "Prior to applying those actuals, I should have some form of a review, as well
+   as a set of actions that I can perform from that review, such as apply changes, hold, import no recalculation, and no
+   import"). Nothing is saved until Carry out. Per property: the month, the month a year earlier it pushes out of the T12,
+   the T12 before → after, and each budget rebuilt on the new T12 as a dry run. */
+const MA_ACTIONS = [
+  ['apply', 'Apply changes', 'Save the month and rebuild the ticked budgets on the new T12 (a save point first; overrides kept). Budgets not ticked keep the T12 they had.'],
+  ['import', 'Import, no recalculation', 'Save the month; every budget of the property keeps the T12 it had (pinned to that end). Switch a budget to Latest in its data sources to take the month.'],
+  ['hold', 'Hold', 'Save nothing yet; the month waits on the Data page to be reviewed again.'],
+  ['skip', 'No import', 'Save nothing for this property.'],
+];
 function renderMonthActualsPreview(el, parsed) {
   const M = parsed.month, props = M.properties || [];
-  const stLabel = (k) => (typeof bstLabel === 'function' ? bstLabel(k) : k);
-  el.innerHTML = `<h3>${esc(M.period)} actuals (${esc(M.book || 'Cash')}) — ${props.filter((p) => p.known).length} properties</h3>
-    <p class="muted" style="font-size:11.5px">Each property's Actual column becomes its ${esc(M.period)} in the T12, replacing any earlier copy of that month. Ticked budgets rebuild on the new T12 (save point first; overrides kept). A budget pinned to an earlier T12 end keeps it.</p>
-    <div class="mapping"><table class="list"><tr><th></th><th>Property</th><th>GPR</th><th>NOI</th><th>Rows</th><th>${esc(M.period)} on file</th><th>Budgets to rebuild · T12 now → after</th></tr>
-    ${props.map((p) => `<tr>
-      <td><input type="checkbox" data-mprop="${esc(p.code)}" ${p.known && p.rows ? 'checked' : 'disabled'}></td>
-      <td><b>${esc(p.code.toUpperCase())}</b>${p.name ? ` <span class="muted">${esc(p.name)}</span>` : ''}${p.known ? '' : ' <span class="warnflag">not in the tool — skipped</span>'}</td>
-      <td class="num">${money(p.gpr)}</td><td class="num">${money(p.noi)}</td>
-      <td class="num" ${p.outside.length ? `title="${esc(`Posted outside the chart, not read: ${p.outside.join(', ')}`)}"` : ''}>${p.rows}${p.outside.length ? ` <span class="warnflag">+${p.outside.length} off-chart</span>` : ''}</td>
-      <td class="muted" style="font-size:11px">${esc(p.onFile || '—')}</td>
-      <td>${(p.budgets || []).map((b) => `<label style="display:block; font-size:11.5px" title="${esc(b.linked ? (b.pinned ? `Pinned to the T12 ending ${ymLabel(b.t12After)} — it keeps that end` : 'Rebuilt on the T12 ending with this month') : 'No T12 statement linked — nothing to rebuild')}">
-          <input type="checkbox" data-mbud="${b.id}" data-mfor="${esc(p.code)}" data-linked="${b.linked ? 1 : 0}" ${b.pick && p.known ? 'checked' : ''} ${b.linked && p.known ? '' : 'disabled'}>
-          ${esc(String(b.year))} ${esc(b.label || '')} <span class="muted">· ${esc(stLabel(b.status))} · ${b.t12Now ? esc(ymLabel(b.t12Now)) : '—'} → ${b.t12After ? esc(ymLabel(b.t12After)) : '—'}${b.pinned ? ' (pinned)' : ''}</span>${(b.gaps || []).length ? ` <span class="warnflag" title="${esc(`No statement on file for ${b.gaps.join(', ')} — those months would be zero in the new T12. Drop in the missing statement first.`)}">⚠ ${b.gaps.length} mo not on file</span>` : ''}</label>`).join('') || '<span class="muted">no annual budget</span>'}</td>
-    </tr>`).join('')}</table></div>
-    <p class="muted" style="font-size:11px">Ticked by default: budgets for a year after ${esc(String(M.calYear))} that are not Submitted or Approved and whose new T12 has every month on file.</p>
-    <div class="row" style="margin-top:10px"><button class="btn" id="up-apply">Save ${esc(M.period)} actuals</button></div>`;
-  el.querySelectorAll('[data-mprop]').forEach((cb) => cb.addEventListener('change', () => {
-    el.querySelectorAll(`[data-mfor="${cb.dataset.mprop}"]`).forEach((b) => { if (!cb.checked) b.checked = false; b.disabled = !cb.checked || b.dataset.linked !== '1'; });
+  const can = (p) => p.known && p.rows > 0;
+  const act = Object.fromEntries(props.map((p) => [p.code, can(p) ? p.action || 'import' : 'skip']));
+  const tick = new Set(props.flatMap((p) => (p.budgets || []).filter((b) => b.pick).map((b) => b.id)));
+  const dm = (v) => (v == null ? '' : `${v > 0 ? '+' : v < 0 ? '−' : ''}${money(Math.abs(v))}`);
+  const arrow = (a, b) => (a == null || b == null ? '—' : `${money(a)} → ${money(b)} <span class="${b - a < 0 ? 'neg' : 'muted'}">(${dm(b - a)})</span>`);
+  const ymLbl = (ym) => (ym ? ymLabel(ym) : '—');
+  const budgetHtml = (p, b) => {
+    const a = act[p.code];
+    const rebuild = a === 'apply' && tick.has(b.id);
+    const what = !b.linked ? 'no T12 statement linked — not touched'
+      : rebuild ? `rebuilt · T12 ${ymLbl(b.t12Now)} → ${ymLbl(b.t12After)}${b.pinned ? ' (its pin is cleared — it follows the latest again)' : ''}`
+      : a === 'apply' || a === 'import' ? `not recalculated · keeps the T12 ending ${ymLbl(b.t12Now)}`
+      : 'not touched';
+    const fig = b.after && rebuild
+      ? `NOI ${arrow(b.now.noi, b.after.noi)}<div class="muted" style="font-size:10.5px">income ${dm(b.after.income - b.now.income)} · expense ${dm(b.after.expense - b.now.expense)}</div>`
+      : `NOI ${money(b.now.noi)}${b.after && a !== 'skip' && a !== 'hold' ? ` <span class="muted" title="What a rebuild would give: income ${esc(dm(b.after.income - b.now.income))}, expense ${esc(dm(b.after.expense - b.now.expense))}">(rebuild would be ${esc(dm(b.after.noi - b.now.noi))})</span>` : ''}`;
+    return `<div style="display:flex; gap:6px; align-items:flex-start; margin:2px 0; font-size:11.5px">
+      <input type="checkbox" data-mbud="${b.id}" ${rebuild ? 'checked' : ''} ${a === 'apply' && b.linked ? '' : 'disabled'} title="Rebuild this budget on the new T12">
+      <div><b>${esc(String(b.year))}</b> ${esc(b.label || '')} <span class="muted">· ${esc(bstLabel(b.status))}${b.pinned ? ' · T12 pinned' : ''}</span>
+        ${(b.gaps || []).length ? ` <span class="warnflag" title="${esc(`No statement on file for ${b.gaps.join(', ')} — those months would be zero in the new T12`)}">⚠ ${b.gaps.length} mo not on file</span>` : ''}
+        <div>${fig}</div><div class="muted" style="font-size:10.5px">${esc(what)}</div></div></div>`;
+  };
+  const draw = () => {
+    const n = (k) => props.filter((p) => act[p.code] === k).length;
+    const nb = props.filter((p) => act[p.code] === 'apply').flatMap((p) => p.budgets || []).filter((b) => tick.has(b.id)).length;
+    el.innerHTML = `<h3>${esc(M.period)} actuals (${esc(M.book || 'Cash')}) — review${parsed.holdId ? ' <span class="badge">held</span>' : ''}</h3>
+      <p class="muted" style="font-size:11.5px">Nothing is saved until <b>Carry out</b>. Each budget is rebuilt on the new T12 as a dry run. Only the Actual columns are read; the month replaces any earlier copy of ${esc(M.period)}.</p>
+      <div class="row" style="align-items:center; gap:6px; font-size:12px"><span class="muted">Set every property to</span>
+        <select id="ma-all"><option value="">—</option>${MA_ACTIONS.map(([k, l]) => `<option value="${k}">${l}</option>`).join('')}</select></div>
+      <div class="mapping"><table class="list"><tr><th>Action</th><th>Property</th><th>${esc(M.period)}</th><th>T12 NOI before → after</th><th>Budgets</th></tr>
+      ${props.map((p) => `<tr>
+        <td><select data-mact="${esc(p.code)}" ${can(p) ? '' : 'disabled'} title="${esc((MA_ACTIONS.find(([k]) => k === act[p.code]) || [])[2] || '')}">${MA_ACTIONS.filter(([k]) => can(p) || k === 'skip').map(([k, l]) => `<option value="${k}" ${act[p.code] === k ? 'selected' : ''}>${l}</option>`).join('')}</select></td>
+        <td><b>${esc(p.code.toUpperCase())}</b>${p.name ? ` <span class="muted">${esc(p.name)}</span>` : ''}
+          ${p.known ? '' : '<div class="warnflag">not in the tool</div>'}
+          <div class="muted" style="font-size:10.5px">${p.rows} rows${p.outside.length ? ` · <span class="warnflag" title="${esc(`Posted outside the chart, not read: ${p.outside.join(', ')}`)}">${p.outside.length} off-chart</span>` : ''}${p.onFile ? ` · ${esc(p.onFile)}` : ''}</div></td>
+        <td class="num" title="${esc(`Income ${money(p.month.income)} · expense ${money(p.month.expense)} · GPR ${money(p.month.gpr)}`)}">NOI ${money(p.month.noi)}${p.yearAgo ? `<div class="muted" style="font-size:10.5px">${esc(p.yearAgo.label)} (leaves T12) ${money(p.yearAgo.noi)}</div>` : ''}</td>
+        <td class="num" ${p.t12 ? `title="${esc(`${p.t12.before.period} → ${p.t12.after.period}. Income ${dm(p.t12.after.income - p.t12.before.income)}, expense ${dm(p.t12.after.expense - p.t12.before.expense)}`)}"` : ''}>${p.t12 ? arrow(p.t12.before.noi, p.t12.after.noi) : '—'}</td>
+        <td>${(p.budgets || []).map((b) => budgetHtml(p, b)).join('') || '<span class="muted">no annual budget</span>'}</td>
+      </tr>`).join('')}</table></div>
+      <div class="row" style="margin-top:10px; align-items:center; gap:10px">
+        <button class="btn" id="up-apply">Carry out</button>
+        <span class="muted" style="font-size:12px">Apply ${n('apply')} (${nb} budget${nb === 1 ? '' : 's'} rebuilt) · import only ${n('import')} · hold ${n('hold')} · no import ${n('skip')}</span>
+      </div>`;
+    el.querySelectorAll('[data-mact]').forEach((sel) => sel.addEventListener('change', () => { act[sel.dataset.mact] = sel.value; draw(); }));
+    el.querySelectorAll('[data-mbud]').forEach((cb) => cb.addEventListener('change', () => { if (cb.checked) tick.add(Number(cb.dataset.mbud)); else tick.delete(Number(cb.dataset.mbud)); draw(); }));
+    el.querySelector('#ma-all').addEventListener('change', (e) => { const v = e.target.value; if (!v) return; for (const p of props) if (can(p)) act[p.code] = v; draw(); });
+    el.querySelector('#up-apply').addEventListener('click', async () => {
+      const actions = Object.fromEntries(props.filter(can).map((p) => [p.code, act[p.code]]));
+      if (!Object.values(actions).some((a) => a !== 'skip')) { S.upload.err = 'Every property is set to No import — nothing to carry out'; render(); return; }
+      const budgets = props.filter((p) => act[p.code] === 'apply').flatMap((p) => p.budgets || []).filter((b) => tick.has(b.id) && b.linked).map((b) => b.id);
+      try {
+        const r = await POST('/uploads/apply', { kind: 'month_actuals', filename: parsed.filename, payload: parsed.comparison, mappings: { actions, budgets, holdId: parsed.holdId || null } });
+        const repl = r.saved.filter((x) => x.replaced).length;
+        S.upload.msg = [
+          r.saved.length ? `Saved ${r.period} actuals for ${r.saved.map((x) => x.code.toUpperCase()).join(', ')}${repl ? ` (${repl} replaced an earlier drop)` : ''}` : `Nothing saved for ${r.period}`,
+          r.rebuilt.length ? `rebuilt ${r.rebuilt.length} budget${r.rebuilt.length === 1 ? '' : 's'} (save point "Before ${r.period} actuals")` : '',
+          r.pinned.length ? `${r.pinned.length} budget${r.pinned.length === 1 ? '' : 's'} kept on ${r.pinned.length === 1 ? 'its' : 'their'} T12 (pinned)` : '',
+          r.held.length ? `held ${r.held.map((c) => c.toUpperCase()).join(', ')} — below, to review again` : '',
+        ].filter(Boolean).join(' · ') + '.';
+        S.upload.parsed = null; S.monthHeld = undefined;
+      } catch (e) { S.upload.err = e.message; }
+      await refreshState(); render();
+    });
+  };
+  draw();
+}
+/* Held month actuals (the review's Hold): wait here until reviewed again or discarded. */
+function monthHeldHtml() {
+  if (S.monthHeld === undefined) { S.monthHeld = null; GET('/month-actuals/held').then((r) => { S.monthHeld = r.held || []; render(); }).catch(() => { S.monthHeld = []; }); return ''; }
+  const list = S.monthHeld || [];
+  if (!list.length) return '';
+  return `<div class="card"><h2>Held month actuals</h2>
+    ${list.map((h) => `<div class="row" style="align-items:center; gap:8px; margin:4px 0; font-size:12.5px">
+      <b>${esc(h.period || '')}</b> <span>${esc((h.codes || []).map((c) => c.toUpperCase()).join(', '))}</span>
+      <span class="muted">· held ${new Date(h.at).toLocaleDateString()}${h.by ? ` by ${esc(h.by)}` : ''} · ${esc(h.filename || '')}</span>
+      <button class="btn sub" data-mh-review="${h.id}">Review</button><button class="rb" data-mh-discard="${h.id}" title="Discard this held month (nothing was saved from it)">✕</button>
+    </div>`).join('')}</div>`;
+}
+function wireMonthHeld(el) {
+  el.querySelectorAll('[data-mh-review]').forEach((b) => b.addEventListener('click', async () => {
+    S.upload.busy = true; S.upload.err = ''; S.upload.msg = ''; render();
+    try { S.upload.parsed = await POST(`/month-actuals/held/${b.dataset.mhReview}/review`, {}); S.upload.kind = 'month_actuals'; }
+    catch (e) { S.upload.err = e.message; }
+    S.upload.busy = false; render();
   }));
-  el.querySelector('#up-apply').addEventListener('click', async () => {
-    const properties = [...el.querySelectorAll('[data-mprop]:checked')].map((cb) => cb.dataset.mprop);
-    if (!properties.length) { S.upload.err = 'Tick at least one property'; render(); return; }
-    const budgets = [...el.querySelectorAll('[data-mbud]:checked')].filter((cb) => properties.includes(cb.dataset.mfor)).map((cb) => Number(cb.dataset.mbud));
-    try {
-      const resp = await POST('/uploads/apply', { kind: 'month_actuals', filename: parsed.filename, payload: parsed.comparison, mappings: { properties, budgets } });
-      const repl = resp.saved.filter((s) => s.replaced).length;
-      S.upload.msg = `Saved ${resp.period} actuals for ${resp.saved.length} propert${resp.saved.length === 1 ? 'y' : 'ies'}${repl ? ` (${repl} replaced an earlier drop)` : ''} · rebuilt ${resp.rebuilt.length} budget${resp.rebuilt.length === 1 ? '' : 's'} on the new T12 — each has a save point "Before ${resp.period} actuals".`;
-      S.upload.parsed = null;
-    } catch (e) { S.upload.err = e.message; }
-    await refreshState(); render();
-  });
+  el.querySelectorAll('[data-mh-discard]').forEach((b) => b.addEventListener('click', async () => {
+    if (!confirm('Discard this held month? Nothing was saved from it; drop the file again to bring it back.')) return;
+    try { await api(`/month-actuals/held/${b.dataset.mhDiscard}`, { method: 'DELETE' }); } catch (e) { S.upload.err = e.message; }
+    S.monthHeld = undefined; render();
+  }));
 }
 
 function renderAnnualUploadPreview(el, parsed) {
