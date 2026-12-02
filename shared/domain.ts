@@ -166,6 +166,10 @@ export interface BudgetInputs {
   /** annual payroll raise applied to model wages from MARCH onward within the
       ownership year (Monarch raises hit in March). Default 3.5%. */
   payrollRaisePct?: number;
+  /** POSITION VACANCY by wage GL (Troy 2026-12-02): a share of the GL's wages left unpaid for seats that sit open part of
+      the year (0.05 = 5%). The engine takes it off that GL's wages, every month; taxes, benefits and the other
+      %-of-wages lines follow the lower wages. Typed in the wage row's box. */
+  positionVacancy?: Record<string, number>;
   /** wages came from the Pay-rates roster apply: each person's raise is already
       prorated from its effective month, so the engine adds NO March step. */
   wagesFromRoster?: boolean;
@@ -931,6 +935,11 @@ export function t12CategoryShapes(rows: T12Row[], monthCal: number[], glToPcode:
 /* ---------------- seasonal spread curves (12 relative weights) ------------ */
 /** The four wage GLs the payroll model / manual wage entries drive. */
 export const WAGE_GLS = ['6402', '6404', '6405', '6407'];
+/** a wage GL's position vacancy, 0-1 (inputs.positionVacancy); 0 when none is typed */
+export function positionVacancyOf(inputs: { positionVacancy?: Record<string, number> } | null | undefined, gl: string): number {
+  const v = Number(inputs?.positionVacancy?.[gl]);
+  return Number.isFinite(v) && v > 0 ? Math.min(v, 1) : 0;
+}
 
 export const CURVES: Record<string, Months> = {
   flat:     [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1],
@@ -1279,9 +1288,10 @@ export function generateLines(coaList: CoaAccount[], inputs: BudgetInputs, uw: U
     for (const [gl, annual] of Object.entries(payrollWages)) {
       if (!annual) continue;
       const base = spreadMonthly(r2(annual), rotate12((comps?.glShapes?.[gl]) || CURVES.flat, startMonth));
-      const months = base.map((v, i) => (i >= iMarch ? r2(v * raise) : v)) as Months;
+      const pv = positionVacancyOf(inputs, gl);
+      const months = base.map((v, i) => r2((i >= iMarch ? r2(v * raise) : v) * (1 - pv))) as Months;
       wagesTotal = r2(wagesTotal + sum(months));
-      mk(gl, months, { method: 'payrollModel' } as any);
+      mk(gl, months, { method: 'payrollModel', ...(pv ? { posVac: pv } : {}) } as any);
     }
   }
 
@@ -1390,7 +1400,17 @@ export function generateLines(coaList: CoaAccount[], inputs: BudgetInputs, uw: U
     inactive line regenerates to the fresh zero. */
 export function regenerate(existing: BudgetLine[], coaList: CoaAccount[], inputs: BudgetInputs, uw: UwSnapshotData | null, comps: CompWeights | null, catShapes?: Record<string, Months> | null, payrollWages?: Record<string, number> | null, leases?: Lease[] | null, sellerUtil?: SellerUtilRow[] | null, charges?: Record<string, number> | null, rollAsOf?: string | null): BudgetLine[] {
   const effWages = overriddenWages(existing, payrollWages);
-  return mergeFresh(existing, coaList, generateLines(coaList, inputs, uw, comps, catShapes, effWages, leases, sellerUtil, charges, rollAsOf));
+  return mergeFresh(existing, coaList, generateLines(coaList, withoutHandVacancy(existing, inputs), uw, comps, catShapes, effWages, leases, sellerUtil, charges, rollAsOf));
+}
+
+/** A wage line typed by hand is the wages Troy set: its position vacancy is not taken off again (its total reaches the
+    engine through overriddenWages as the wages themselves, and the burden lines read it as typed). */
+export function withoutHandVacancy<T extends { positionVacancy?: Record<string, number> }>(existing: BudgetLine[], inputs: T): T {
+  const pv = inputs.positionVacancy;
+  if (!pv) return inputs;
+  const hand = new Set(existing.filter((l) => l.override && WAGE_GLS.includes(l.gl_code)).map((l) => l.gl_code));
+  if (![...hand].some((gl) => pv[gl])) return inputs;
+  return { ...inputs, positionVacancy: Object.fromEntries(Object.entries(pv).filter(([gl]) => !hand.has(gl))) };
 }
 
 /** MANUAL wage-line overrides feed the burden base: benefits/bonuses (ratio ×

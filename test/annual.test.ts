@@ -766,6 +766,31 @@ describe('payroll flow (Troy 2026-11-03): roster wages carry their raises; burde
     expect(typed[0] / typed[3]).toBeCloseTo(2400 / 2500, 3);
   });
 
+  it("position vacancy (Troy 2026-12-02): a wage row's % comes off its months; burden follows", () => {
+    const wagesLive = { label: 'FY27', effective: '2027-01', draft: false };
+    const full = generateAnnualLines(coaList, inputs, { ...src, payrollWages: { '6402': 30000 }, wagesLive });
+    const vac = generateAnnualLines(coaList, { ...inputs, positionVacancy: { '6402': 0.05 } }, { ...src, payrollWages: { '6402': 30000 }, wagesLive });
+    const w = L(vac, '6402');
+    expect(w.months.every((v) => Math.abs(v - 2500 * 0.95) < 0.01)).toBe(true);
+    expect((w.driver as any).posVac).toMatchObject({ pct: 0.05, gross: 30000 });
+    expect(sum(L(vac, '6418').months)).toBeCloseTo(0.1 * 30000 * 0.95, 0);   // taxes read the wages after vacancy
+    // the own-history fallback (no roster for the GL) takes it too
+    const t12 = L(generateAnnualLines(coaList, { ...inputs, positionVacancy: { '6404': 0.1 } }, src), '6404');
+    expect(sum(t12.months)).toBeCloseTo(sum(L(generateAnnualLines(coaList, inputs, src), '6404').months) * 0.9, 0);
+    // nothing typed: no change, no marker
+    expect((L(full, '6402').driver as any).posVac).toBeUndefined();
+  });
+
+  it('position vacancy never cuts a hand-typed wage line (regenerateAnnual)', () => {
+    const wagesLive = { label: 'FY27', effective: '2027-01', draft: false };
+    const s2 = { ...src, payrollWages: { '6402': 30000 }, wagesLive };
+    const base = generateAnnualLines(coaList, inputs, s2);
+    const hand = base.map((l) => (l.gl_code === '6402' ? { ...l, months: Array(12).fill(3000) as Months, override: true } : l));
+    const out = regenerateAnnual(hand, coaList, { ...inputs, positionVacancy: { '6402': 0.2 } }, s2);
+    expect(sum(L(out, '6402').months)).toBeCloseTo(36000, 0);
+    expect(sum(L(out, '6418').months)).toBeCloseTo(0.1 * 36000, 0);
+  });
+
   it('a wage GL the roster books NOTHING to is a set zero — the trailing-12 fallback cannot refill it', () => {
     const a2 = { ...actual, '6407': cal(Array(12).fill(400)) };                 // rover wages in the history
     const base = { ...src, actual: a2 };

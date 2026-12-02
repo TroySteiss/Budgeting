@@ -32,8 +32,8 @@
 import {
   type CoaAccount, type BudgetLine, type BudgetInputs, type Months, type Driver, type UwSnapshotData,
   type Lease, type CompWeights, type BaselineShape, type T12Adjust, type Contract, type FeeSchedule, type AllocOut,
-  zero12, r2, sum, rollup, spreadMonthly, rotate12, CURVES, WAGE_GLS, ltlMonths, ltlModel, chargeGlMonthly,
-  mergeFresh, overriddenWages, withHap, calMonthOf, calYearOf, daysInMonth, dateKey, leaseEndIndex, calendarSlice, foldCredits,
+  zero12, r2, sum, rollup, spreadMonthly, rotate12, CURVES, WAGE_GLS, positionVacancyOf, ltlMonths, ltlModel, chargeGlMonthly,
+  mergeFresh, overriddenWages, withoutHandVacancy, withHap, calMonthOf, calYearOf, daysInMonth, dateKey, leaseEndIndex, calendarSlice, foldCredits,
   shapeSmells, smoothShape, mroundKeep, ruleMround,
 } from './domain.js';
 
@@ -947,7 +947,7 @@ export interface FormulaSet {
   settings: {
     baseline?: Pick<NonNullable<BudgetInputs['baseline']>, 'source' | 'shape' | 'mround' | 'growthPct' | 'useUtilForecast' | 'costDrift'>;
     ltl?: { mode?: any; renewalPct?: number; burnoffRenew?: number; burnoffNew?: number; followGpr?: boolean };
-    vacancyExpWeight?: number; burdenBasis?: 't12' | 'budget' | 'mix'; burdenFrom?: string; burdenFromGl?: Record<string, string[]>; wageSource?: 'payroll' | 'manual'; payrollRaisePct?: number;
+    vacancyExpWeight?: number; burdenBasis?: 't12' | 'budget' | 'mix'; burdenFrom?: string; burdenFromGl?: Record<string, string[]>; wageSource?: 'payroll' | 'manual'; payrollRaisePct?: number; positionVacancy?: Record<string, number>;
   };
   /** FIT to T12 (0..1) on lines the engine builds (% of GPR, corporate rate, …), which carry no per-GL
       rule. History-based lines keep their fit on the rule (`rule.fit`). Troy 2026-11-12. */
@@ -2735,6 +2735,17 @@ export function generateAnnualLines(coaList: CoaAccount[], inputs: BudgetInputs,
   const wagesMonthly = zero12();
   const addWages = (m: Months) => { for (let i = 0; i < 12; i++) wagesMonthly[i] = r2(wagesMonthly[i] + m[i]); };
   const rosterDriver = { method: 'payrollModel', ...(rosterWages ? { roster: true } : {}), ...(live ? { live: true, cycle: live.label, effective: live.effective, draft: live.draft } : {}) } as any;
+  /* POSITION VACANCY (Troy 2026-12-02: an input box on the wages line): the share of a wage GL's wages left unpaid while
+     seats sit open, typed per wage row (inputs.positionVacancy). Taken off that GL's months, whatever built them (roster,
+     model, own history, a shape picked on the row); a hand-typed wage line is left alone. The burden lines below read the
+     wages after it. The driver keeps the % and the full-staff year for the chip. */
+  const vacate = (gl: string): void => {
+    const pv = positionVacancyOf(inputs, gl), l = lines.get(gl);
+    if (!pv || !l) return;
+    const gross = sum(l.months);
+    l.months = l.months.map((v) => r2(v * (1 - pv))) as Months;
+    l.driver = { ...(l.driver as any), posVac: { pct: pv, gross: r2(gross) } } as any;
+  };
   if (wages) {
     for (const [gl, annual] of Object.entries(wages)) {
       if (!coaByCode.has(gl)) continue;
@@ -2763,17 +2774,18 @@ export function generateAnnualLines(coaList: CoaAccount[], inputs: BudgetInputs,
         const iFeb = (2 - startMonth + 12) % 12;
         months = spreadMonthly(r2(annual), CURVES.flat).map((v, i) => (rosterWages ? v : i === iFeb && iFeb < iMarch ? r2(v * (1 + (raise - 1) / 2)) : i >= iMarch ? r2(v * raise) : v)) as Months;
       }
-      addWages(months);
       mk(gl, months, rosterDriver);
+      vacate(gl);
+      addWages(lines.get(gl)!.months);
     }
   }
   for (const gl of WAGE_GLS) {
     // wage GLs the model doesn't carry: own trailing-12 ÷ 12 flat × (1 + raise)
     const a = coaByCode.get(gl);
     if (!a) continue;
-    if (userShaped.has(gl)) { addWages(lines.get(gl)!.months); continue; }   // the row's shape is the wage line; burden follows it
+    if (userShaped.has(gl)) { vacate(gl); addWages(lines.get(gl)!.months); continue; }   // the row's shape is the wage line; burden follows it
     if (isSet(gl)) continue;
-    if (baseline(a, 'flat', bl.glGrowth?.[gl] ?? (raise - 1))) addWages(lines.get(gl)!.months);
+    if (baseline(a, 'flat', bl.glGrowth?.[gl] ?? (raise - 1))) { vacate(gl); addWages(lines.get(gl)!.months); }
   }
   const wagesTotal = sum(wagesMonthly);
   const burdenBasis: 't12' | 'budget' | 'mix' = inputs.burdenBasis || 't12';
@@ -3823,7 +3835,7 @@ export function y1Check(lines: BudgetLine[], plan: Y1Plan, calYear: number, uwNo
 
 export function regenerateAnnual(existing: BudgetLine[], coaList: CoaAccount[], inputs: BudgetInputs, src: AnnualSources): BudgetLine[] {
   const effWages = overriddenWages(existing, src.payrollWages);
-  return mergeFresh(existing, coaList, generateAnnualLines(coaList, inputs, { ...src, payrollWages: effWages }));
+  return mergeFresh(existing, coaList, generateAnnualLines(coaList, withoutHandVacancy(existing, inputs), { ...src, payrollWages: effWages }));
 }
 
 /** Default inputs for an annual budget — the template's own defaults where a

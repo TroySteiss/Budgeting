@@ -107,6 +107,8 @@ function drvMeta(l) {
     extra.push({ cls: 'drv-t12', tag: 'SMOOTHED', label: `The trailing-12 was smoothed before the formula read it: ${parts.join('; ')}. The T12 total is kept: nothing is added. Turn it off from the row menu.` });
   }
   if (l && l.driver && Array.isArray(l.driver.gapFill) && l.driver.gapFill.length) extra.push({ cls: 'drv-t12', tag: 'GAP FILL', label: `The trailing-12 missed ${l.driver.gapFill.map((m) => MONTHS[m - 1]).join(', ')}: filled from the months either side before the formula read it (a monthly bill hits every month).` });
+  // position vacancy on a wage row (Troy 2026-12-02): the % taken off its wages, the full-staff year on hover
+  if (l && !l.override && l.driver && l.driver.posVac && l.driver.posVac.pct) { const v = l.driver.posVac; extra.push({ cls: 'drv-pay', tag: `VAC ${+(v.pct * 100).toFixed(2)}%`, label: `Position vacancy: ${+(v.pct * 100).toFixed(2)}% of this row's wages left unpaid while seats sit open — full staff $${money(v.gross)}, budgeted $${money(v.gross * (1 - v.pct))} for the year. Taxes and benefits follow the lower wages. Change it in the row's box.` }); }
   // IMPORT revisions (Troy 2026-12-01: "make import revisions a notation chip with its own formatting"): months an accepted
   // workbook import set; those cells carry the import's own colour (td.m.imp) until typed over by hand
   if (l && l.override && l.driver && l.driver.imported && (l.driver.imported.months || []).length) {
@@ -2814,7 +2816,27 @@ function feeMatrixText() {
 /* Inline formula parameter for a row: shown next to the Fx chip so e.g.
    vacancy % is adjustable without opening Assumptions. Returns null when the
    row's formula has no single adjustable number. */
+/* POSITION VACANCY on the wage rows (Troy 2026-12-02: "add to the wages line via an input box for 'Position Vacancy'"):
+   inputs.positionVacancy[gl], the share of that GL's wages left unpaid while seats sit open. A wage row with no other box
+   gets this one; a row that already has one (the March raise %, an increase %) gets both in its popup. Not on a row that
+   follows the UW plan (the plan sets its months). */
+const WAGE_GLS_C = ['6402', '6404', '6405', '6407'];
 function paramFor(gl, line, inp) {
+  const base = paramForBase(gl, line, inp);
+  if (!WAGE_GLS_C.includes(gl) || !line || line.override || (line.driver && line.driver.acq)) return base;
+  const pvNow = (inp.positionVacancy || {})[gl] || 0;
+  const pv = (cur) => (v) => { const { [gl]: _x, ...rest } = cur.positionVacancy || {}; return { positionVacancy: v ? { ...rest, [gl]: Math.min(Math.max(v, 0), 100) / 100 } : rest }; };
+  const gross = line.driver && line.driver.posVac ? line.driver.posVac.gross : null;
+  const pvLabel = `position vacancy % — wages left unpaid while seats sit open; taken off every month of this row${gross ? ` (full staff ${money(gross)} for the year)` : ''}; taxes and benefits follow`;
+  const pvBox = { k: 'posVac', short: 'Position vacancy', unit: '%', label: pvLabel, value: +(pvNow * 100).toFixed(2), patch: pv(inp) };
+  if (!base) return { label: pvLabel, value: pvBox.value, patch: pv(inp) };
+  if (base.multi || base.steps) return { ...base, multi: base.multi ? [...base.multi, pvBox] : base.multi };
+  return { title: `${gl} — ${base.label} and position vacancy`, summary: `${base.value}% · vac ${pvBox.value}%`, multi: [
+    { k: 'base', short: base.label.replace(/^./, (c) => c.toUpperCase()), unit: /%/.test(base.label) ? '%' : '', label: base.label, value: base.value, patch: base.patch },
+    pvBox,
+  ] };
+}
+function paramForBase(gl, line, inp) {
   const m = line && line.driver ? line.driver.method : null;
   const pct = (v) => (v == null ? '' : +(v * 100).toFixed(2));
   /* ---- annual (template) rules ---- */
@@ -3010,6 +3032,7 @@ const TAG_KEY = [
 
   ['+ SMOOTH', 'A second chip: missed-bill smoothing applied on top of the line formula (months fixed, rounded to $5).'],
   ['MAN', 'Typed by hand; formulas do not touch it until it is unlocked.'],
+  ['VAC n%', "A second chip on a wage row: n% position vacancy taken off its wages (the row's box); taxes and benefits follow."],
   ['IMPORT·n MO', 'A second chip: n months set by an accepted workbook import (the cells in blue, dotted underline). Typing over a month makes it your own.'],
   ['TOTAL', 'A year total typed by hand, spread on the previous shape.'],
   ['—', 'No formula and no dollars.'],
@@ -4121,7 +4144,8 @@ function defaultsInUse(bv) {
   // wages
   const w = lines.get('6402') || lines.get('6404') || {};
   const wd = w.driver || {};
-  add('wages', 'Wages', wd.live ? `Payroll tab roster, every seat filled all year${wd.draft ? ' · raise entries NOT final' : ''}; half the raise in Feb, all from Mar` : inp.wageSource === 'manual' ? `own history × ${pc(inp.payrollRaisePct ?? 0.035, 1)}` : `no roster for this year: trailing-12 × ${pc(inp.payrollRaisePct ?? 0.035, 1)}`, !inp.wageSource, wd.draft ? 'raise entries are not finalized' : '');
+  const pvTxt = Object.entries(inp.positionVacancy || {}).filter(([, v]) => v).map(([g, v]) => `${g} ${+(v * 100).toFixed(2)}%`).join(', ');
+  add('wages', 'Wages', wd.live ? `Payroll tab roster, ${pvTxt ? `less position vacancy (${pvTxt})` : 'every seat filled all year'}${wd.draft ? ' · raise entries NOT final' : ''}; half the raise in Feb, all from Mar` : inp.wageSource === 'manual' ? `own history × ${pc(inp.payrollRaisePct ?? 0.035, 1)}` : `no roster for this year: trailing-12 × ${pc(inp.payrollRaisePct ?? 0.035, 1)}`, !inp.wageSource, wd.draft ? 'raise entries are not finalized' : '');
   if (inp.burdenFrom && String(inp.burdenFrom).toLowerCase() !== String(bv.budget.property_code).toLowerCase()) add('burdenfrom', 'Payroll ratios', `non-wage payroll lines take their % of wages and monthly shape from ${String(inp.burdenFrom).toUpperCase()}${bv.burdenSrc && bv.burdenSrc.period ? ` (${bv.burdenSrc.period})` : ''}`, false, bv.burdenSrc && !bv.burdenSrc.found ? `no statements on file for ${String(inp.burdenFrom).toUpperCase()} — using this property's own` : '');
   // management fee + tier check
   const fee = inp.mgmtPct || 0;
