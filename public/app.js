@@ -92,8 +92,8 @@ function drvMeta(l) {
      more than $1,000 between the two (the review's threshold). Click flips it. */
   { const tb = S.bv && S.bv.t12Basis; const gl = l && l.gl_code; const on = gl && tb && tb.calc ? ((S.bv.budget.inputs || {}).t12GlThrough || {})[gl] : null;
     if (on) extra.push({ cls: 'drv-t12', tag: 'NEW T12', t12tog: gl, label: `Figured from the T12 to ${ymLabel(on)}; the rest of the budget is on the T12 to ${ymLabel(tb.calc)}. Click to put it back on the prior T12.` });
-    else if (gl && tb && tb.calc && tb.basisByGl && Math.abs((tb.basisByGl[gl] || 0) - rowT12(gl)) > 1000) {
-      extra.push({ cls: 'drv-base', tag: 'PRIOR T12', t12tog: gl, label: `Figured from the T12 to ${ymLabel(tb.calc)} ($${money(tb.basisByGl[gl] || 0)}); the T12 shown, to ${ymLabel(tb.used)}, has $${money(rowT12(gl))}. Click to figure it from the new T12.` });
+    else if (gl && tb && tb.calc && tb.priorByGl && Math.abs((tb.priorByGl[gl] || 0) - rowT12(gl)) > 1000) {
+      extra.push({ cls: 'drv-base', tag: 'PRIOR T12', t12tog: gl, label: `Figured from the T12 to ${ymLabel(tb.calc)} ($${money(tb.priorByGl[gl] || 0)}); the T12 shown, to ${ymLabel(tb.used)}, has $${money(rowT12(gl))}. Click to figure it from the new T12.` });
     } }
   if (l && l.driver && l.driver.shapeFrom) extra.push({ cls: 'drv-base', tag: `SHAPE·${String(l.driver.shapeFrom).toUpperCase()}`, label: l.driver.shapeMissing ? `The months this property does not have (${l.driver.shapeMissing.map((i) => (S.bv.monthLabels || MONTHS)[i]).join(', ')}) follow the ${String(l.driver.shapeFrom).toUpperCase()} curve at this property's own level (its own months stay as its formula made them). Row menu → Monthly shape from another property…, or More → Seasonality from another property…` : `Months on the ${String(l.driver.shapeFrom).toUpperCase()} curve; the year total is this line's own formula (row menu → Monthly shape from another property…)` });
   if (l && l.driver && l.driver.fitT12) extra.push({ fit: true, cls: 'drv-t12', tag: `FIT ${Math.round(l.driver.fitT12 * 100)}%${l.driver.fitTo === 'flat' ? '→FLAT' : ''}`, label: l.driver.fitTo === 'flat' ? `Months lean ${Math.round(l.driver.fitT12 * 100)}% toward a flat month (year total unchanged) — the FIT chip` : `Months lean ${Math.round(l.driver.fitT12 * 100)}% toward this GL's own trailing-12 months (year total unchanged) — row menu or section header "fit to T12"` });
@@ -2186,11 +2186,14 @@ function gridHtml(bv, totals) {
   const refT3 = bv.annual && !acqOn ? (bv.refs || []).find((r) => r.key === 'ann3') : null;   // last 3 actual months × 4, right after the T12
   const cols = { fx: !hide.has('fx'), annual: !hide.has('annual'), refpct: !!refA && !hide.has('refpct'), ref1: !!refA && !hide.has('ref1'), ref3: !!refT3 && !hide.has('ref3'), ref2: !!refB && !hide.has('ref2'), punit: !hide.has('punit'), note: !hide.has('note') };
   cols.overall = !hide.has('overall');
-  /* Δ% BASIS T12 (Troy 2026-12-02, "New Basis T12 Delta"): while the lines are figured from an older T12 than the one
-     shown, each line's growth over the T12 it is actually figured from (prior, or its own once moved to the new one) */
+  /* TWO T12 GROWTH COLUMNS while the lines are split across two T12s (Troy 2026-12-02: "The 1st T12 column should be Nov
+     T12, and the second should be Oct T12. The basis is now Nov T12 in the comparison, so it is the one that matters. Oct
+     T12 is a reference point"): Δ% <shown> T12 first, then every line against the prior T12, whichever one it is on */
   const tb = bv.t12Basis || {};
-  cols.refbasis = !!refA && !acqOn && !!tb.calc && !!tb.basisByGl && !hide.has('refbasis');
-  const basisTot = cols.refbasis ? clientRollup(new Map(Object.entries(tb.basisByGl).map(([g, v]) => [g, { gl_code: g, months: [Number(v) || 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] }]))) : null;
+  cols.refbasis = !!refA && !acqOn && !!tb.calc && !!tb.priorByGl && !hide.has('refbasis');
+  const t12Mo = (ym) => { const m = String(ym || '').match(/^\d{4}-(\d{2})$/); return m ? MONTHS[Number(m[1]) - 1] : ''; };
+  const shownT12 = cols.refbasis ? `${t12Mo(tb.used)} T12` : 'T12', priorT12 = `${t12Mo(tb.calc)} T12`;
+  const basisTot = cols.refbasis ? clientRollup(new Map(Object.entries(tb.priorByGl).map(([g, v]) => [g, { gl_code: g, months: [Number(v) || 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] }]))) : null;
   const nRef = (cols.overall ? 1 : 0) + (cols.refpct ? 1 : 0) + (cols.refbasis ? 1 : 0) + (cols.ref1 ? 1 : 0) + (cols.ref3 ? 1 : 0) + (cols.ref2 ? 1 : 0);
   const refBlank = '<td></td>'.repeat(nRef);   // the reference columns on rows that have no reference figure
   const span = 2 + (cols.fx ? 1 : 0) + monthIdx.length + (cols.annual ? 1 : 0) + nRef + (cols.punit ? 1 : 0) + (cols.note ? 1 : 0);
@@ -2219,9 +2222,8 @@ function gridHtml(bv, totals) {
     return `<td class="ref t12pct${manual ? ' man' : ''}" ${kind === 'total' ? '' : `data-t12pct="${code}"`} data-t12="${v}" title="${kind === 'total' ? 'Subtotal' : 'Line'} total vs its trailing-12 actual of ${money(v)}${manual ? ' — this line is hand-adjusted' : ''}">${t12PctText(ann, v)}</td>`;
   };
   const basisCell = (code, kind, ann) => {
-    const v = kind === 'total' ? ((basisTot.get(code) || [])[0] || 0) : (tb.basisByGl[code] || 0);
-    const on = kind !== 'total' && ((bv.budget.inputs || {}).t12GlThrough || {})[code];
-    return `<td class="ref t12pct" ${kind === 'total' ? '' : `data-basispct="${code}"`} data-t12="${v}" title="${esc(kind === 'total' ? `Subtotal vs its lines' own basis T12s: ${money(v)}` : `Line total vs the T12 it is figured from: ${on ? `the new T12, to ${ymLabel(on)}` : `the prior T12, to ${ymLabel(tb.calc)}`} (${money(v)})`)}">${t12PctText(ann, v)}</td>`;
+    const v = kind === 'total' ? ((basisTot.get(code) || [])[0] || 0) : (tb.priorByGl[code] || 0);
+    return `<td class="ref t12pct" ${kind === 'total' ? '' : `data-basispct="${code}"`} data-t12="${v}" title="${esc(`${kind === 'total' ? 'Subtotal' : 'Line'} total vs the ${priorT12} (${tb.calcPeriod || ymLabel(tb.calc)}) of ${money(v)}: a reference point`)}">${t12PctText(ann, v)}</td>`;
   };
   const refCells = (code, kind, ann, manual) => `${cols.overall ? (kind === 'total' ? overallCellHtml(overallTotalOf(code, linesByGl, totals, refA), null, cols.refpct) : overallCellHtml(overallOf(code, linesByGl.get(code), linesByGl, totals, refA), linesByGl.get(code), cols.refpct)) : ''}${cols.refpct ? pctCell(code, kind, ann, manual) : ''}${cols.refbasis ? basisCell(code, kind, ann) : ''}${cols.ref1 ? refCell(refA, code, kind) : ''}${cols.ref3 ? refCell(refT3, code, kind) : ''}${cols.ref2 ? refCell(refB, code, kind) : ''}`;
   // per-GL history (Troy 2026-11-04): the prior trailing-12 and the current-year budget by
@@ -2245,7 +2247,7 @@ function gridHtml(bv, totals) {
   })();
   const histOpen = (code) => S.histAll || S.histOpenSet.has(code);
   const rows = [];
-  rows.push(`<tr><th class="l">GL</th><th class="l acct">Account</th>${cols.fx ? '<th>Fx</th>' : ''}${monthIdx.map((i) => `<th${actIdx.has(i) ? ' class="actcol" title="Locked to posted actuals — an edit here corrects the posted figure"' : ''}>${labels[i]}${actIdx.has(i) ? ' ✓' : ''}</th>`).join('')}${cols.annual ? `<th>${bv.annual ? bv.budget.year : 'Year 1'}</th>` : ''}${cols.overall ? `<th title="What each line comes to over the year as it stands, hand-typed cells included: a ratio line as its % of what its formula is tied to (vacancy of GPR, delinquency of net rental, collections of the prior month's delinquency, the fee of income, burden of wages…), every other line as its growth over ${acqOn ? 'UW' : 'the T12'}. Hover a cell for its basis.">Overall</th>` : ''}${cols.refpct ? `<th title="Blended increase: the ${bv.budget.year} total vs ${acqOn ? 'UW for the year (' + esc(refA.period) + ')' : 'the trailing-12 actual (' + esc(refA.period) + ')'}">Δ% ${acqOn ? 'UW' : 'T12'}</th>` : ''}${cols.refbasis ? `<th title="New basis T12 delta: each line's total vs the T12 it is figured from (the prior T12, ${esc(tb.calcPeriod || ymLabel(tb.calc))}, or the new one for a line moved onto it). Δ% T12 is against the T12 shown.">Δ% basis T12</th>` : ''}${cols.ref1 ? `<th title="${esc(refA.period)}">${acqOn ? 'UW' : 'T12'}</th>` : ''}${cols.ref3 ? `<th title="T3 annualized — ${esc(refT3.period)}">T3 ann</th>` : ''}${cols.ref2 ? `<th title="${esc(refB.period)}">${esc(refB.label.replace(/^budget /i, 'Bud ').replace(/ budget$/i, ' bud'))}</th>` : ''}${cols.punit ? '<th>$/Unit</th>' : ''}${cols.note ? '<th class="l">Note</th>' : ''}</tr>`);
+  rows.push(`<tr><th class="l">GL</th><th class="l acct">Account</th>${cols.fx ? '<th>Fx</th>' : ''}${monthIdx.map((i) => `<th${actIdx.has(i) ? ' class="actcol" title="Locked to posted actuals — an edit here corrects the posted figure"' : ''}>${labels[i]}${actIdx.has(i) ? ' ✓' : ''}</th>`).join('')}${cols.annual ? `<th>${bv.annual ? bv.budget.year : 'Year 1'}</th>` : ''}${cols.overall ? `<th title="What each line comes to over the year as it stands, hand-typed cells included: a ratio line as its % of what its formula is tied to (vacancy of GPR, delinquency of net rental, collections of the prior month's delinquency, the fee of income, burden of wages…), every other line as its growth over ${acqOn ? 'UW' : 'the T12'}. Hover a cell for its basis.">Overall</th>` : ''}${cols.refpct ? `<th title="Blended increase: the ${bv.budget.year} total vs ${acqOn ? 'UW for the year (' + esc(refA.period) + ')' : 'the trailing-12 actual (' + esc(refA.period) + ')'}">Δ% ${acqOn ? 'UW' : shownT12}</th>` : ''}${cols.refbasis ? `<th title="Each line's total vs the ${priorT12} (${esc(tb.calcPeriod || ymLabel(tb.calc))}), whichever T12 the line is figured from: a reference point. The ${shownT12} is the comparison.">Δ% ${priorT12}</th>` : ''}${cols.ref1 ? `<th title="${esc(refA.period)}">${acqOn ? 'UW' : shownT12}</th>` : ''}${cols.ref3 ? `<th title="T3 annualized — ${esc(refT3.period)}">T3 ann</th>` : ''}${cols.ref2 ? `<th title="${esc(refB.period)}">${esc(refB.label.replace(/^budget /i, 'Bud ').replace(/ budget$/i, ' bud'))}</th>` : ''}${cols.punit ? '<th>$/Unit</th>' : ''}${cols.note ? '<th class="l">Note</th>' : ''}</tr>`);
   const units = Number(bv.budget.inputs?.units) || 1;
   const GRAND = new Set(['5500', '7279', '7280', '8200', '9000']);
   // condensed (collapsed) sections — locked via localStorage across renders
@@ -3043,7 +3045,7 @@ function openColsMenu(anchorBtn, labels) {
     ${labels.map((lb, i) => item('m' + i, lb)).join('')}
     ${item('annual', S.bv && S.bv.annual ? `${S.bv.budget.year} total` : 'Year 1 total')}
     ${item('overall', 'Overall % (what each line comes to)')}
-    ${S.bv && S.bv.annual ? item('refpct', 'Δ% vs T12') + (S.bv.t12Basis && S.bv.t12Basis.calc ? item('refbasis', 'Δ% vs basis T12 (the T12 each line is figured from)') : '') + item('ref1', 'T12 actuals') + item('ref3', 'T3 annualized') + item('ref2', 'CY budget') : ''}
+    ${S.bv && S.bv.annual ? item('refpct', 'Δ% vs T12') + (S.bv.t12Basis && S.bv.t12Basis.calc ? item('refbasis', 'Δ% vs the prior T12 (reference)') : '') + item('ref1', 'T12 actuals') + item('ref3', 'T3 annualized') + item('ref2', 'CY budget') : ''}
     ${item('punit', '$/Unit')}
     ${item('note', 'Note')}
     <button data-all="1" style="color:var(--accent)">Show all</button>`;

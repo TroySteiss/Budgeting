@@ -1407,8 +1407,7 @@ export async function loadBudget(id: number, opts: { extraActual?: StmtData | nu
       const yr = (m: number[] | undefined) => Math.round((m || []).reduce((a, v) => a + (Number(v) || 0), 0) * 100) / 100;
       const by: Record<string, number> = {};
       for (const [gl, m] of Object.entries(calc.actualCal)) by[gl] = yr(m);
-      for (const w of calc.worlds) for (const gl of w.gls) by[gl] = yr(w.actualCal[gl]);
-      t12Basis.basisByGl = by;
+      t12Basis.priorByGl = by;
     }
     lastMonth = t12 ? t12.lastMonth : (template?.lastActual?.month || 10);
     const pt = (await query(
@@ -2560,9 +2559,10 @@ router.delete('/month-actuals/reviews/:id', h(async (req, res) => {
 interface T12Basis { through: string | null; used: string | null; latest: string; ends: { ym: string; period: string; latest: boolean; missing: number }[];
   /** the lines' own basis when behind `used` (Import, no recalculation), the GLs moved past it, its window */
   calc?: string | null; calcGls?: number; calcPeriod?: string;
-  /** each GL's trailing-12 on the basis its line is figured from (the prior window, or its own window once moved to a
-      newer T12): the grid's "Δ% basis T12" column and the PRIOR / NEW T12 chip (Troy 2026-12-02) */
-  basisByGl?: Record<string, number>;
+  /** each GL's trailing-12 on the prior window (`calc`), whichever T12 its line is on: the grid's second growth column,
+      a reference point beside the T12 shown (Troy 2026-12-02: "The basis is now Nov T12 in the comparison, so it is the
+      one that matters. Oct T12 is a reference point"), and the PRIOR T12 chip */
+  priorByGl?: Record<string, number>;
   /** the CY budget compared against: the year the T12 ends in (found = a statement for it is on file) */
   budgetFy?: { year: number; found: boolean; label: string } }
 /* The trailing-12 composed over every actual statement on file for the property. Precedence where two cover a month:
