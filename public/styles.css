@@ -910,3 +910,10 @@ select.bst option { background: var(--panel); color: var(--ink); font-weight: 40
 td.sumprop .sumpropin { display: flex; align-items: center; gap: 8px; }
 td.sumprop select.bst { width: 118px; flex: none; }
 .bstcts { margin-left: 4px; }
+/* import revisions (Troy 2026-12-01): the IMPORT chip and the months an accepted import set (blue, dotted underline;
+   hand-typed cells stay magenta) */
+:root { --drv-imp: #d9effa; --drv-imp-ink: #0f5f8a; --imp: #0277bd; }
+[data-theme="dark"] { --drv-imp: #10293a; --drv-imp-ink: #74c4ef; --imp: #5cb8f0; }
+.drv.drv-imp { background: var(--drv-imp); color: var(--drv-imp-ink); }
+td.m.hard.imp input { color: var(--imp) !important; font-weight: 800 !important; }
+td.m.hard.imp { box-shadow: none; background-image: linear-gradient(90deg, var(--imp) 50%, transparent 50%); background-size: 6px 2px; background-repeat: repeat-x; background-position: bottom; }

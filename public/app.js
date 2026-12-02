@@ -107,6 +107,12 @@ function drvMeta(l) {
     extra.push({ cls: 'drv-t12', tag: 'SMOOTHED', label: `The trailing-12 was smoothed before the formula read it: ${parts.join('; ')}. The T12 total is kept: nothing is added. Turn it off from the row menu.` });
   }
   if (l && l.driver && Array.isArray(l.driver.gapFill) && l.driver.gapFill.length) extra.push({ cls: 'drv-t12', tag: 'GAP FILL', label: `The trailing-12 missed ${l.driver.gapFill.map((m) => MONTHS[m - 1]).join(', ')}: filled from the months either side before the formula read it (a monthly bill hits every month).` });
+  // IMPORT revisions (Troy 2026-12-01: "make import revisions a notation chip with its own formatting"): months an accepted
+  // workbook import set; those cells carry the import's own colour (td.m.imp) until typed over by hand
+  if (l && l.override && l.driver && l.driver.imported && (l.driver.imported.months || []).length) {
+    const im = l.driver.imported, lab = S.bv.monthLabels || MONTHS;
+    extra.push({ cls: 'drv-imp', tag: `IMPORT·${im.months.length} MO`, label: `Set by an accepted import: ${im.months.map((i) => lab[i] || MONTHS[i]).join(', ')} from ${im.file || 'a workbook'}${im.by ? `, accepted by ${im.by}` : ''}${im.at ? ` on ${new Date(im.at).toLocaleDateString()}` : ''}. Type over a month to make it your own number; 🔓 puts the line back on its formula.` });
+  }
   // the recurring-journal split (TPND → TPNDC)
   if (l && l.driver && l.driver.allocOut) { const a = l.driver.allocOut; extra.push({ cls: 'drv-corp', tag: `−${Math.round(a.pct * 10000) / 100}%`, label: `${Math.round(a.pct * 10000) / 100}% of this line moves to ${String(a.to).toUpperCase()} by recurring journal: $${money(a.gross)} gross, $${money(a.out)} to ${String(a.to).toUpperCase()} (Assumptions → journal split)` }); }
   return extra.length ? { ...m, extra } : m;
@@ -2362,6 +2368,9 @@ function gridHtml(bv, totals) {
     const hardSet = l && l.override ? (Array.isArray((l.driver || {}).hard) ? new Set(l.driver.hard) : (l.driver || {}).smooth || (l.driver || {}).method === 'smooth' ? new Set() : 'all') : null;
     const isHard = (i) => !!hardSet && (hardSet === 'all' ? !!m[i] : hardSet.has(i));
     const hard = hardSet === 'all';
+    const impSet = l && l.override && l.driver && l.driver.imported ? new Set(l.driver.imported.months || []) : null;
+    const isImp = (i) => !!impSet && impSet.has(i) && isHard(i) && !actIdx.has(i);
+    const impTip = (i) => `Imported: set by ${(l.driver.imported.file) || 'a workbook'}${l.driver.imported.by ? `, accepted by ${l.driver.imported.by}` : ''}${l.driver.imported.at ? ` on ${new Date(l.driver.imported.at).toLocaleDateString()}` : ''}. Type over it to make it your own number; 🔓 in the row tools puts the line back on its formula.`;
     // LOCKED VACANCY MONTHS (Troy 2026-11-25: "notate w formatting & maybe a lock icon for hard coded vacancy amounts"):
     // on 5031 a month typed as a % of GPR (the row under the line: inputs.vacancyMonthPct, the same boxes that row
     // shows bold, so the two rows always agree) or typed as dollars is hard-coded, so the cell carries the hard look plus
@@ -2406,7 +2415,7 @@ function gridHtml(bv, totals) {
       <td class="code">${a.code}</td>
       <td class="name${histFor(a.code).length ? ' hashist' : ''}" ${histFor(a.code).length ? `data-hist="${a.code}"` : ''} title="${esc(a.name)} ${a.pcode ? '· cat ' + a.pcode : ''}${histFor(a.code).length ? ' — click for the prior T12 / CY budget by month' : ''}">${histFor(a.code).length ? `<span class="hx">${histOpen(a.code) ? '▾' : '▸'}</span>` : ''}${esc(a.name)}${smell ? ` <span class="warnflag" title="Seller billing looks NON-ACCRUAL: ${esc(smell.join('; '))}. Likely bad bills — review, or smooth via WAVG / flat / Minot seasonal.">⚠</span>` : ''}${a.active === false ? ' <span class="badge" title="Deactivated GL still carrying dollars — Recalc zeroes it">inactive — recalc to zero</span>' : ''}${l && l.override ? ` <button class="rb" data-unlock="${a.code}" title="Clear manual override">🔓</button>` : ''}</td>
       ${cols.fx ? `<td style="white-space:nowrap"><button class="drv drv-has ${dm.cls}" data-tools="${a.code}" title="${esc(dm.label)} — click for this line's formula options">${dm.tag}<span class="drv-more" aria-hidden="true">▾</span></button>${drvExtraHtml({ extra: (dm.extra || []).filter((x) => !x.fit) })}${fitChipHtml(a.code, l)}${l && l.round ? `<span class="rnd" title="Standing MROUND to $${l.round} — re-applies on regeneration">≈${l.round}</span>` : ''}${prm ? (prm.steps ? `<button class="fxp fxp-steps" data-steps="${a.code}" title="${esc(prm.label)} — click to place increases in specific months">${esc(prm.value)}</button>` : prm.multi ? `<button class="fxp fxp-steps" data-multi="${a.code}" title="${esc(prm.title || '')} — click to edit every input">${esc(prm.summary)}</button>` : `<input class="fxp" data-fxp="${a.code}" value="${prm.value}" title="${esc(prm.label)} — Enter applies & regenerates">${/%/.test(prm.label) ? '<span class="fxu" title="percent">%</span>' : ''}`) : ''}</td>` : ''}
-      ${monthIdx.map((i) => `<td class="m ${actIdx.has(i) ? 'drv-act' : sp ? '' : dm.cls}${(isHard(i) || vacLock(i)) && !actIdx.has(i) ? ' hard' : ''}${vacLock(i) ? ' vlock' : ''}${revAt(i) && !actIdx.has(i) ? ' rev' : ''}"${vacLock(i) ? ` title="${esc(vacLockTip(i))}"` : isHard(i) && !actIdx.has(i) ? ' title="Hard-coded: this cell was typed or fixed by hand. 🔓 in the row tools puts the line back on its formula."' : revAt(i) && !actIdx.has(i) ? ` title="${esc(revTip(i))}"` : ''}><input data-gl="${a.code}" data-i="${i}" value="${m[i] ? money(Math.round(m[i]) || 0) : ''}"></td>`).join('')}
+      ${monthIdx.map((i) => `<td class="m ${actIdx.has(i) ? 'drv-act' : sp ? '' : dm.cls}${(isHard(i) || vacLock(i)) && !actIdx.has(i) ? ' hard' : ''}${isImp(i) ? ' imp' : ''}${vacLock(i) ? ' vlock' : ''}${revAt(i) && !actIdx.has(i) ? ' rev' : ''}"${vacLock(i) ? ` title="${esc(vacLockTip(i))}"` : isImp(i) ? ` title="${esc(impTip(i))}"` : isHard(i) && !actIdx.has(i) ? ' title="Hard-coded: this cell was typed or fixed by hand. 🔓 in the row tools puts the line back on its formula."' : revAt(i) && !actIdx.has(i) ? ` title="${esc(revTip(i))}"` : ''}><input data-gl="${a.code}" data-i="${i}" value="${m[i] ? money(Math.round(m[i]) || 0) : ''}"></td>`).join('')}
       ${cols.annual ? `<td class="ann ${ann < 0 ? 'neg' : ''}${hard && ann ? ' hard' : ''}"><input data-ann="${a.code}" value="${ann ? money(Math.round(ann) || 0) : ''}" title="${bv.annual ? bv.budget.year : 'Year 1'} total — type a new total and the months rescale proportionally (distribution kept)">${bv.annual && GPR_SHARE_PCODES.has(a.pcode) ? (a.code === '5031' ? gprShare(ann, budGprHap, true) : gprShare(ann, budGpr)) : ''}</td>` : ''}
       ${refCells(a.code, 'detail', ann, !!(l && l.override))}
       ${cols.punit ? `<td>${ann ? money(ann / units) : ''}</td>` : ''}
@@ -3001,6 +3010,7 @@ const TAG_KEY = [
 
   ['+ SMOOTH', 'A second chip: missed-bill smoothing applied on top of the line formula (months fixed, rounded to $5).'],
   ['MAN', 'Typed by hand; formulas do not touch it until it is unlocked.'],
+  ['IMPORT·n MO', 'A second chip: n months set by an accepted workbook import (the cells in blue, dotted underline). Typing over a month makes it your own.'],
   ['TOTAL', 'A year total typed by hand, spread on the previous shape.'],
   ['—', 'No formula and no dollars.'],
   ['tag*', 'A formula line whose cells were then revised by hand.'],

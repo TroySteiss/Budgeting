@@ -2282,8 +2282,15 @@ router.put('/budgets/:id/lines/:gl', h(async (req, res) => {
     // A smoothed line is still formula-driven (the formula's months, smoothed): none of its cells are typed until one is.
     const smoothed = !!(prev as any).smooth || (prev as any).method === 'smooth';
     if (!wasOverride || Array.isArray(prev.hard) || smoothed) (existing.driver as any).hard = [...new Set<number>([...(wasOverride && Array.isArray(prev.hard) ? prev.hard : []), ...changed])].sort((a, b) => a - b);
+    // a month typed over by hand is no longer the import's number
+    const imp = (existing.driver as any).imported;
+    if (imp && Array.isArray(imp.months)) {
+      const left = imp.months.filter((i: number) => !changed.includes(i));
+      if (left.length) (existing.driver as any).imported = { ...imp, months: left }; else delete (existing.driver as any).imported;
+    }
   }
   if (typeof override === 'boolean') existing.override = override;
+  if (override === false && existing.driver && (existing.driver as any).imported) { const { imported: _i, ...d1 } = existing.driver as any; existing.driver = d1; }
   /* RESET TO ENGINE FORMULA (Troy 2026-11-30: "Cant reset the formula for Management fee if changed"): back to the
      engine's own formula means the formula picked on this row goes too — its shape (T12 / 12, same month...), its fit to
      T12 and a curve borrowed from another GL — not only the hand-typed flag. A row shape kept the fee on that shape
@@ -3924,7 +3931,8 @@ async function draftChanges(lb: LoadedBudget, parsed: ReviewDraft, filename: str
 }
 /** Accepted import rows onto the budget's lines: the changed months become typed cells (the line keeps its formula,
     flagged revised, `hard` = those months), a changed note replaces the line's note. */
-function applyDraftRows(lb: LoadedBudget, rows: ImportReviewRow[]): { changed: number; cells: number; notes: { gl: string; name: string; note: string }[] } {
+function applyDraftRows(lb: LoadedBudget, rows: ImportReviewRow[], src?: { file: string; by: string }): { changed: number; cells: number; notes: { gl: string; name: string; note: string }[] } {
+  const at = new Date().toISOString();
   const byGl = new Map(lb.lines.map((l) => [l.gl_code, l]));
   let changed = 0, cells = 0;
   const notes: { gl: string; name: string; note: string }[] = [];
@@ -3941,6 +3949,16 @@ function applyDraftRows(lb: LoadedBudget, rows: ImportReviewRow[]): { changed: n
       l.driver = prev.method && prev.method !== 'manual' ? { ...prev, revised: true } : { method: 'manual' } as any;
       const smoothed = !!prev.smooth || prev.method === 'smooth';
       if (!wasOverride || Array.isArray(prev.hard) || smoothed) (l.driver as any).hard = [...new Set<number>([...(wasOverride && Array.isArray(prev.hard) ? prev.hard : []), ...r.typed])].sort((x, y) => x - y);
+      /* IMPORT REVISIONS (Troy 2026-12-01: "make import revisions a notation chip with its own formatting"): the months an
+         accepted import set, and where they came from; the grid shows an IMPORT chip and colours those cells. A month typed
+         over in the review itself (r.edited) is the user's own number, not the file's. A later import adds its months. */
+      if (src) {
+        const fromFile = r.typed.filter((i) => !(r.edited || []).includes(i));
+        const was = prev.imported && Array.isArray(prev.imported.months) ? prev.imported.months : [];
+        const mon = [...new Set<number>([...was.filter((i: number) => !r.typed.includes(i)), ...fromFile])].sort((x, y) => x - y);
+        if (mon.length) (l.driver as any).imported = { file: String(r.file || src.file || '').slice(0, 120), by: src.by, at, months: mon };
+        else delete (l.driver as any).imported;
+      }
       changed++; cells += r.typed.length;
     }
     if (r.note != null) { l.note = r.note; notes.push({ gl: r.gl, name: lb.coaMap.get(r.gl)?.name || '', note: r.note }); }
@@ -4137,7 +4155,7 @@ router.post('/budgets/:id/import-review', h(async (req, res) => {
   const user = req.session.username || '';
   const capAccept = !!ir.capital && capDec === 'accept';
   if (accept.length || capAccept) await captureSnapshot(lb, `before import review ${String(ir.file || '').slice(0, 30)}`, user);
-  const applied = applyDraftRows(lb, accept);
+  const applied = applyDraftRows(lb, accept, { file: ir.file, by: user });
   const inputs: BudgetInputs = { ...lb.budget.inputs } as any;
   if (capAccept) inputs.capital = ir.capital!.to;
   const capital = capDec === 'accept' || capDec === 'deny' ? null : ir.capital;
