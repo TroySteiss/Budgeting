@@ -183,6 +183,10 @@ export interface BudgetInputs {
   /** annual, new acquisitions: how many start-up months of operations are left out of the
       trailing-12 history (default 1 — the first month; 0-3) */
   startupExclude?: number;
+  /** annual: the month the trailing-12 ENDS ('YYYY-MM'); null/unset = the latest posted month. Pinning an earlier
+      month (Troy 2026-12-02: "regress back to Nov '25 for calculations, T12 basis, etc") moves the whole history —
+      the T12 column, the last-actual month every formula starts from, T3/T4 — to that window. */
+  t12Through?: string | null;
   /** annual: the first-year management fee — `pct` for the first 12 months of ownership starting
       `start` ('YYYY-MM'). Unset = the property's acquisition budget / the template's acquisition
       date; pct null or 0 = no first-year rate. */

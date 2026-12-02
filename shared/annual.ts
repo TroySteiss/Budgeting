@@ -174,7 +174,31 @@ export interface Trailing12 {
 /** How many start-up months of a new acquisition are left out of its history by default. */
 export const STARTUP_EXCLUDE_DEFAULT = 1;
 const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-export function trailing12(stmts: (StmtData | null | undefined)[], opts: { excludeStartup?: number; back?: number } = {}): Trailing12 | null {
+/* ONE PUBLISHED MONTH FOR EVERY PROPERTY (Troy 2026-12-02: "drop in a 1 month property comparison for all budgets and
+   have the T12 for the specific month added in & replaced"): a property's Actual column of a one-period Property
+   Comparison as a one-column actual statement (data.source 'month'). Same rows a 12 Month Statement keeps — the chart's
+   detail GLs with something posted; the report's subtotals and accounts outside the chart are left out (counted back).
+   trailing12 composes it with the other statements; composeT12 lets it win its month. Pure. */
+export function monthStatement(rows: { gl: string; name: string; actual: Record<string, number> }[], code: string, calYear: number, calMonth: number, detail: Set<string>): { stmt: StmtData & { source: 'month' }; kept: number; outside: string[] } {
+  const out: StmtRow[] = [];
+  const outside: string[] = [];
+  for (const r of rows) {
+    const v = Math.round((Number(r.actual?.[code]) || 0) * 100) / 100;
+    if (!v) continue;
+    if (!detail.has(String(r.gl))) { if (!/^(total|net |sub-total)/i.test(String(r.name || '').trim()) && Number(r.gl) >= 4000) outside.push(String(r.gl)); continue; }
+    out.push({ gl: String(r.gl), name: String(r.name || '').trim(), months: [v], total: v });
+  }
+  return { stmt: { monthCal: [calMonth], monthYear: [calYear], rows: out, source: 'month' }, kept: out.length, outside };
+}
+
+/** `through` (year*12 + month-1): columns after it are left out, so the window ends at the latest posted month on or
+    before it — the budget's chosen T12 basis (Troy 2026-12-02: "regress back to Nov '25 … so that we can toggle where it
+    is advantageous"). */
+export const monthKey = (ym: string | null | undefined): number | null => {
+  const m = String(ym || '').match(/^(\d{4})-(\d{1,2})$/);
+  return m && Number(m[2]) >= 1 && Number(m[2]) <= 12 ? Number(m[1]) * 12 + Number(m[2]) - 1 : null;
+};
+export function trailing12(stmts: (StmtData | null | undefined)[], opts: { excludeStartup?: number; back?: number; through?: number | null } = {}): Trailing12 | null {
   const list = stmts.filter((s): s is StmtData => !!s?.rows?.length && !!s.monthCal?.length);
   if (!list.length) return null;
   // (year*12+month) → gl → value, first statement in the list wins
@@ -195,6 +219,7 @@ export function trailing12(stmts: (StmtData | null | undefined)[], opts: { exclu
       if (!y) return;                       // undated columns can't be placed in a window
       const key = y * 12 + (m - 1);
       if (key > sLast) return;             // an empty future column is not data
+      if (opts.through != null && key > opts.through) return;   // after the chosen T12 end
       covered.add(key);
       if (key > last) last = key;
       if (!cell.has(key)) cell.set(key, new Map());
@@ -2752,8 +2777,8 @@ export function generateAnnualLines(coaList: CoaAccount[], inputs: BudgetInputs,
       if (userShaped.has(gl)) continue;                             // built above on the row's own shape; added to the wage base below
       if (!annual) {
         // the roster is authoritative for every wage GL: one it books NOTHING to is a set
-        // zero, so the trailing-12 fallback below cannot refill it (rovers and grounds are
-        // booked to 6404 — a T12 6407 on top would count them twice)
+        // zero, so the trailing-12 fallback below cannot refill it (rovers book to 6407 and
+        // grounds to 6404 — a T12 line on top would count them twice)
         if (rosterWages && WAGE_GLS.includes(gl) && annual === 0) mk(gl, zero12(), rosterDriver);
         continue;
       }

@@ -6,9 +6,9 @@ import multer from 'multer';
 import { query, tx, inRegion, regionOfRequest, currentRegion } from './db.js';
 import { logChange, withChangeCtx, changeLabel, noteLineDiffs, trackingChanges, diffLines, flushChangeLog } from './change-log.js';
 import { requireAuth, requireAdmin, login, logout, status } from './auth.js';
-import { parseUwBook, parseUad, parseComparison, parseSellerT12, parsePayrollModel, parseReviewDraft, parseReviewDrafts, type ReviewDraft, parseComparisonActuals, parseBudgetCsvBlocks, budgetCsvBlockText, parseMonarchStatement, parseYardiBudgetTemplate, parsePayrollTemplate, detectUploadKind, parseReviewApply, type BudgetCsvParsed } from './importers.js';
+import { parseUwBook, parseUad, parseComparison, parseSellerT12, parsePayrollModel, parseReviewDraft, parseReviewDrafts, type ReviewDraft, parseComparisonActuals, type ComparisonActualsParsed, parseBudgetCsvBlocks, budgetCsvBlockText, parseMonarchStatement, parseYardiBudgetTemplate, parsePayrollTemplate, detectUploadKind, parseReviewApply, type BudgetCsvParsed } from './importers.js';
 import {
-  generateAnnualLines, regenerateAnnual, defaultAnnualInputs, copyFormulas, sectionFormulaSource, applyY1Plan, clearY1Plan, y1Check, type Y1Plan, stmtCalendar, trailing12, annualizedFromCal,
+  generateAnnualLines, regenerateAnnual, defaultAnnualInputs, copyFormulas, sectionFormulaSource, applyY1Plan, clearY1Plan, y1Check, type Y1Plan, stmtCalendar, trailing12, monthKey, monthStatement, annualizedFromCal,
   acqCalendarPlan, applyPlanSlice, postedSinceClosing, type AcqHistory, sellerFillT12, dqChain, fitToT12, acqDelinquency, applyT12Adjust, FIXED_ANNUAL_GLS, y1MonthsIn, uwCheck, sinceClosing, contractLine, ACQ_FIT_DEFAULT, TURN_EXPENSE_GLS, expirationsFromLeases, lagMonths, type AcqPlan,
   refFromCalendar, refColumn, ENGINE_VERSION, changesSince, effectiveRules, followsDefaults, builtinShape, shapeRule, ruleShapeOf, isEngineRule, CORP_RATES, type AnnualRule, budgetRefLabel, formulaSetFromBudget, applyFormulaSet, formulaOverride, formulaSetGls, corpGuidanceLine, scalePlanLines, taxFloor, uwDqBundle, fillCalMonths, mgmtFeeOnIncome, mgmtFeeRates, vacancyMonthOverride, fillDeadMonths, capUtilityRecovery, timingDefaultsFromRules, flatFeeBilling, applyShapeFrom, summaryColumn, summaryLabels, type SummaryCol, type FormulaSet, type TemplateData, type StmtData, type AnnualSources, gprStepsForTarget, gprStepsSummary, FLAT_FEE_PROPERTIES, ALLOC_OUT_DEFAULTS, allocOutFor, guidanceCheck, DEFAULT_GUIDANCE, normalizeGuidance, elevatedInsuranceRate, type BudgetGuidance, noiQuarters, refollowMgmtFee, spikeShare, isFyBudgetStmt, clearRowFormula } from '../shared/annual.js';
 import { loadAnnualRules } from './annual-rules.js';
@@ -546,6 +546,11 @@ router.post('/uploads/parse', upload.single('file'), h(async (req, res) => {
     const parsed = parseComparison(buf);
     return res.json({ kind, filename: req.file.originalname, comparison: parsed });
   }
+  if (kind === 'month_actuals') {
+    let p;
+    try { p = parseComparisonActuals(buf); } catch (e: any) { return res.status(422).json({ error: String(e?.message || e) }); }
+    return res.json({ kind, filename: req.file.originalname, month: await monthActualsPreview(p), comparison: p });
+  }
   if (kind === 'seller_t12') {
     const parsed = parseSellerT12(buf);
     return res.json({ kind, filename: req.file.originalname, t12: parsed });
@@ -624,6 +629,45 @@ router.post('/uploads/apply', h(async (req, res) => {
     [kind, filename || '', user, JSON.stringify(payload || {})]
   )).rows[0].id;
 
+  if (kind === 'month_actuals') {
+    // payload = the parsed comparison; mappings = { properties: [codes], budgets: [ids] } picked in the preview
+    const p = payload as ComparisonActualsParsed;
+    if (!p || !Array.isArray(p.rows) || !(p.calMonth >= 1 && p.calMonth <= 12) || !(p.calYear > 2000)) return res.status(400).json({ error: 'No month to apply' });
+    const coa = await loadCoa();
+    const detail = new Set(coa.filter((a) => a.kind === 'detail').map((a) => a.code));
+    const want = new Set(((mappings?.properties || []) as any[]).map((c) => String(c).toLowerCase()));
+    const known = new Set((await query('select code from properties')).rows.map((r: any) => r.code));
+    const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    const period = `${MON[p.calMonth - 1]} ${p.calYear}`;
+    const saved: { code: string; stmtId: number; replaced: number; rows: number }[] = [];
+    for (const code of p.properties.map((c) => c.toLowerCase())) {
+      if (!want.has(code) || !known.has(code)) continue;
+      const { stmt, kept } = monthStatement(p.rows, code, p.calYear, p.calMonth, detail);
+      if (!kept) continue;
+      // the same month dropped in before is REPLACED (a re-published month); other statements stay as they were
+      const del = await query(`delete from stmt_snapshots where property_code=$1 and kind='actual' and data->>'source'='month'
+        and (data->'monthCal'->>0)::int=$2 and (data->'monthYear'->>0)::int=$3`, [code, p.calMonth, p.calYear]);
+      const id = (await query(
+        'insert into stmt_snapshots(property_code, upload_id, kind, label, period, book, data) values($1,$2,$3,$4,$5,$6,$7) returning id',
+        [code, uploadId, 'actual', `${filename || 'Property Comparison'} — ${period} actuals`, period, p.book || '', JSON.stringify(stmt)]
+      )).rows[0].id;
+      saved.push({ code, stmtId: id, replaced: del.rowCount || 0, rows: kept });
+    }
+    // regenerate the budgets picked in the preview on the new T12 (a save point first; overrides kept)
+    const savedCodes = new Set(saved.map((s) => s.code));
+    const rebuilt: { id: number; code: string; t12: string | null }[] = [];
+    for (const bid of ((mappings?.budgets || []) as any[]).map(Number).filter(Boolean)) {
+      const lb = await loadBudget(bid);
+      if (!lb || !lb.annual || !savedCodes.has(String(lb.budget.property_code).toLowerCase())) continue;
+      await captureSnapshot(lb, `Before ${period} actuals`, user);
+      const built = buildLines(lb, lb.budget.inputs, lb.lines);
+      await saveLines(bid, built.lines, true);
+      await query('update budgets set updated_at=now() where id=$1', [bid]);
+      rebuilt.push({ id: bid, code: String(lb.budget.property_code), t12: lb.t12Basis?.used || null });
+    }
+    logChange(user, 'month actuals', { filename, period, saved: saved.map((s) => s.code), rebuilt: rebuilt.map((b) => b.id) });
+    return res.json({ ok: true, uploadId, period, saved, rebuilt });
+  }
   if (kind === 'review_apply') {
     // saved as the upload itself (payload.rows); applying works off the newest one, from the Data page
     logChange(user, 'upload review workbook', { filename, rows: (payload?.rows || []).length });
@@ -846,6 +890,8 @@ interface LoadedBudget {
   fyBudget: { stmtId: number; label: string; period: string; cal: Record<string, Months>; rawCal: Record<string, Months>; nMonths: number; isFy: boolean; linked: boolean } | null;
   /** NOI of the T12 windows ending 2 / 1 / 0 months before the last posted month (null = not fully on file) */
   noiTrend: { back: number; label: string; noi: number | null }[]; t12End: { month: number; year: number } | null; t12Live: number;
+  /** the T12 end the budget uses and the ones it can pick ('YYYY-MM'; through null = following the latest) */
+  t12Basis: T12Basis | null;
   /** the companion NOI cash on cash counts (TPNDC on TPND) and where it came from */
   companionNoi: { amount: number; from: 'typed' | 't12'; to: string; period?: string } | null;
   /** prior-year trailing-12s (windows ending 12 / 24 / 36 months before the current one) with every month on
@@ -1004,6 +1050,7 @@ export async function loadBudget(id: number): Promise<LoadedBudget | null> {
   const noiTrend: { back: number; label: string; noi: number | null }[] = [];
   const priorT12: { label: string; noi: Months; income: Months; expense: Months }[] = [];
   let t12End: { month: number; year: number } | null = null;
+  let t12Basis: T12Basis | null = null;
   let payrollTpl: LoadedBudget['payrollTpl'] = null;
   // the default wage source for an annual budget: the Pay-rates tab's roster + raise entries
   // (Troy 2026-11-09). Aggregates by wage GL only; null = no cycle for the year / nobody booked here.
@@ -1144,7 +1191,30 @@ export async function loadBudget(id: number): Promise<LoadedBudget | null> {
     // the trailing-12 window is composed across every actual statement on file
     // for the property (the linked one wins): a Jan–Dec export in November
     // carries empty Nov–Dec, and those come from last year's statement
-    const t12 = stmtActual ? await composeT12(budget.property_code, budget.py_stmt_id, stmtActual, budget.inputs?.startupExclude) : null;
+    const t12Latest = stmtActual ? await composeT12(budget.property_code, budget.py_stmt_id, stmtActual, budget.inputs?.startupExclude) : null;
+    // the budget's chosen T12 end (inputs.t12Through, Troy 2026-12-02); unset = the latest posted month
+    const thr = monthKey(budget.inputs?.t12Through);
+    const latestKey = t12Latest && t12Latest.lastYear ? t12Latest.lastYear * 12 + t12Latest.lastMonth - 1 : null;
+    const pinned = thr != null && latestKey != null && thr < latestKey;
+    const t12 = pinned && stmtActual ? (await composeT12(budget.property_code, budget.py_stmt_id, stmtActual, budget.inputs?.startupExclude, 0, thr)) || t12Latest : t12Latest;
+    if (latestKey != null) {
+      // the ends a budget can pick: the latest, and each of the three before it whose whole window is on file
+      const ym = (k: number) => `${Math.floor(k / 12)}-${String((k % 12) + 1).padStart(2, '0')}`;
+      // the ends a budget can pick: the latest, and the window each of the three months before it gives (the latest
+      // posted month on or before it — so a property whose history stops short still offers where it stood)
+      const ends: T12Basis['ends'] = [];
+      const add = (w: typeof t12Latest, latest: boolean) => {
+        if (!w || !w.lastYear) return;
+        const e = ym(w.lastYear * 12 + w.lastMonth - 1);
+        if (!ends.some((x) => x.ym === e)) ends.push({ ym: e, period: w.period, latest, missing: (w.missing || []).length });
+      };
+      add(t12Latest, true);
+      for (const back of [1, 2, 3]) add(await composeT12(budget.property_code, budget.py_stmt_id, stmtActual!, budget.inputs?.startupExclude, 0, latestKey - back), false);
+      if (pinned) add(t12, false);
+      ends.sort((a, b) => (a.ym < b.ym ? 1 : -1));
+      const usedYm = t12 && t12.lastYear ? ym(t12.lastYear * 12 + t12.lastMonth - 1) : null;
+      t12Basis = { through: pinned ? usedYm : null, used: usedYm, latest: ym(latestKey), ends };
+    }
     actualCal = t12?.cal || null;
     // a new acquisition: the months before ownership follow the seller T12's pattern, not a flat average (sellerFillT12)
     if (actualCal && t12 && y1Plan && (t12.dead.length || (t12.startup || []).length)) {
@@ -1164,9 +1234,11 @@ export async function loadBudget(id: number): Promise<LoadedBudget | null> {
     // NOI of the trailing-12 windows that ended 2, 1 and 0 months before the last posted month
     // (the Summary tab's trend columns) — only where every month of the window is on file
     if (stmtActual && t12) {
+      // the trend columns stay on the LATEST posted month whatever T12 end the budget picked
+      const tl = t12Latest || t12;
       for (const back of [2, 1, 0]) {
-        const w = back === 0 ? t12 : await composeT12(budget.property_code, budget.py_stmt_id, stmtActual, budget.inputs?.startupExclude, back);
-        const end = (t12.lastYear * 12 + (t12.lastMonth - 1)) - back;
+        const w = back === 0 ? tl : await composeT12(budget.property_code, budget.py_stmt_id, stmtActual, budget.inputs?.startupExclude, back);
+        const end = (tl.lastYear * 12 + (tl.lastMonth - 1)) - back;
         const label = `${['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][((end % 12) + 12) % 12]}.`;
         noiTrend.push({ back, label, noi: w ? r2(refColumn(w.cal).totals['7280'] || 0) : null });
       }
@@ -1174,7 +1246,7 @@ export async function loadBudget(id: number): Promise<LoadedBudget | null> {
       // prior-year T12s dropped in on the Data page: the same window one, two, three years back,
       // only where every month is on file (no gaps filled in)
       for (const back of [12, 24, 36]) {
-        const w = await composeT12(budget.property_code, budget.py_stmt_id, stmtActual, 0, back);
+        const w = await composeT12(budget.property_code, budget.py_stmt_id, stmtActual, 0, back, pinned ? thr : null);
         if (!w || (w.missing || []).length || (w.dead || []).length) continue;
         const end = (t12.lastYear * 12 + (t12.lastMonth - 1)) - back;
         const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -1309,7 +1381,7 @@ export async function loadBudget(id: number): Promise<LoadedBudget | null> {
     : typedCo ? { amount: typedCo, from: 'typed', to: coSplit.to }
     : await companionT12Noi(coSplit.to);
   return { budget, lines, coa, coaMap, uw, comps, catShapes, payrollWages, leases, companionNoi, rollAsOf, rollMarket, sellerUtil, charges, sellerRows, defaultRules, timingDefaults, savePoints, payrollTpl, rosterLink, acquisition, y1Plan, uwBasisLatest, burdenSrc, burdenGlSrc, shapeGlSrc, guidance, refKey,
-           annual, stmtActual, stmtBudget, template, actualCal, budgetCal, budgetRefCal, fyBudget, lastMonth, t12Missing, t12Dead, t12Live, t12Startup, t12Early, noiTrend, t12End, ref, refLabel, refs, priorT12 };
+           annual, stmtActual, stmtBudget, template, actualCal, budgetCal, budgetRefCal, fyBudget, lastMonth, t12Missing, t12Dead, t12Live, t12Startup, t12Early, noiTrend, t12End, t12Basis, ref, refLabel, refs, priorT12 };
 }
 
 /* SAVING A BUDGET'S LINES IN ONE STATEMENT (Troy 2026-11-18: "Changes are getting extremely slow"): the lines used to go
@@ -1637,6 +1709,7 @@ function budgetView(lb: LoadedBudget) {
     t12Dead: lb.annual ? lb.t12Dead : [],
     // new acquisition: start-up month(s) left out of the history, and months 2-3 of operations still in it
     t12Startup: lb.annual ? lb.t12Startup : [],
+    t12Basis: lb.annual ? lb.t12Basis : null,
     t12Early: lb.annual ? lb.t12Early : [],
     t12Live: lb.annual ? lb.t12Live : 12,
     compWeights: lb.comps?.byGl || null,
@@ -2039,9 +2112,53 @@ async function companionT12Noi(code: string | null | undefined): Promise<{ amoun
   } catch { return null; }
 }
 
-async function composeT12(propertyCode: string, preferredId: number | null, preferred: StmtData, excludeStartup?: number, back = 0) {
+/** The Data page's preview of a one-month Property Comparison: per property in the file, whether the tool knows it,
+    the rows kept, whether the month is already on file (and from where), and its annual budgets with their T12 end now
+    and after. Budgets default to picked when they are for a later year and not yet Submitted / Approved. */
+async function monthActualsPreview(p: ComparisonActualsParsed) {
+  const coa = await loadCoa();
+  const detail = new Set(coa.filter((a) => a.kind === 'detail').map((a) => a.code));
+  const key = p.calYear * 12 + p.calMonth - 1;
+  const ym = (k: number) => `${Math.floor(k / 12)}-${String((k % 12) + 1).padStart(2, '0')}`;
+  const props = new Map((await query('select code, name from properties')).rows.map((r: any) => [r.code, r.name]));
+  const total = (gl: string, code: string) => r2(Number(p.rows.find((r) => r.gl === gl)?.actual?.[code]) || 0);
+  const out: any[] = [];
+  for (const code0 of p.properties) {
+    const code = code0.toLowerCase();
+    const { stmt: mst, kept, outside } = monthStatement(p.rows, code, p.calYear, p.calMonth, detail);
+    const row: any = { code, name: props.get(code) || null, known: props.has(code), rows: kept, outside, gpr: total('4994', code), noi: total('7280', code), budgets: [] as any[], onFile: null as string | null };
+    if (row.known) {
+      const st = (await query(`select id, period, label, data from stmt_snapshots where property_code=$1 and kind='actual' order by created_at desc`, [code])).rows as any[];
+      const hit = st.find((s) => (s.data?.monthCal || []).some((m: number, i: number) => (s.data.monthYear?.[i] || 0) * 12 + m - 1 === key && (s.data.rows || []).some((r: any) => Number(r.months?.[i]) || 0)));
+      row.onFile = hit ? (hit.data?.source === 'month' ? 'dropped in before — replaced' : `in ${hit.period || hit.label} — this file wins the month`) : null;
+      const bs = (await query(`select id, year, label, status, py_stmt_id, inputs->>'t12Through' as thr from budgets
+        where property_code=$1 and (budget_type='annual' or inputs->>'mode'='annual') order by year desc, id`, [code])).rows as any[];
+      for (const b of bs) {
+        const sa = b.py_stmt_id ? (await query('select data from stmt_snapshots where id=$1', [b.py_stmt_id])).rows[0]?.data : null;
+        const thr = monthKey(b.thr);
+        const now = sa ? await composeT12(code, b.py_stmt_id, sa, undefined, 0, thr) : null;
+        const after = sa ? await composeT12(code, b.py_stmt_id, sa, undefined, 0, thr, mst) : null;
+        const end = (w: typeof now) => (w && w.lastYear ? ym(w.lastYear * 12 + w.lastMonth - 1) : null);
+        // the months the new window has no statement for (history on file stops short of the month before)
+        const gaps = after ? (after.missing || []) : [];
+        row.budgets.push({ id: b.id, year: b.year, label: b.label, status: b.status || 'draft', linked: !!sa,
+          t12Now: end(now), t12After: end(after), pinned: thr != null, gaps,
+          pick: !!sa && !gaps.length && Number(b.year) > p.calYear && !['submitted', 'approved'].includes(b.status) });
+      }
+    }
+    out.push(row);
+  }
+  return { label: p.label, period: p.period, book: p.book, calYear: p.calYear, calMonth: p.calMonth, properties: out };
+}
+interface T12Basis { through: string | null; used: string | null; latest: string; ends: { ym: string; period: string; latest: boolean; missing: number }[] }
+/* The trailing-12 composed over every actual statement on file for the property. Precedence where two cover a month:
+   a month dropped in from a one-month Property Comparison (data.source 'month', newest first — the published month
+   REPLACES what any statement had for it, Troy 2026-12-02), then the budget's linked statement, then the others newest first. */
+async function composeT12(propertyCode: string, preferredId: number | null, preferred: StmtData, excludeStartup?: number, back = 0, through: number | null = null, extra: StmtData | null = null) {
   const others = (await query(`select id, data from stmt_snapshots where property_code=$1 and kind='actual' and id <> coalesce($2, -1) order by created_at desc`, [propertyCode, preferredId])).rows;
-  return trailing12([preferred, ...others.map((r: any) => r.data as StmtData)], { ...(excludeStartup != null ? { excludeStartup: Number(excludeStartup) } : {}), back });
+  const isMonth = (d: any) => d?.source === 'month';
+  const list = [...(extra ? [extra] : []), ...others.filter((r: any) => isMonth(r.data)).map((r: any) => r.data as StmtData), preferred, ...others.filter((r: any) => !isMonth(r.data)).map((r: any) => r.data as StmtData)];
+  return trailing12(list, { ...(excludeStartup != null ? { excludeStartup: Number(excludeStartup) } : {}), back, through });
 }
 
 /** The actuals + budget statements parsed out of a Yardi template's PriorFinancials (same upload). */

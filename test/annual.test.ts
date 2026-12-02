@@ -699,7 +699,7 @@ describe('detectUploadKind — Data page auto-detect', () => {
     ['rentroll-unit-level.xlsx', 'rent_roll'],
     ['minot4-12mo-budget.xlsx', 'statement'],
     ['comparison-minot4.xlsx', 'comparison'],
-    ['comparison-northda-aug26.xlsx', 'comparison'],
+    ['comparison-northda-aug26.xlsx', 'month_actuals'],
     ['bismarck-uw.xlsx', 'uw_book'],
     ['jamestown-uw.xlsx', 'uw_book'],
     ['deerridge-t12.xlsx', 'seller_t12'],
@@ -3339,5 +3339,55 @@ describe('reset to engine formula (Troy 2026-11-30: "Cant reset the formula for 
     expect((r.inputs.baseline as any).glMround).toEqual({ '6112': 10 });
     expect((gen(r.inputs).driver as any).method).toBe('mgmtPct');
     expect(clearRowFormula(r.inputs, '6112').changed).toBe(false);
+  });
+});
+
+import { monthStatement, monthKey } from '../shared/annual.js';
+describe('one published month for every budget + the T12 end (Troy 2026-12-02)', () => {
+  // a Jan-Dec 2026 export pulled in November (Jan-Oct posted) + last year's Jan-Dec 2025
+  const yr = (y: number, upTo: number, base: number) => ({
+    monthCal: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12], monthYear: Array(12).fill(y),
+    rows: [{ gl: '4994', name: 'GPR', months: Array.from({ length: 12 }, (_, i) => (i < upTo ? base + i : 0)), total: 0 },
+           { gl: '6170', name: 'Repairs', months: Array.from({ length: 12 }, (_, i) => (i < upTo ? 10 : 0)), total: 0 }],
+  });
+  const cy = yr(2026, 10, 1000), py = yr(2025, 12, 900);
+  const cmp = [
+    { gl: '4994', name: 'TENANT GROSS POTENTIAL', actual: { clnd: 1500, spnd: 700 } },
+    { gl: '5004', name: 'TOTAL NET GROSS POTENTIAL RENT', actual: { clnd: 1500, spnd: 700 } },
+    { gl: '6170', name: 'REPAIRS', actual: { clnd: 25, spnd: 0 } },
+    { gl: '5006', name: 'TENANT RENT', actual: { clnd: 3, spnd: 0 } },
+  ];
+  const detail = new Set(['4994', '6170']);
+  it('monthStatement: the property\'s Actual column on the chart\'s detail GLs, subtotals and zeros left out', () => {
+    const m = monthStatement(cmp, 'clnd', 2026, 11, detail);
+    expect(m.stmt).toMatchObject({ monthCal: [11], monthYear: [2026], source: 'month' });
+    expect(m.stmt.rows.map((r) => [r.gl, r.months[0]])).toEqual([['4994', 1500], ['6170', 25]]);
+    expect(m.outside).toEqual(['5006']);
+    expect(monthStatement(cmp, 'spnd', 2026, 11, detail).stmt.rows.map((r) => r.gl)).toEqual(['4994']);
+  });
+  it('the dropped-in month extends the T12 to Nov 2026 and wins its month over another statement', () => {
+    const before = trailing12([cy, py])!;
+    expect(before.period).toBe('Nov 2025-Oct 2026');
+    const nov = monthStatement(cmp, 'clnd', 2026, 11, detail).stmt;
+    const after = trailing12([nov, cy, py])!;
+    expect(after.period).toBe('Dec 2025-Nov 2026');
+    expect(after.lastMonth).toBe(11);
+    expect(after.cal['4994'][10]).toBe(1500);          // Nov 2026, not Nov 2025's 910
+    expect(after.cal['6170'][10]).toBe(25);
+    // a statement that already had Nov 2026 gives way when the month statement comes first (composeT12's order)
+    const cyFull = yr(2026, 11, 1000);
+    expect(trailing12([nov, cyFull, py])!.cal['4994'][10]).toBe(1500);
+  });
+  it('through: the T12 pinned to Oct 2026 keeps Nov 2025 after Nov 2026 is on file', () => {
+    const nov = monthStatement(cmp, 'clnd', 2026, 11, detail).stmt;
+    expect(monthKey('2026-10')).toBe(2026 * 12 + 9);
+    expect(monthKey('2026-13')).toBeNull();
+    const pinned = trailing12([nov, cy, py], { through: monthKey('2026-10') })!;
+    expect(pinned.period).toBe('Nov 2025-Oct 2026');
+    expect(pinned.lastMonth).toBe(10);
+    expect(pinned.cal['4994'][10]).toBe(910);           // Nov 2025
+    expect(pinned).toEqual(trailing12([cy, py]));
+    // a cap at or after the latest month changes nothing
+    expect(trailing12([nov, cy, py], { through: monthKey('2027-03') })).toEqual(trailing12([nov, cy, py]));
   });
 });

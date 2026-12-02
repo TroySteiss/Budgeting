@@ -1762,7 +1762,7 @@ export function budgetCsvBlockText(b: BudgetCsvParsed): string {
 /** Guess which upload a workbook is from its sheet names / title cells so the
     Data page can take any file without asking what it is first. Returns null
     when nothing recognisable is found (the user then picks the kind). */
-export type UploadKind = 'uw_book' | 'rent_roll' | 'comparison' | 'seller_t12' | 'payroll' | 'yardi_template' | 'statement' | 'staffing' | 'payroll_template' | 'review_apply';
+export type UploadKind = 'uw_book' | 'rent_roll' | 'comparison' | 'month_actuals' | 'seller_t12' | 'payroll' | 'yardi_template' | 'statement' | 'staffing' | 'payroll_template' | 'review_apply';
 export function detectUploadKind(buf: Buffer): UploadKind | null {
   const wb = XLSX.read(buf, { type: 'buffer', sheetRows: 150 });
   const names = wb.SheetNames;
@@ -1789,7 +1789,13 @@ export function detectUploadKind(buf: Buffer): UploadKind | null {
   const first = XLSX.utils.sheet_to_json<any[]>(wb.Sheets[names[0]], { header: 1, raw: true, defval: null }) as any[][];
   const head = first.slice(0, 8).map((r) => (r || []).map((v) => (v == null ? '' : String(v))).join(' ')).join('\n');
   if (/rent roll|unit availability details/i.test(head)) return 'rent_roll';
-  if (/property comparison/i.test(head)) return 'comparison';
+  if (/property comparison/i.test(head)) {
+    // ONE period with Actual / Budget columns per property = that month's published financials for every property
+    // (Troy 2026-12-02); a comp set is a range ("Nov 2025-Oct 2026")
+    const per = (head.match(/period\s*=\s*([^\n]*)/i)?.[1] || '').trim();
+    if (/^[a-z]{3}[a-z]*\.?\s+\d{4}$/i.test(per) && first.slice(0, 12).some((r) => (r || []).some((v) => /^\s*actual\s*$/i.test(String(v ?? ''))))) return 'month_actuals';
+    return 'comparison';
+  }
   const monthHeader = /\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\s+\d{4}\b/i.test(head);
   if (monthHeader && /period\s*=/i.test(head) && /book\s*=/i.test(head)) {
     // a Yardi monthly statement: Monarch's own property (title "Name (code)",

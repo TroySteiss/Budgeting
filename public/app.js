@@ -1109,6 +1109,7 @@ const UPLOAD_KINDS = [
   ['yardi_template', 'Yardi budget template (budgetYSR…xlsm)'],
   ['rent_roll', 'Unit Availability Details (UAD) — Yardi export as is; a rent roll is not accepted'],
   ['statement', 'Monarch 12 Month Statement / 12 Month Budget'],
+  ['month_actuals', 'Property Comparison — one month\'s actuals for every property (adds the month to each T12)'],
   ['payroll_template', 'Payroll Budget Workbook — a property payroll sheet (tie-out reference)'],
   ['payroll', 'ND payroll model (wage aggregates)'],
   ['uw_book', 'UW book model (.xlsx)'],
@@ -1265,6 +1266,7 @@ function guessProp(text) {
 
 function renderUploadPreview(el, parsed) {
   if (parsed.kind === 'review_apply') return renderReviewUploadPreview(el, parsed);
+  if (parsed.kind === 'month_actuals') return renderMonthActualsPreview(el, parsed);
   if (parsed.kind === 'yardi_template' || parsed.kind === 'statement' || parsed.kind === 'payroll_template') return renderAnnualUploadPreview(el, parsed);
   if (parsed.kind === 'uw_book') {
     el.innerHTML = `<h3>Sheets found — map each to a property</h3>
@@ -1663,6 +1665,7 @@ function renderEditor(el) {
     S.bv = await PUT(`/budgets/${b.id}`, body);
     render();
   }));
+  { const t = el.querySelector('[data-t12thru]'); if (t) t.addEventListener('change', async () => { pushUndo(); S.bv = await PUT(`/budgets/${b.id}`, { inputs: { t12Through: t.value || null } }); render(); }); }
   // annual: which reference the tie-out compares to (+ typed targets)
   const refSel = el.querySelector('[data-refsrc]');
   if (refSel) refSel.addEventListener('change', async () => { pushUndo(); S.bv = await PUT(`/budgets/${b.id}`, { inputs: { refSource: refSel.value } }); render(); });
@@ -5519,6 +5522,23 @@ async function applyInputs(b, el) {
   render();
 }
 
+/* WHERE THE T12 ENDS (Troy 2026-12-02: "the ability to regress back to Nov '25 for calculations, T12 basis, etc so that
+   we can toggle where it is advantageous"): the latest posted month, or an earlier end whose whole window is on file.
+   Pinning moves everything that reads the history — the T12 column, the last actual month, T3/T4 — and stays put when
+   a later month is dropped in. */
+function t12EndPickHtml(bv) {
+  const tb = bv.t12Basis;
+  if (!tb || !(tb.ends || []).length) return '';
+  const cur = tb.through || '';
+  const nextOf = (ym) => { const [y, m] = ym.split('-').map(Number); const k = y * 12 + m - 1 - 11; return `${MONTHS[((k % 12) + 12) % 12]} ${Math.floor(k / 12)}`; };
+  return `<div class="fld" style="margin:0 0 6px">
+      <label>T12 ends${tb.through ? ' <span class="badge" title="Pinned: a newer month on file does not move this budget">pinned</span>' : ''}</label>
+      <select data-t12thru style="max-width:260px">
+        ${tb.ends.map((e) => `<option value="${e.latest ? '' : esc(e.ym)}" ${(e.latest ? '' : e.ym) === cur ? 'selected' : ''}>${esc(e.latest ? `Latest — ${ymLabel(e.ym)}` : ymLabel(e.ym))} (from ${esc(nextOf(e.ym))})${e.missing ? ` · ${e.missing} mo not on file` : ''}</option>`).join('')}
+      </select><div class="muted" style="font-size:10.5px; margin-top:2px">The trailing-12 every formula reads; Latest follows each month dropped in.</div>
+    </div>`;
+}
+
 /* Data-sources panel: shows the workbook/upload each budget POINTS AT and
    re-points it (PUT relink + regenerate). Newer uploads never take effect
    until the budget points at them — this is where you fix that. */
@@ -5553,7 +5573,7 @@ function dataLinksHtml(bv) {
         <option value="">— none —</option>
         ${L.list.map((x) => `<option value="${x.id}" ${Number(L.cur) === Number(x.id) ? 'selected' : ''}>${esc(String(L.name(x) || '#' + x.id).slice(0, 44))}</option>`).join('')}
       </select>${L.note ? `<div class="muted" style="font-size:10.5px; margin-top:2px">${esc(L.note)}</div>` : ''}
-    </div>`).join('') + (bv.annual ? '<p class="muted" style="font-size:10.5px; margin:4px 0 0">More files: Data page, or ⬆ in the New budget dialog.</p>' : '');
+    </div>`).join('') + (bv.annual ? t12EndPickHtml(bv) + '<p class="muted" style="font-size:10.5px; margin:4px 0 0">More files: Data page, or ⬆ in the New budget dialog.</p>' : '');
 }
 
 /* Non-accrual billing smell test: sellers that book bills as paid (no
@@ -8308,6 +8328,46 @@ function openShapeMenu(b, gl, acc, anchorBtn, inp) {
 
 /* Upload preview for the Yardi budget template / Monarch statements: one row
    per file, property guessed from the file, relink option. */
+/* ONE PUBLISHED MONTH FOR EVERY BUDGET (Troy 2026-12-02: "drop in a 1 month property comparison for all budgets and have
+   the T12 for the specific month added in & replaced"). Each property's Actual column is saved as that month's actuals
+   (replacing the month if it was dropped in before; it wins the month over any other statement), and the budgets ticked
+   here are rebuilt on the new T12 with a save point first. A budget pinned to an earlier T12 end keeps it. */
+const ymLabel = (ym) => { const m = String(ym || '').match(/^(\d{4})-(\d{2})$/); return m ? `${MONTHS[Number(m[2]) - 1]} ${m[1]}` : ''; };
+function renderMonthActualsPreview(el, parsed) {
+  const M = parsed.month, props = M.properties || [];
+  const stLabel = (k) => (typeof bstLabel === 'function' ? bstLabel(k) : k);
+  el.innerHTML = `<h3>${esc(M.period)} actuals (${esc(M.book || 'Cash')}) — ${props.filter((p) => p.known).length} properties</h3>
+    <p class="muted" style="font-size:11.5px">Each property's Actual column becomes its ${esc(M.period)} in the T12, replacing any earlier copy of that month. Ticked budgets rebuild on the new T12 (save point first; overrides kept). A budget pinned to an earlier T12 end keeps it.</p>
+    <div class="mapping"><table class="list"><tr><th></th><th>Property</th><th>GPR</th><th>NOI</th><th>Rows</th><th>${esc(M.period)} on file</th><th>Budgets to rebuild · T12 now → after</th></tr>
+    ${props.map((p) => `<tr>
+      <td><input type="checkbox" data-mprop="${esc(p.code)}" ${p.known && p.rows ? 'checked' : 'disabled'}></td>
+      <td><b>${esc(p.code.toUpperCase())}</b>${p.name ? ` <span class="muted">${esc(p.name)}</span>` : ''}${p.known ? '' : ' <span class="warnflag">not in the tool — skipped</span>'}</td>
+      <td class="num">${money(p.gpr)}</td><td class="num">${money(p.noi)}</td>
+      <td class="num" ${p.outside.length ? `title="${esc(`Posted outside the chart, not read: ${p.outside.join(', ')}`)}"` : ''}>${p.rows}${p.outside.length ? ` <span class="warnflag">+${p.outside.length} off-chart</span>` : ''}</td>
+      <td class="muted" style="font-size:11px">${esc(p.onFile || '—')}</td>
+      <td>${(p.budgets || []).map((b) => `<label style="display:block; font-size:11.5px" title="${esc(b.linked ? (b.pinned ? `Pinned to the T12 ending ${ymLabel(b.t12After)} — it keeps that end` : 'Rebuilt on the T12 ending with this month') : 'No T12 statement linked — nothing to rebuild')}">
+          <input type="checkbox" data-mbud="${b.id}" data-mfor="${esc(p.code)}" data-linked="${b.linked ? 1 : 0}" ${b.pick && p.known ? 'checked' : ''} ${b.linked && p.known ? '' : 'disabled'}>
+          ${esc(String(b.year))} ${esc(b.label || '')} <span class="muted">· ${esc(stLabel(b.status))} · ${b.t12Now ? esc(ymLabel(b.t12Now)) : '—'} → ${b.t12After ? esc(ymLabel(b.t12After)) : '—'}${b.pinned ? ' (pinned)' : ''}</span>${(b.gaps || []).length ? ` <span class="warnflag" title="${esc(`No statement on file for ${b.gaps.join(', ')} — those months would be zero in the new T12. Drop in the missing statement first.`)}">⚠ ${b.gaps.length} mo not on file</span>` : ''}</label>`).join('') || '<span class="muted">no annual budget</span>'}</td>
+    </tr>`).join('')}</table></div>
+    <p class="muted" style="font-size:11px">Ticked by default: budgets for a year after ${esc(String(M.calYear))} that are not Submitted or Approved and whose new T12 has every month on file.</p>
+    <div class="row" style="margin-top:10px"><button class="btn" id="up-apply">Save ${esc(M.period)} actuals</button></div>`;
+  el.querySelectorAll('[data-mprop]').forEach((cb) => cb.addEventListener('change', () => {
+    el.querySelectorAll(`[data-mfor="${cb.dataset.mprop}"]`).forEach((b) => { if (!cb.checked) b.checked = false; b.disabled = !cb.checked || b.dataset.linked !== '1'; });
+  }));
+  el.querySelector('#up-apply').addEventListener('click', async () => {
+    const properties = [...el.querySelectorAll('[data-mprop]:checked')].map((cb) => cb.dataset.mprop);
+    if (!properties.length) { S.upload.err = 'Tick at least one property'; render(); return; }
+    const budgets = [...el.querySelectorAll('[data-mbud]:checked')].filter((cb) => properties.includes(cb.dataset.mfor)).map((cb) => Number(cb.dataset.mbud));
+    try {
+      const resp = await POST('/uploads/apply', { kind: 'month_actuals', filename: parsed.filename, payload: parsed.comparison, mappings: { properties, budgets } });
+      const repl = resp.saved.filter((s) => s.replaced).length;
+      S.upload.msg = `Saved ${resp.period} actuals for ${resp.saved.length} propert${resp.saved.length === 1 ? 'y' : 'ies'}${repl ? ` (${repl} replaced an earlier drop)` : ''} · rebuilt ${resp.rebuilt.length} budget${resp.rebuilt.length === 1 ? '' : 's'} on the new T12 — each has a save point "Before ${resp.period} actuals".`;
+      S.upload.parsed = null;
+    } catch (e) { S.upload.err = e.message; }
+    await refreshState(); render();
+  });
+}
+
 function renderAnnualUploadPreview(el, parsed) {
   const files = parsed.files || [];
   const isTpl = parsed.kind === 'yardi_template';
