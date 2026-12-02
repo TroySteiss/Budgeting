@@ -3408,7 +3408,7 @@ describe('the T12 review lists the lines a newer T12 changes (Troy 2026-12-02)',
     const withT12 = without.map((l) => (['6170', '6112'].includes(l.gl_code) ? { ...l, months: l.months.map((v: number) => v + 10) } : l));
     const before = cal({ 6170: 8, 6112: 3, 6102: 4, 5141: 2, 6401: 6, 6116: 25, 6402: 70, 6380: 2 });
     const after = { ...before, ...cal({ 6170: 9, 6102: 5, 5141: 3, 6401: 7, 6116: 26, 6380: 2 }) };
-    const r = t12ReviewRows(saved, without, withT12, before, after);
+    const r = t12ReviewRows(saved, without, withT12, before, after, { min: 0 });
     expect(r.rows.map((x) => [x.gl, x.follows, x.from[0], x.to[0], x.t12From, x.t12To])).toEqual([
       ['6170', false, 100, 110, 96, 108], ['6112', true, 40, 50, 36, 36]]);
     expect(r.kept).toEqual([
@@ -3417,7 +3417,18 @@ describe('the T12 review lists the lines a newer T12 changes (Troy 2026-12-02)',
   });
   it('nothing listed when the newer T12 changes no line', () => {
     const saved = [L('6170', 100)];
-    expect(t12ReviewRows(saved, saved, saved, cal({ 6170: 1 }), cal({ 6170: 2 }))).toEqual({ rows: [], kept: [] });
+    expect(t12ReviewRows(saved, saved, saved, cal({ 6170: 1 }), cal({ 6170: 2 }))).toEqual({ rows: [], kept: [], small: [] });
+  });
+  it('only a line whose year moves by more than $1,000 either way is listed; the rest are counted, not moved', () => {
+    const saved = [L('6170', 1000), L('6380', 1000), L('6402', 1000)];
+    const withT12 = [L('6170', 1100), L('6380', 1083), L('6402', 900)];   // +1,200 / +996 / -1,200 a year
+    const before = cal({ 6170: 10, 6380: 10, 6402: 10 }), after = cal({ 6170: 11, 6380: 11, 6402: 9 });
+    const r = t12ReviewRows(saved, saved, withT12, before, after);
+    expect(r.rows.map((x) => x.gl)).toEqual(['6170', '6402']);
+    expect(r.small).toEqual([{ gl: '6380', change: 996 }]);
+    // the dropdown's T12 months on both T12s
+    expect(r.rows[0].t12FromM).toEqual(Array(12).fill(10));
+    expect(r.rows[0].t12ToM).toEqual(Array(12).fill(11));
   });
   it('monthKeepReason names what is protected', () => {
     expect(monthKeepReason(L('6102', 1, { method: 'corpRate' }) as any)).toBe('corporate rate');

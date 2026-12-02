@@ -927,3 +927,12 @@ td.sumprop select.bst { width: 118px; flex: none; }
 .drv.drv-imp { background: var(--drv-imp); color: var(--drv-imp-ink); }
 td.m.hard.imp input { color: var(--imp) !important; font-weight: 800 !important; }
 td.m.hard.imp { box-shadow: none; background-image: linear-gradient(90deg, var(--imp) 50%, transparent 50%); background-size: 6px 2px; background-repeat: repeat-x; background-position: bottom; }
+/* the T12 review's per-line dropdown: the budget now vs on the new T12, the GL's two T12s */
+.trtog { cursor: pointer; color: var(--muted, #777); display: inline-block; width: 12px; }
+.trtog:hover { color: #138a8a; }
+table.t12tbl tr.trsub td { font-size: 11px; background: color-mix(in srgb, #138a8a 4%, var(--panel)); padding-top: 1px; padding-bottom: 1px; }
+table.t12tbl tr.trsub td.l { padding-left: 22px; color: var(--muted, #666); font-weight: 400; }
+table.t12tbl tr.trsub td.trsub-tot { text-align: right; }
+table.t12tbl tr.trsub-t td { background: color-mix(in srgb, #2b6cb0 6%, var(--panel)); }
+table.t12tbl tr.trsub-d td { border-bottom: 1px dashed var(--line, #ddd); }
+table.t12tbl tr.trsub-end td { border-bottom: 1px solid var(--line, #ccc); }

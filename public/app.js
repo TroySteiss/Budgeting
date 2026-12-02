@@ -1678,7 +1678,7 @@ function renderEditor(el) {
     const tb = bv.t12Basis || {};
     if ((tb.calc || bv.t12Review) && !confirm(`Put the whole budget — every line and label — on the T12 to ${ymLabel(t.value || tb.latest)}?\n\nLines held on an earlier T12${bv.t12Review ? ' and the open T12 review' : ''} are let go; the lines recalculate.`)) { t.value = tb.through || ''; return; }
     pushUndo(); S.bv = await PUT(`/budgets/${b.id}`, { inputs: { t12Through: t.value || null, t12CalcThrough: null, t12GlThrough: null, t12Review: null } }); render(); }); }
-  { const t = el.querySelector('[data-t12rv]'); if (t) t.addEventListener('click', async () => { try { pushUndo(); S.bv = await POST(`/budgets/${b.id}/t12-review/build`, {}); if (!S.bv.t12Review) alert('No line changes on the newer T12.'); render(); } catch (e) { alert(e.message); } }); }
+  { const t = el.querySelector('[data-t12rv]'); if (t) t.addEventListener('click', async () => { try { pushUndo(); S.bv = await POST(`/budgets/${b.id}/t12-review/build`, {}); if (!S.bv.t12Review) alert('No line changes by more than $1,000 on the newer T12. Any line can still move from its row menu (Calculated on).'); render(); } catch (e) { alert(e.message); } }); }
   // annual: which reference the tie-out compares to (+ typed targets)
   const refSel = el.querySelector('[data-refsrc]');
   if (refSel) refSel.addEventListener('change', async () => { pushUndo(); S.bv = await PUT(`/budgets/${b.id}`, { inputs: { refSource: refSel.value } }); render(); });
@@ -4062,6 +4062,32 @@ function t12ReviewHtml(bv) {
   const fromL = `${ymLabel(tr.from)}${tr.fromPeriod ? ` (${tr.fromPeriod})` : ''}`, toL = `${ymLabel(tr.to)}${tr.toPeriod ? ` (${tr.toPeriod})` : ''}`;
   const seg = (gl) => `<span class="edseg irseg">${[['accept', 'New T12', 'Build this line on the new T12 from now on (its own formula — nothing is typed); switch back any time from the row menu'], ['flag', 'Flag', 'Hold it here to decide later'], ['deny', 'Prior T12', 'Keep the line on the T12 it has; switch any time from the row menu']]
     .map(([v, l, t]) => `<button class="${D[gl] === v ? 'on' : ''}" data-trdec="${esc(gl)}" data-v="${v}" title="${esc(t)}">${l}</button>`).join('')}</span>`;
+  /* THE LINE'S DROPDOWN (Troy 2026-12-02: "dropdowns that compare to what is currently in there, and showcase changes in
+     T12s"): the budget now and on the new T12, and the GL's prior and new trailing-12 under the same month columns
+     (each budget month over the same calendar month of each T12; hover for the month and year). */
+  if (!S.trOpen) S.trOpen = new Set();
+  const start = Number(tr.start) || 1;
+  const calOf = (i) => (start - 1 + i) % 12;
+  const winYr = (ym, c) => { const m = String(ym || '').match(/^(\d{4})-(\d{2})$/); if (!m) return ''; const y = Number(m[1]), e = Number(m[2]); return String(c + 1 <= e ? y : y - 1).slice(2); };
+  const dropHtml = (r) => {
+    const tf = r.t12FromM || Array(12).fill(0), tt = r.t12ToM || Array(12).fill(0);
+    const dl = (v) => (Math.abs(v) < 0.5 ? '<span class="muted">—</span>' : `<span class="${v < 0 ? 'neg' : ''}">${v > 0 ? '+' : ''}${money(v)}</span>`);
+    const sub = (label, tot, cells, cls = '') => `<tr class="trsub ${cls}"><td class="l stick">${label}</td><td colspan="4" class="trsub-tot">${tot}</td>${cells.join('')}<td></td></tr>`;
+    const bNow = r.from.map((v) => `<td>${money(v || 0)}</td>`);
+    const bNew = r.to.map((v, i) => `<td class="${Math.abs(v - (r.from[i] || 0)) >= 0.5 ? 'tchg' : ''}">${money(v)}</td>`);
+    const bD = r.to.map((v, i) => `<td>${dl(v - (r.from[i] || 0))}</td>`);
+    const tCell = (arr, ym, other) => tr.months.map((_, i) => { const c = calOf(i), v = arr[c] || 0; const ch = other && Math.abs(v - (other[c] || 0)) >= 0.5; return `<td class="${ch ? 'tchg' : ''}" title="${esc(`${MONTHS[c]} ${winYr(ym, c)}`)}">${money(v)}</td>`; });
+    const tD = tr.months.map((_, i) => { const c = calOf(i); return `<td>${dl((tt[c] || 0) - (tf[c] || 0))}</td>`; });
+    const f = yr(r.from), t = yr(r.to);
+    return [
+      sub('In the budget now', money(f), bNow),
+      sub('Built on the new T12', `<b>${money(t)}</b>`, bNew),
+      sub('Budget change', dl(t - f), bD, 'trsub-d'),
+      sub(`${esc(r.gl)} T12 ${esc(tr.fromPeriod || ymLabel(tr.from))}`, money(r.t12From), tCell(tf, tr.from), 'trsub-t'),
+      sub(`${esc(r.gl)} T12 ${esc(tr.toPeriod || ymLabel(tr.to))}`, `<b>${money(r.t12To)}</b>`, tCell(tt, tr.to, tf), 'trsub-t'),
+      sub('T12 change', dl(r.t12To - r.t12From), tD, 'trsub-d trsub-end'),
+    ].join('');
+  };
   const rowHtml = (r) => {
     const f = yr(r.from), t = yr(r.to), d = t - f;
     const sh = r.follows ? 'tfol' : 'tchg';
@@ -4069,12 +4095,13 @@ function t12ReviewHtml(bv) {
       const ch = Math.abs(v - (Number(r.from[i]) || 0)) >= 0.5;
       return `<td class="${ch ? sh : 'muted'}" title="${esc(`${r.gl} ${tr.months[i]}: now ${money(r.from[i] || 0)} → on the T12 to ${ymLabel(tr.to)} ${money(v)}`)}">${money(v)}</td>`;
     }).join('');
+    const open = S.trOpen.has(r.gl);
     return `<tr class="${r.follows ? 'tfollow' : r.status === 'flagged' ? 'irflag' : ''}">
-      <td class="l stick"><b>${esc(r.gl)}</b> ${esc(r.name)}${r.status === 'flagged' ? ' <span class="badge irflagb">flagged</span>' : ''}</td>
+      <td class="l stick"><span class="trtog" data-trtog="${esc(r.gl)}" title="${open ? 'Hide' : 'Show'} the budget now vs on the new T12, and the GL's two T12s month by month">${open ? '▾' : '▸'}</span> <b>${esc(r.gl)}</b> ${esc(r.name)}${r.status === 'flagged' ? ' <span class="badge irflagb">flagged</span>' : ''}</td>
       <td title="${esc(r.follows ? 'Its own GL\'s trailing-12 did not move: it follows the lines it is figured from' : `${r.gl}'s trailing-12: ${fromL} → ${toL}`)}">${r.follows ? '<span class="muted">—</span>' : `${money(r.t12From)} → ${money(r.t12To)}`}</td>
       <td>${money(f)}</td><td class="${Math.abs(d) >= 1 ? sh : ''}"><b>${money(t)}</b></td>
       <td class="${d < 0 ? 'neg' : ''}">${Math.abs(d) < 1 ? '<span class="muted">—</span>' : `${d > 0 ? '+' : ''}${money(d)}`}</td>
-      ${months}<td>${r.follows ? '<span class="muted" title="A fee, % line or chain: it moves with the lines accepted">follows</span>' : seg(r.gl)}</td></tr>`;
+      ${months}<td>${r.follows ? '<span class="muted" title="A fee, % line or chain: it moves with the lines accepted">follows</span>' : seg(r.gl)}</td></tr>${open ? dropHtml(r) : ''}`;
   };
   // the budget's own total rows: now, and with every listed line accepted
   const now = new Map((bv.lines || []).map((l) => [l.gl_code, l]));
@@ -4115,6 +4142,7 @@ function t12ReviewHtml(bv) {
         <span class="muted" style="font-size:11.5px"> · ${esc(tr.label || '')} · lines built on the T12 to ${esc(fromL)}; the budget shows the T12 to ${esc(toL)} · ${tr.by ? `${esc(tr.by)}, ` : ''}${new Date(tr.at).toLocaleString()}</span></div>
       <div class="row" style="gap:6px; align-items:center">
         <button class="btn sub sm" data-trall="accept">All on new T12</button><button class="btn sub sm" data-trall="flag">Flag all</button><button class="btn sub sm" data-trall="deny">All on prior T12</button>
+        <button class="btn sub sm" id="tr-openall" title="Open or close every line's dropdown">${S.trOpen.size ? 'Close all ▾' : 'Open all ▸'}</button>
         <button class="btn sub sm" id="tr-refresh" title="Work the lines out again against the budget as it is now (flags and denials kept)">Refresh</button>
         <button class="btn sub sm" id="tr-away" title="Put the review away: every line stays on the T12 it has (bring it back from Data sources → T12 ends)">Put away</button>
         <button class="btn sm" id="tr-apply" ${nDec ? '' : 'disabled'} title="Lines set to New T12 are figured from it; Prior T12 ones stay; flagged and undecided lines stay here. Each line can be switched later from its row menu (Calculated on)">Apply decisions${nDec ? ` (${nDec})` : ''}</button>
@@ -4126,7 +4154,8 @@ function t12ReviewHtml(bv) {
       ${out.join('')}
     </table></div>
     <p class="muted" style="font-size:11.5px; margin:6px 0 0"><span class="tchg-key">Teal</span> = a month the new T12 moves; <span class="tfol-key">grey rows</span> follow the lines they are figured from (fees, % lines, chains) and move with what you accept. Hover a month for now → new. Accepted lines keep their formula; a save point is taken first.
-    ${kept.length ? `<br><b>${kept.length} protected line${kept.length === 1 ? '' : 's'} kept as ${kept.length === 1 ? 'it is' : 'they are'}</b> (the GL's T12 moved, the line does not follow it): <span title="${esc(kept.map((k) => `${k.gl} ${k.name}: ${k.reason}`).join('\n'))}">${esc(kept.slice(0, 6).map((k) => `${k.gl} ${k.name} (${k.reason})`).join(' · '))}${kept.length > 6 ? ` · +${kept.length - 6} more` : ''}</span>` : ''}</p>
+    ${kept.length ? `<br><b>${kept.length} protected line${kept.length === 1 ? '' : 's'} kept as ${kept.length === 1 ? 'it is' : 'they are'}</b> (the GL's T12 moved, the line does not follow it): <span title="${esc(kept.map((k) => `${k.gl} ${k.name}: ${k.reason}`).join('\n'))}">${esc(kept.slice(0, 6).map((k) => `${k.gl} ${k.name} (${k.reason})`).join(' · '))}${kept.length > 6 ? ` · +${kept.length - 6} more` : ''}</span>` : ''}
+    ${(tr.small || []).length ? `<br><b>${tr.small.length} line${tr.small.length === 1 ? '' : 's'} change${tr.small.length === 1 ? 's' : ''} by $${(tr.min || 1000).toLocaleString('en-US')} or less</b> on the new T12 and ${tr.small.length === 1 ? 'is' : 'are'} not listed: ${tr.small.length === 1 ? 'it stays' : 'they stay'} on the prior T12 (any one can move from its row menu, Calculated on). <span class="link" title="${esc(tr.small.map((x) => `${x.gl} ${(S.state.coa.find((a) => a.code === x.gl) || {}).name || ''}: ${x.change > 0 ? '+' : ''}${money(x.change)}`).join(String.fromCharCode(10)))}">Hover for the list</span>` : ''}</p>
   </div>`;
 }
 function wireT12Review(el, b) {
@@ -4142,6 +4171,8 @@ function wireT12Review(el, b) {
   }));
   const go = async (fn) => { try { pushUndo(); S.bv = await fn(); S.trDec = null; render(); } catch (e) { alert(e.message); } };
   { const x = el.querySelector('#tr-refresh'); if (x) x.addEventListener('click', () => go(() => POST(`/budgets/${b.id}/t12-review/build`, {}))); }
+  el.querySelectorAll('[data-trtog]').forEach((x) => x.addEventListener('click', () => { const g = x.dataset.trtog; if (S.trOpen.has(g)) S.trOpen.delete(g); else S.trOpen.add(g); render(); }));
+  { const x = el.querySelector('#tr-openall'); if (x) x.addEventListener('click', () => { if (S.trOpen.size) S.trOpen.clear(); else for (const r of tr.rows) S.trOpen.add(r.gl); render(); }); }
   { const x = el.querySelector('#tr-away'); if (x) x.addEventListener('click', () => { if (confirm('Put the T12 review away? Every line stays on the T12 it has; you can bring it back from Data sources → T12 ends.')) go(() => api(`/budgets/${b.id}/t12-review`, { method: 'DELETE' })); }); }
   { const x = el.querySelector('#tr-apply'); if (x) x.addEventListener('click', () => {
     const d = Object.fromEntries(Object.entries(S.trDec.d).filter(([, v]) => v));

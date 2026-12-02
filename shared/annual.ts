@@ -218,14 +218,19 @@ export function monthKeepReason(l: BudgetLine | null | undefined): string | null
    the two builds (drift since the last save is not the T12's doing). Its own decision when its OWN GL's trailing-12 moved
    (calBefore vs calAfter); otherwise it `follows` — a fee, a % line or a chain that moves with the GLs accepted. A GL
    whose T12 moved but whose line did not, and that monthKeepReason names (hard codes, flat fees, corporate rates …), is
-   listed as kept. */
-export type T12ReviewRow = { gl: string; from: number[]; to: number[]; t12From: number; t12To: number; follows: boolean };
+   listed as kept. Only a line whose year changes by MORE than `min` either way is listed (Troy 2026-12-02: "only flag
+   items that change by over $1K either way"); the rest are counted in `small` and stay where they are (each can still
+   move from its row menu). Each row carries its GL's trailing-12 months on both T12s (calendar months, Jan = 0) for the
+   row's dropdown. */
+export const T12_REVIEW_MIN = 1000;
+export type T12ReviewRow = { gl: string; from: number[]; to: number[]; t12From: number; t12To: number; t12FromM: number[]; t12ToM: number[]; follows: boolean };
 export function t12ReviewRows(saved: BudgetLine[], without: BudgetLine[], withT12: BudgetLine[],
-  calBefore: Record<string, Months> | null, calAfter: Record<string, Months> | null): { rows: T12ReviewRow[]; kept: { gl: string; reason: string }[] } {
+  calBefore: Record<string, Months> | null, calAfter: Record<string, Months> | null, opts: { min?: number } = {}): { rows: T12ReviewRow[]; kept: { gl: string; reason: string }[]; small: { gl: string; change: number }[] } {
+  const min = opts.min ?? T12_REVIEW_MIN;
   const S = new Map(saved.map((l) => [l.gl_code, l])), A = new Map(without.map((l) => [l.gl_code, l])), B = new Map(withT12.map((l) => [l.gl_code, l]));
   const mo = (m: ArrayLike<number> | undefined | null) => Array.from({ length: 12 }, (_, i) => r2(Number(m?.[i]) || 0));
   const own = (gl: string) => { const x = mo(calBefore?.[gl]), y = mo(calAfter?.[gl]); return x.some((v, i) => Math.abs(v - y[i]) >= 0.5); };
-  const rows: T12ReviewRow[] = [], kept: { gl: string; reason: string }[] = [];
+  const rows: T12ReviewRow[] = [], kept: { gl: string; reason: string }[] = [], small: { gl: string; change: number }[] = [];
   for (const gl of [...new Set([...A.keys(), ...B.keys()])]) {
     const a = mo(A.get(gl)?.months), b = mo(B.get(gl)?.months);
     if (!b.some((v, i) => Math.abs(v - a[i]) >= 0.5)) {
@@ -233,9 +238,12 @@ export function t12ReviewRows(saved: BudgetLine[], without: BudgetLine[], withT1
       if (why) kept.push({ gl, reason: why });
       continue;
     }
-    rows.push({ gl, from: mo((S.get(gl) || A.get(gl))?.months), to: b, t12From: r2(sum(mo(calBefore?.[gl]) as Months)), t12To: r2(sum(mo(calAfter?.[gl]) as Months)), follows: !own(gl) });
+    const change = r2(sum(b as Months) - sum(a as Months));
+    if (Math.abs(change) <= min) { small.push({ gl, change }); continue; }
+    const tf = mo(calBefore?.[gl]), tt = mo(calAfter?.[gl]);
+    rows.push({ gl, from: mo((S.get(gl) || A.get(gl))?.months), to: b, t12From: r2(sum(tf as Months)), t12To: r2(sum(tt as Months)), t12FromM: tf, t12ToM: tt, follows: !own(gl) });
   }
-  return { rows, kept };
+  return { rows, kept, small };
 }
 
 /** `through` (year*12 + month-1): columns after it are left out, so the window ends at the latest posted month on or

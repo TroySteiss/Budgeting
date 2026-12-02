@@ -8,7 +8,7 @@ import { logChange, withChangeCtx, changeLabel, noteLineDiffs, trackingChanges, 
 import { requireAuth, requireAdmin, login, logout, status } from './auth.js';
 import { parseUwBook, parseUad, parseComparison, parseSellerT12, parsePayrollModel, parseReviewDraft, parseReviewDrafts, type ReviewDraft, parseComparisonActuals, type ComparisonActualsParsed, parseBudgetCsvBlocks, budgetCsvBlockText, parseMonarchStatement, parseYardiBudgetTemplate, parsePayrollTemplate, detectUploadKind, parseReviewApply, type BudgetCsvParsed } from './importers.js';
 import {
-  generateAnnualLines, regenerateAnnual, defaultAnnualInputs, copyFormulas, sectionFormulaSource, applyY1Plan, clearY1Plan, y1Check, type Y1Plan, stmtCalendar, trailing12, monthKey, monthStatement, t12ReviewRows, annualizedFromCal,
+  generateAnnualLines, regenerateAnnual, defaultAnnualInputs, copyFormulas, sectionFormulaSource, applyY1Plan, clearY1Plan, y1Check, type Y1Plan, stmtCalendar, trailing12, monthKey, monthStatement, t12ReviewRows, T12_REVIEW_MIN, annualizedFromCal,
   acqCalendarPlan, applyPlanSlice, postedSinceClosing, type AcqHistory, sellerFillT12, dqChain, fitToT12, acqDelinquency, applyT12Adjust, FIXED_ANNUAL_GLS, y1MonthsIn, uwCheck, sinceClosing, contractLine, ACQ_FIT_DEFAULT, TURN_EXPENSE_GLS, expirationsFromLeases, lagMonths, type AcqPlan,
   refFromCalendar, refColumn, ENGINE_VERSION, changesSince, effectiveRules, followsDefaults, builtinShape, shapeRule, ruleShapeOf, isEngineRule, CORP_RATES, type AnnualRule, budgetRefLabel, formulaSetFromBudget, applyFormulaSet, formulaOverride, formulaSetGls, corpGuidanceLine, scalePlanLines, taxFloor, uwDqBundle, fillCalMonths, mgmtFeeOnIncome, mgmtFeeRates, vacancyMonthOverride, fillDeadMonths, capUtilityRecovery, timingDefaultsFromRules, flatFeeBilling, applyShapeFrom, summaryColumn, summaryLabels, NOI_XFIX_GLS, type SummaryCol, type FormulaSet, type TemplateData, type StmtData, type AnnualSources, gprStepsForTarget, gprStepsSummary, FLAT_FEE_PROPERTIES, ALLOC_OUT_DEFAULTS, allocOutFor, guidanceCheck, DEFAULT_GUIDANCE, normalizeGuidance, elevatedInsuranceRate, type BudgetGuidance, noiQuarters, refollowMgmtFee, spikeShare, isFyBudgetStmt, clearRowFormula } from '../shared/annual.js';
 import { loadAnnualRules } from './annual-rules.js';
@@ -2378,7 +2378,7 @@ async function t12ReviewBuild(id: number, label: string | null, user: string) {
   if (!rows.some((x) => !x.follows)) rows = [];
   const ref = lb.refs.find((x) => x.key === 'actual');
   const review = { label: label || prev?.label || `T12 to ${lb.t12Basis?.used || ''}`, from: lb.calc.through, fromPeriod: lb.calc.period,
-    to: lb.t12Basis?.used || null, toPeriod: ref?.period || '', at: new Date().toISOString(), by: user, rows, kept: r.kept, denied: [...denied] };
+    to: lb.t12Basis?.used || null, toPeriod: ref?.period || '', at: new Date().toISOString(), by: user, rows, kept: r.kept, small: r.small, min: T12_REVIEW_MIN, denied: [...denied] };
   if (rows.length) inputs.t12Review = review; else delete inputs.t12Review;
   await query('update budgets set inputs=$2, updated_at=now() where id=$1', [id, JSON.stringify(inputs)]);
   logChange(user, 'T12 review held', { label: review.label, from: review.from, to: review.to, lines: rows.filter((x) => !x.follows).length, follows: rows.filter((x) => x.follows).length, kept: r.kept.length }, id);
@@ -2391,7 +2391,7 @@ function t12ReviewView(lb: LoadedBudget) {
   const rows = (rv.rows as any[]).map((r) => { const a = lb.coaMap.get(r.gl); return { ...r, name: a?.name || '', section: a?.section || '', order: a?.display_order ?? 0 }; })
     .sort((x, y) => (x.order || 0) - (y.order || 0));
   const kept = ((rv.kept || []) as any[]).map((k) => ({ ...k, name: lb.coaMap.get(k.gl)?.name || '' }));
-  return { ...rv, rows, kept, months: monthLabels(lb.budget.year, start), closed: [...closedMonthIdx(lb)].sort((a, b) => a - b) };
+  return { ...rv, rows, kept, start, months: monthLabels(lb.budget.year, start), closed: [...closedMonthIdx(lb)].sort((a, b) => a - b) };
 }
 // hold (or rebuild) the T12 review for the T12 the budget shows
 router.post('/budgets/:id/t12-review/build', h(async (req, res) => {
