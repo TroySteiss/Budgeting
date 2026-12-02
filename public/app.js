@@ -86,6 +86,9 @@ function drvMeta(l) {
   if (l && l.driver && l.driver.deadFill) { const f = l.driver.deadFill; extra.push({ cls: 'drv-t12', tag: `FILLED ${f.months.length} MO`, label: `This line posts every month since closing, but its formula left ${f.months.map((i) => MONTHS[i]).join(', ')} at $0 (the months before closing come from the seller's category totals, which did not carry this GL). ${f.keptTotal ? 'Its year total stays; the months are re-spread' : 'Those months are filled at the line\'s own level'} on ${f.from.match(/^\d{4}/) ? `${f.from} (a comparable line)` : f.from}. Type over a month to set it by hand.` }); }
   if (l && l.driver && l.driver.recoveryCap) { const c = l.driver.recoveryCap; extra.push({ cls: 'drv-man', tag: 'RECOVERY 90%', label: `Utility recovery test (${c.group}${c.group.startsWith('flat fee') ? ' — a flat-fee property: every utility reim but trash and pest, against water, sewer, gas and electric together' : ''}): the reimbursements came to ${(c.ratio * 100).toFixed(1)}% of their expense ($${money(c.expense)}) — over 100% — so this group was reset to ${Math.round(c.to * 100)}% of the expense. This line was $${money(c.was)}.` }); }
   if (l && l.driver && l.driver.taxFloor) { const f = l.driver.taxFloor; extra.push({ cls: 'drv-man', tag: 'FLOOR T12+3%', label: `Taxes never go down: this line's formula came to $${money(f.was)}, under the trailing-12 $${money(f.t12)} × ${(1 + (f.pct || 0.03)).toFixed(2)} = $${money(f.floor)}, so it is raised to that (its monthly pattern kept). Type over the line to set it by hand.` }); }
+  // a GL figured from the new T12 while the rest of the budget is on the prior one (row menu → Calculated on)
+  { const tb = S.bv && S.bv.t12Basis; const on = l && tb && tb.calc ? ((S.bv.budget.inputs || {}).t12GlThrough || {})[l.gl_code] : null;
+    if (on) extra.push({ cls: 'drv-t12', tag: 'NEW T12', label: `Figured from the T12 to ${ymLabel(on)}; the rest of the budget is on the T12 to ${ymLabel(tb.calc)}. Row menu → Calculated on.` }); }
   if (l && l.driver && l.driver.shapeFrom) extra.push({ cls: 'drv-base', tag: `SHAPE·${String(l.driver.shapeFrom).toUpperCase()}`, label: l.driver.shapeMissing ? `The months this property does not have (${l.driver.shapeMissing.map((i) => (S.bv.monthLabels || MONTHS)[i]).join(', ')}) follow the ${String(l.driver.shapeFrom).toUpperCase()} curve at this property's own level (its own months stay as its formula made them). Row menu → Monthly shape from another property…, or More → Seasonality from another property…` : `Months on the ${String(l.driver.shapeFrom).toUpperCase()} curve; the year total is this line's own formula (row menu → Monthly shape from another property…)` });
   if (l && l.driver && l.driver.fitT12) extra.push({ fit: true, cls: 'drv-t12', tag: `FIT ${Math.round(l.driver.fitT12 * 100)}%${l.driver.fitTo === 'flat' ? '→FLAT' : ''}`, label: l.driver.fitTo === 'flat' ? `Months lean ${Math.round(l.driver.fitT12 * 100)}% toward a flat month (year total unchanged) — the FIT chip` : `Months lean ${Math.round(l.driver.fitT12 * 100)}% toward this GL's own trailing-12 months (year total unchanged) — row menu or section header "fit to T12"` });
   if (l && l.driver && l.driver.recoveryTarget) { const c = l.driver.recoveryTarget; extra.push({ cls: 'drv-t12', tag: `RECOVERY ${Math.round(c.to * 100)}%`, label: `Recovery target (${c.group}): this group's reimbursements are set to ${Math.round(c.to * 100)}% of its expense ($${money(c.expense)}) — the formula gave ${(c.ratio * 100).toFixed(1)}%. This line was $${money(c.was)}. Row menu → Recovery target…` }); }
@@ -4057,7 +4060,7 @@ function t12ReviewHtml(bv) {
   const flagged = own.filter((r) => r.status === 'flagged').length;
   const yr = (m) => (m || []).reduce((a, v) => a + (Number(v) || 0), 0);
   const fromL = `${ymLabel(tr.from)}${tr.fromPeriod ? ` (${tr.fromPeriod})` : ''}`, toL = `${ymLabel(tr.to)}${tr.toPeriod ? ` (${tr.toPeriod})` : ''}`;
-  const seg = (gl) => `<span class="edseg irseg">${[['accept', 'Accept', 'Build this line on the new T12 from now on (its own formula — nothing is typed)'], ['flag', 'Flag', 'Hold it here to decide later'], ['deny', 'Deny', 'Keep the line on the T12 it has']]
+  const seg = (gl) => `<span class="edseg irseg">${[['accept', 'New T12', 'Build this line on the new T12 from now on (its own formula — nothing is typed); switch back any time from the row menu'], ['flag', 'Flag', 'Hold it here to decide later'], ['deny', 'Prior T12', 'Keep the line on the T12 it has; switch any time from the row menu']]
     .map(([v, l, t]) => `<button class="${D[gl] === v ? 'on' : ''}" data-trdec="${esc(gl)}" data-v="${v}" title="${esc(t)}">${l}</button>`).join('')}</span>`;
   const rowHtml = (r) => {
     const f = yr(r.from), t = yr(r.to), d = t - f;
@@ -4099,7 +4102,7 @@ function t12ReviewHtml(bv) {
       last = sec;
       const n = rows.filter((x) => secOf(x.gl) === sec && !x.follows).length;
       out.push(`<tr class="irsec"><td class="l stick" colspan="5"><b>${esc(sec.replace(/_/g, ' '))}</b> <span class="muted">${n} line${n === 1 ? '' : 's'} to decide</span></td><td colspan="12"></td>
-        <td>${n ? `<span class="edseg irseg">${['accept', 'flag', 'deny'].map((v) => `<button data-trsec="${esc(sec)}" data-v="${v}">${v[0].toUpperCase() + v.slice(1)} section</button>`).join('')}</span>` : ''}</td></tr>`);
+        <td>${n ? `<span class="edseg irseg">${[['accept', 'Section on new T12'], ['flag', 'Flag section'], ['deny', 'Section on prior T12']].map(([v, t]) => `<button data-trsec="${esc(sec)}" data-v="${v}">${t}</button>`).join('')}</span>` : ''}</td></tr>`);
     }
     out.push(rowHtml(r));
   }
@@ -4111,10 +4114,10 @@ function t12ReviewHtml(bv) {
       <div><b>T12 review</b> <span class="badge">${own.length} line${own.length === 1 ? '' : 's'}${flagged ? ` · ${flagged} flagged` : ''}</span>
         <span class="muted" style="font-size:11.5px"> · ${esc(tr.label || '')} · lines built on the T12 to ${esc(fromL)}; the budget shows the T12 to ${esc(toL)} · ${tr.by ? `${esc(tr.by)}, ` : ''}${new Date(tr.at).toLocaleString()}</span></div>
       <div class="row" style="gap:6px; align-items:center">
-        <button class="btn sub sm" data-trall="accept">Accept all</button><button class="btn sub sm" data-trall="flag">Flag all</button><button class="btn sub sm" data-trall="deny">Deny all</button>
+        <button class="btn sub sm" data-trall="accept">All on new T12</button><button class="btn sub sm" data-trall="flag">Flag all</button><button class="btn sub sm" data-trall="deny">All on prior T12</button>
         <button class="btn sub sm" id="tr-refresh" title="Work the lines out again against the budget as it is now (flags and denials kept)">Refresh</button>
         <button class="btn sub sm" id="tr-away" title="Put the review away: every line stays on the T12 it has (bring it back from Data sources → T12 ends)">Put away</button>
-        <button class="btn sm" id="tr-apply" ${nDec ? '' : 'disabled'} title="Accepted lines move onto the new T12; denied ones stay; flagged and undecided lines stay here">Apply decisions${nDec ? ` (${nDec})` : ''}</button>
+        <button class="btn sm" id="tr-apply" ${nDec ? '' : 'disabled'} title="Lines set to New T12 are figured from it; Prior T12 ones stay; flagged and undecided lines stay here. Each line can be switched later from its row menu (Calculated on)">Apply decisions${nDec ? ` (${nDec})` : ''}</button>
       </div>
     </div>
     <div class="sumwrap"><table class="sumtbl irtbl t12tbl">
@@ -6002,6 +6005,17 @@ function openRowTools(b, gl, anchorBtn) {
     <div class="rm-head">${gl} ${esc(acc.name || '')}<br>
       <span class="drv ${dm.cls}" style="margin-top:3px; display:inline-block">${dm.tag}</span>${drvExtraHtml(dm)}
       <span style="margin-left:5px">${esc(dm.label)}</span></div>
+    ${(() => {
+      /* THIS GL'S T12 BASIS (Troy 2026-12-02: "I want it on each GL for selection"): while the lines are built on an earlier
+         T12 than the one shown (a month dropped in), the line picks the prior T12 or the new one; back and forth. */
+      const tb = S.bv.t12Basis || {};
+      if (!S.bv.annual || !tb.calc || !tb.used) return '';
+      const onNew = !!(inp.t12GlThrough || {})[gl];
+      const sub = (act, text, on, tip) => `<button class="rm-sub${on ? ' on' : ''}" data-act="${act}" title="${esc(tip)}">${text}${on ? ' <span class="rm-cur">● current</span>' : ''}</button>`;
+      return `<div class="rm-head" style="margin-top:4px">Calculated on</div>
+        ${sub('t12prior', `Prior T12 <span class="muted">(${esc(tb.calcPeriod || ymLabel(tb.calc))})</span>`, !onNew, `This line figured from the T12 to ${ymLabel(tb.calc)}, as the rest of the budget`)}
+        ${sub('t12new', `New T12 <span class="muted">(to ${esc(ymLabel(tb.used))})</span>`, onNew, `This line figured from the T12 to ${ymLabel(tb.used)} — the T12 the labels and growth over T12 show`)}`;
+    })()}
     ${line && (line.driver || {}).method === 'dropped' ? `<button data-act="undrop" title="The template dropped this line because its trailing-12 is at or under $1,000. This budgets it at T12 ÷ 12 with the line's usual increase factor."><b>${dot('drv-base', 'undrop')}Budget this line — T12 ÷ 12 ($${money(line.driver.t12 || 0)} a year before the factor)</b></button>` : ''}
     ${(() => {
       /* FLATLINE (Troy 2026-11-19: "for T12/12 chip, title flatline, and show the current method as well as a $ per month
@@ -6122,6 +6136,17 @@ function openRowTools(b, gl, anchorBtn) {
     if (act === 'feeOff') { try { await saveInputs(b, { collectionFeePct: null }); } catch (err) { alert(err.message); } return; }
     if (act === 'billSmooth') { try { await saveInputs(b, { gapFill: { ...(inp.gapFill || {}), [gl]: mb.dataset.on !== '1' } }); } catch (err) { alert(err.message); } return; }
     if (act === 'shape') return openShapeMenu(b, gl, acc, anchorBtn, inp);
+    if (act === 't12new' || act === 't12prior') {
+      if ((act === 't12new') === !!(inp.t12GlThrough || {})[gl]) return;   // already there
+      try {
+        pushUndo();
+        S.bv = await POST(`/budgets/${b.id}/t12-gl`, { gl, basis: act === 't12new' ? 'new' : 'prior' });
+        const mv = (S.bv.t12GlResult || {}).alsoMoved || [];
+        render();
+        if (mv.length) alert(`${gl} is on the ${act === 't12new' ? 'new' : 'prior'} T12. Also moved, figured from it: ${mv.map((x) => `${x.gl} ${x.name}`).join(', ')}.`);
+      } catch (err) { alert(err.message); }
+      return;
+    }
     if (act === 'pctgpr') {
       const cur = line && line.driver && line.driver.method === 'pctGpr' ? (line.driver.pct || 0) * 100 : 0;
       const v = parseFloat(String(prompt(`${gl} ${acc.name || ''} as a % of budget GPR (negative for contra-income, e.g. -1.5):`, cur ? cur.toFixed(3) : '') || '').replace(/,/g, ''));

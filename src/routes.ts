@@ -2438,6 +2438,43 @@ router.post('/budgets/:id/t12-review', h(async (req, res) => {
     alsoMoved: alsoMoved.map((gl) => ({ gl, name: lb.coaMap.get(gl)?.name || '' })) };
   res.json(view);
 }));
+/* ONE GL'S T12 BASIS (Troy 2026-12-02: "I want it on each GL for selection"): while the lines are built on an earlier T12
+   than the one shown, each GL picks its own — 'new' = built on the T12 shown (inputs.t12GlThrough, as Accept in the T12
+   review), 'prior' = built on the lines' T12 (as Deny: the review leaves it out). Either way back and forth, from the
+   line's row menu. Only the GL picked (and what is figured from it, e.g. the fee — reported) moves. body { gl, basis } */
+router.post('/budgets/:id/t12-gl', h(async (req, res) => {
+  const id = Number(req.params.id);
+  const lb = await loadBudget(id);
+  if (!lb) return res.status(404).json({ error: 'Not found' });
+  const gl = String(req.body?.gl || ''), basis = req.body?.basis;
+  if (!lb.calc) return res.status(400).json({ error: 'Every line is already built on the T12 shown' });
+  if (!lb.coaMap.get(gl)) return res.status(400).json({ error: `Unknown GL ${gl}` });
+  if (basis !== 'new' && basis !== 'prior') return res.status(400).json({ error: 'basis must be new or prior' });
+  const user = req.session.username || '';
+  const shown = lb.t12Basis?.used || null;
+  const inputs: any = { ...lb.budget.inputs };
+  const thr: Record<string, string> = { ...(inputs.t12GlThrough || {}) };
+  if (basis === 'new') { if (!shown) return res.status(400).json({ error: 'No T12 shown' }); thr[gl] = shown; } else delete thr[gl];
+  if (Object.keys(thr).length) inputs.t12GlThrough = thr; else delete inputs.t12GlThrough;
+  const rv = inputs.t12Review;
+  if (rv) {
+    const denied = new Set<string>((rv.denied || []).map(String));
+    if (basis === 'prior') denied.add(gl); else denied.delete(gl);
+    const rows = ((rv.rows || []) as any[]).filter((r) => r.follows || String(r.gl) !== gl);
+    if (rows.some((r) => !r.follows)) inputs.t12Review = { ...rv, rows, denied: [...denied] }; else delete inputs.t12Review;
+  }
+  await query('update budgets set inputs=$2, updated_at=now() where id=$1', [id, JSON.stringify(inputs)]);
+  const lb2 = (await loadBudget(id))!;
+  const built = buildLines(lb2, lb2.budget.inputs, lb2.lines).lines;
+  const was = new Map(lb.lines.map((l) => [l.gl_code, l.months.map((v) => Number(v) || 0)]));
+  const moved = (l: BudgetLine) => l.months.some((v, i) => Math.abs((Number(v) || 0) - ((was.get(l.gl_code) || [])[i] || 0)) >= 0.5);
+  const alsoMoved = built.filter((l) => l.gl_code !== gl && moved(l)).map((l) => l.gl_code);
+  await saveLines(id, built, true);
+  logChange(user, `T12 basis for ${gl}`, { gl, basis, to: basis === 'new' ? shown : lb.calc.through, alsoMoved }, id);
+  const view: any = budgetView((await loadBudget(id))!);
+  view.t12GlResult = { gl, basis, alsoMoved: alsoMoved.map((g) => ({ gl: g, name: lb.coaMap.get(g)?.name || '' })) };
+  res.json(view);
+}));
 // put the review away: the lines stay on the T12 they have (rebuild it from the T12 line in Data sources)
 router.delete('/budgets/:id/t12-review', h(async (req, res) => {
   const id = Number(req.params.id);
