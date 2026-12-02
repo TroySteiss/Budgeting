@@ -87,8 +87,14 @@ function drvMeta(l) {
   if (l && l.driver && l.driver.recoveryCap) { const c = l.driver.recoveryCap; extra.push({ cls: 'drv-man', tag: 'RECOVERY 90%', label: `Utility recovery test (${c.group}${c.group.startsWith('flat fee') ? ' — a flat-fee property: every utility reim but trash and pest, against water, sewer, gas and electric together' : ''}): the reimbursements came to ${(c.ratio * 100).toFixed(1)}% of their expense ($${money(c.expense)}) — over 100% — so this group was reset to ${Math.round(c.to * 100)}% of the expense. This line was $${money(c.was)}.` }); }
   if (l && l.driver && l.driver.taxFloor) { const f = l.driver.taxFloor; extra.push({ cls: 'drv-man', tag: 'FLOOR T12+3%', label: `Taxes never go down: this line's formula came to $${money(f.was)}, under the trailing-12 $${money(f.t12)} × ${(1 + (f.pct || 0.03)).toFixed(2)} = $${money(f.floor)}, so it is raised to that (its monthly pattern kept). Type over the line to set it by hand.` }); }
   // a GL figured from the new T12 while the rest of the budget is on the prior one (row menu → Calculated on)
-  { const tb = S.bv && S.bv.t12Basis; const on = l && tb && tb.calc ? ((S.bv.budget.inputs || {}).t12GlThrough || {})[l.gl_code] : null;
-    if (on) extra.push({ cls: 'drv-t12', tag: 'NEW T12', label: `Figured from the T12 to ${ymLabel(on)}; the rest of the budget is on the T12 to ${ymLabel(tb.calc)}. Row menu → Calculated on.` }); }
+  /* the chip is the switch (Troy 2026-12-02: "If the review is applied, just toggle the newly added chip to change the
+     basis"): NEW T12 on a line moved to the newer T12; PRIOR T12 on a line still on the older one whose own T12 moved by
+     more than $1,000 between the two (the review's threshold). Click flips it. */
+  { const tb = S.bv && S.bv.t12Basis; const gl = l && l.gl_code; const on = gl && tb && tb.calc ? ((S.bv.budget.inputs || {}).t12GlThrough || {})[gl] : null;
+    if (on) extra.push({ cls: 'drv-t12', tag: 'NEW T12', t12tog: gl, label: `Figured from the T12 to ${ymLabel(on)}; the rest of the budget is on the T12 to ${ymLabel(tb.calc)}. Click to put it back on the prior T12.` });
+    else if (gl && tb && tb.calc && tb.basisByGl && Math.abs((tb.basisByGl[gl] || 0) - rowT12(gl)) > 1000) {
+      extra.push({ cls: 'drv-base', tag: 'PRIOR T12', t12tog: gl, label: `Figured from the T12 to ${ymLabel(tb.calc)} ($${money(tb.basisByGl[gl] || 0)}); the T12 shown, to ${ymLabel(tb.used)}, has $${money(rowT12(gl))}. Click to figure it from the new T12.` });
+    } }
   if (l && l.driver && l.driver.shapeFrom) extra.push({ cls: 'drv-base', tag: `SHAPE·${String(l.driver.shapeFrom).toUpperCase()}`, label: l.driver.shapeMissing ? `The months this property does not have (${l.driver.shapeMissing.map((i) => (S.bv.monthLabels || MONTHS)[i]).join(', ')}) follow the ${String(l.driver.shapeFrom).toUpperCase()} curve at this property's own level (its own months stay as its formula made them). Row menu → Monthly shape from another property…, or More → Seasonality from another property…` : `Months on the ${String(l.driver.shapeFrom).toUpperCase()} curve; the year total is this line's own formula (row menu → Monthly shape from another property…)` });
   if (l && l.driver && l.driver.fitT12) extra.push({ fit: true, cls: 'drv-t12', tag: `FIT ${Math.round(l.driver.fitT12 * 100)}%${l.driver.fitTo === 'flat' ? '→FLAT' : ''}`, label: l.driver.fitTo === 'flat' ? `Months lean ${Math.round(l.driver.fitT12 * 100)}% toward a flat month (year total unchanged) — the FIT chip` : `Months lean ${Math.round(l.driver.fitT12 * 100)}% toward this GL's own trailing-12 months (year total unchanged) — row menu or section header "fit to T12"` });
   if (l && l.driver && l.driver.recoveryTarget) { const c = l.driver.recoveryTarget; extra.push({ cls: 'drv-t12', tag: `RECOVERY ${Math.round(c.to * 100)}%`, label: `Recovery target (${c.group}): this group's reimbursements are set to ${Math.round(c.to * 100)}% of its expense ($${money(c.expense)}) — the formula gave ${(c.ratio * 100).toFixed(1)}%. This line was $${money(c.was)}. Row menu → Recovery target…` }); }
@@ -141,7 +147,9 @@ function chipStyle(cls) {
   return (_chipStyleCache[cls] = st);
 }
 const shapeOpt = (k, text, extra = '') => { const c = SHAPE_CHIP[k]; return `<option value="${k}" ${extra} ${c ? `style="${chipStyle(c[0])}"` : ''}>${c ? `${c[1]} · ` : ''}${text}</option>`; };
-const drvExtraHtml = (dm) => (dm.extra || []).map((x) => (x.paysrc
+const drvExtraHtml = (dm) => (dm.extra || []).map((x) => (x.t12tog
+  ? `<button class="drv drv-has ${x.cls}" data-t12tog="${esc(x.t12tog)}" style="margin-left:3px" title="${esc(x.label)}">${x.tag}<span class="drv-more" aria-hidden="true">⇄</span></button>`
+  : x.paysrc
   ? `<button class="drv drv-has ${x.cls}" data-paysrc="${esc(x.paysrc)}" style="margin-left:3px" title="${esc(x.label)} — click to move this line or every payroll line between UW and the Payroll tab">${x.tag}<span class="drv-more" aria-hidden="true">▾</span></button>`
   : x.timing
   ? `<button class="drv drv-has ${x.cls}" data-timing="${esc(x.timing)}" style="margin-left:3px" title="${esc(x.label)} — click to change the month (this budget, or the region's checklist)">${x.tag}<span class="drv-more" aria-hidden="true">▾</span></button>`
@@ -345,6 +353,8 @@ function liveT12Pct(gl, total) {
   if (!td) return;
   td.textContent = t12PctText(total, Number(td.dataset.t12) || 0);
   td.classList.add('man', 'live');
+  const bd = document.querySelector(`td[data-basispct="${gl}"]`);
+  if (bd) { bd.textContent = t12PctText(total, Number(bd.dataset.t12) || 0); bd.classList.add('man', 'live'); }
 }
 
 /* Corporate rate defaults by budget year — mirrors corpRatesFor() in shared/annual.ts, keep in step.
@@ -1904,6 +1914,7 @@ function renderEditor(el) {
   el.querySelectorAll('button[data-timing]').forEach((btn) => btn.addEventListener('click', (e) => { e.stopPropagation(); openTimingChip(b, btn.dataset.timing, btn); }));
   el.querySelectorAll('button[data-fitgl]').forEach((btn) => btn.addEventListener('click', (e) => { e.stopPropagation(); openFitChip(b, btn.dataset.fitgl, btn); }));
   el.querySelectorAll('button[data-paysrc]').forEach((btn) => btn.addEventListener('click', (e) => { e.stopPropagation(); openPaySrcChip(b, btn.dataset.paysrc, btn); }));
+  el.querySelectorAll('button[data-t12tog]').forEach((btn) => btn.addEventListener('click', (e) => { e.stopPropagation(); const gl = btn.dataset.t12tog; setGlT12Basis(b, gl, ((S.bv.budget.inputs || {}).t12GlThrough || {})[gl] ? 'prior' : 'new'); }));
   el.querySelectorAll('button[data-multi]').forEach((btn) => btn.addEventListener('click', (e) => { e.stopPropagation(); openMultiParams(b, btn.dataset.multi, btn); }));
   // per-GL history: click the account name to unfold / fold its reference rows
   el.querySelectorAll('td.name[data-hist]').forEach((td) => td.addEventListener('click', (e) => {
@@ -2129,7 +2140,7 @@ function overallOf(gl, l, linesByGl, totals, refA) {
       if (d.accrual) return { v: y / (d.taxYear || d.accrual * 12) - 1, kind: 'growth', what: `this year's tax cost ($${money(d.taxYear || d.accrual * 12)})` };
       const ref = refA ? (refA.byGl[gl] || 0) : 0;
       if (!ref) return Math.abs(y) > 0.5 ? { v: null, kind: 'new', what: refA ? refA.label : 'the reference' } : null;
-      return { v: y / ref - 1, kind: 'growth', what: refA.label };
+      return { v: y / ref - 1, kind: 'growth', what: refA.label, dollars: y - ref };
     }
   }
 }
@@ -2146,13 +2157,16 @@ function overallTotalOf(code, linesByGl, totals, refA) {
   if (OVERALL_TOTAL_GPR.has(code)) return Math.abs(gpr) > 0.5 ? { v: Math.abs(t) / gpr, kind: 'ratio', what: 'GPR' } : null;
   if (OVERALL_TOTAL_UNIT.has(code)) { const u = Number((S.bv.budget.inputs || {}).units) || 0; return u ? { v: t / u, kind: 'unit', what: `${u} units` } : null; }
   const ref = refA ? (refA.totals[code] || 0) : 0;
-  return ref ? { v: t / ref - 1, kind: 'growth', what: refA.label } : null;
+  return ref ? { v: t / ref - 1, kind: 'growth', what: refA.label, dollars: t - ref } : null;
 }
-function overallCellHtml(o, l) {
+/* asDollars (Troy 2026-12-02: "when overall is showing the same % as a T12 change, have it show the dollar amount
+   instead"): a growth over the same T12 the Δ% T12 column shows reads as the dollar change, the % in its title */
+function overallCellHtml(o, l, asDollars) {
   if (!o) return '<td class="ref overall"></td>';
   if (o.kind === 'unit') return `<td class="ref overall ratio" title="$${money(o.v)} per unit for the year (${esc(o.what)})">$${money(o.v)}/u</td>`;
   const hard = l && l.override ? ' — hand-typed cells included' : '';
   if (o.kind === 'new') return `<td class="ref overall muted" title="Nothing in ${esc(o.what)} to grow from">new</td>`;
+  if (o.kind === 'growth' && asDollars && o.dollars != null) return `<td class="ref overall${o.dollars < 0 ? ' neg' : ''}" title="${esc(`${o.dollars >= 0 ? '+' : '-'}$${money(Math.abs(o.dollars))} over ${o.what} (${o.v >= 0 ? '+' : ''}${(o.v * 100).toFixed(1)}%, as in Δ% T12)${hard}`)}">${o.dollars >= 0 ? '+' : '-'}$${money(Math.abs(o.dollars))}</td>`;
   if (o.kind === 'growth') return `<td class="ref overall${o.v < 0 ? ' neg' : ''}" title="Growth over ${esc(o.what)}: the year as it stands${hard}">${o.v >= 0 ? '+' : ''}${(o.v * 100).toFixed(1)}%</td>`;
   return `<td class="ref overall ratio" title="${(o.v * 100).toFixed(2)}% of ${esc(o.what)} over the year as it stands${hard}">${(o.v * 100).toFixed(2)}%</td>`;
 }
@@ -2172,7 +2186,12 @@ function gridHtml(bv, totals) {
   const refT3 = bv.annual && !acqOn ? (bv.refs || []).find((r) => r.key === 'ann3') : null;   // last 3 actual months × 4, right after the T12
   const cols = { fx: !hide.has('fx'), annual: !hide.has('annual'), refpct: !!refA && !hide.has('refpct'), ref1: !!refA && !hide.has('ref1'), ref3: !!refT3 && !hide.has('ref3'), ref2: !!refB && !hide.has('ref2'), punit: !hide.has('punit'), note: !hide.has('note') };
   cols.overall = !hide.has('overall');
-  const nRef = (cols.overall ? 1 : 0) + (cols.refpct ? 1 : 0) + (cols.ref1 ? 1 : 0) + (cols.ref3 ? 1 : 0) + (cols.ref2 ? 1 : 0);
+  /* Δ% BASIS T12 (Troy 2026-12-02, "New Basis T12 Delta"): while the lines are figured from an older T12 than the one
+     shown, each line's growth over the T12 it is actually figured from (prior, or its own once moved to the new one) */
+  const tb = bv.t12Basis || {};
+  cols.refbasis = !!refA && !acqOn && !!tb.calc && !!tb.basisByGl && !hide.has('refbasis');
+  const basisTot = cols.refbasis ? clientRollup(new Map(Object.entries(tb.basisByGl).map(([g, v]) => [g, { gl_code: g, months: [Number(v) || 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] }]))) : null;
+  const nRef = (cols.overall ? 1 : 0) + (cols.refpct ? 1 : 0) + (cols.refbasis ? 1 : 0) + (cols.ref1 ? 1 : 0) + (cols.ref3 ? 1 : 0) + (cols.ref2 ? 1 : 0);
   const refBlank = '<td></td>'.repeat(nRef);   // the reference columns on rows that have no reference figure
   const span = 2 + (cols.fx ? 1 : 0) + monthIdx.length + (cols.annual ? 1 : 0) + nRef + (cols.punit ? 1 : 0) + (cols.note ? 1 : 0);
   const actIdx = new Set((bv.actualMonths || []).filter((a) => a.index >= 0).map((a) => a.index));   // months locked to posted actuals (declared BEFORE the header row uses it)
@@ -2199,7 +2218,12 @@ function gridHtml(bv, totals) {
     const v = (kind === 'total' ? refA.totals[code] : refA.byGl[code]) || 0;
     return `<td class="ref t12pct${manual ? ' man' : ''}" ${kind === 'total' ? '' : `data-t12pct="${code}"`} data-t12="${v}" title="${kind === 'total' ? 'Subtotal' : 'Line'} total vs its trailing-12 actual of ${money(v)}${manual ? ' — this line is hand-adjusted' : ''}">${t12PctText(ann, v)}</td>`;
   };
-  const refCells = (code, kind, ann, manual) => `${cols.overall ? (kind === 'total' ? overallCellHtml(overallTotalOf(code, linesByGl, totals, refA), null) : overallCellHtml(overallOf(code, linesByGl.get(code), linesByGl, totals, refA), linesByGl.get(code))) : ''}${cols.refpct ? pctCell(code, kind, ann, manual) : ''}${cols.ref1 ? refCell(refA, code, kind) : ''}${cols.ref3 ? refCell(refT3, code, kind) : ''}${cols.ref2 ? refCell(refB, code, kind) : ''}`;
+  const basisCell = (code, kind, ann) => {
+    const v = kind === 'total' ? ((basisTot.get(code) || [])[0] || 0) : (tb.basisByGl[code] || 0);
+    const on = kind !== 'total' && ((bv.budget.inputs || {}).t12GlThrough || {})[code];
+    return `<td class="ref t12pct" ${kind === 'total' ? '' : `data-basispct="${code}"`} data-t12="${v}" title="${esc(kind === 'total' ? `Subtotal vs its lines' own basis T12s: ${money(v)}` : `Line total vs the T12 it is figured from: ${on ? `the new T12, to ${ymLabel(on)}` : `the prior T12, to ${ymLabel(tb.calc)}`} (${money(v)})`)}">${t12PctText(ann, v)}</td>`;
+  };
+  const refCells = (code, kind, ann, manual) => `${cols.overall ? (kind === 'total' ? overallCellHtml(overallTotalOf(code, linesByGl, totals, refA), null, cols.refpct) : overallCellHtml(overallOf(code, linesByGl.get(code), linesByGl, totals, refA), linesByGl.get(code), cols.refpct)) : ''}${cols.refpct ? pctCell(code, kind, ann, manual) : ''}${cols.refbasis ? basisCell(code, kind, ann) : ''}${cols.ref1 ? refCell(refA, code, kind) : ''}${cols.ref3 ? refCell(refT3, code, kind) : ''}${cols.ref2 ? refCell(refB, code, kind) : ''}`;
   // per-GL history (Troy 2026-11-04): the prior trailing-12 and the current-year budget by
   // month, unfolded under a GL on click — reference rows, never part of the budget
   if (!S.histOpenSet) S.histOpenSet = new Set(JSON.parse(localStorage.getItem('bt-hist') || '[]'));
@@ -2221,7 +2245,7 @@ function gridHtml(bv, totals) {
   })();
   const histOpen = (code) => S.histAll || S.histOpenSet.has(code);
   const rows = [];
-  rows.push(`<tr><th class="l">GL</th><th class="l acct">Account</th>${cols.fx ? '<th>Fx</th>' : ''}${monthIdx.map((i) => `<th${actIdx.has(i) ? ' class="actcol" title="Locked to posted actuals — an edit here corrects the posted figure"' : ''}>${labels[i]}${actIdx.has(i) ? ' ✓' : ''}</th>`).join('')}${cols.annual ? `<th>${bv.annual ? bv.budget.year : 'Year 1'}</th>` : ''}${cols.overall ? `<th title="What each line comes to over the year as it stands, hand-typed cells included: a ratio line as its % of what its formula is tied to (vacancy of GPR, delinquency of net rental, collections of the prior month's delinquency, the fee of income, burden of wages…), every other line as its growth over ${acqOn ? 'UW' : 'the T12'}. Hover a cell for its basis.">Overall</th>` : ''}${cols.refpct ? `<th title="Blended increase: the ${bv.budget.year} total vs ${acqOn ? 'UW for the year (' + esc(refA.period) + ')' : 'the trailing-12 actual (' + esc(refA.period) + ')'}">Δ% ${acqOn ? 'UW' : 'T12'}</th>` : ''}${cols.ref1 ? `<th title="${esc(refA.period)}">${acqOn ? 'UW' : 'T12'}</th>` : ''}${cols.ref3 ? `<th title="T3 annualized — ${esc(refT3.period)}">T3 ann</th>` : ''}${cols.ref2 ? `<th title="${esc(refB.period)}">${esc(refB.label.replace(/^budget /i, 'Bud ').replace(/ budget$/i, ' bud'))}</th>` : ''}${cols.punit ? '<th>$/Unit</th>' : ''}${cols.note ? '<th class="l">Note</th>' : ''}</tr>`);
+  rows.push(`<tr><th class="l">GL</th><th class="l acct">Account</th>${cols.fx ? '<th>Fx</th>' : ''}${monthIdx.map((i) => `<th${actIdx.has(i) ? ' class="actcol" title="Locked to posted actuals — an edit here corrects the posted figure"' : ''}>${labels[i]}${actIdx.has(i) ? ' ✓' : ''}</th>`).join('')}${cols.annual ? `<th>${bv.annual ? bv.budget.year : 'Year 1'}</th>` : ''}${cols.overall ? `<th title="What each line comes to over the year as it stands, hand-typed cells included: a ratio line as its % of what its formula is tied to (vacancy of GPR, delinquency of net rental, collections of the prior month's delinquency, the fee of income, burden of wages…), every other line as its growth over ${acqOn ? 'UW' : 'the T12'}. Hover a cell for its basis.">Overall</th>` : ''}${cols.refpct ? `<th title="Blended increase: the ${bv.budget.year} total vs ${acqOn ? 'UW for the year (' + esc(refA.period) + ')' : 'the trailing-12 actual (' + esc(refA.period) + ')'}">Δ% ${acqOn ? 'UW' : 'T12'}</th>` : ''}${cols.refbasis ? `<th title="New basis T12 delta: each line's total vs the T12 it is figured from (the prior T12, ${esc(tb.calcPeriod || ymLabel(tb.calc))}, or the new one for a line moved onto it). Δ% T12 is against the T12 shown.">Δ% basis T12</th>` : ''}${cols.ref1 ? `<th title="${esc(refA.period)}">${acqOn ? 'UW' : 'T12'}</th>` : ''}${cols.ref3 ? `<th title="T3 annualized — ${esc(refT3.period)}">T3 ann</th>` : ''}${cols.ref2 ? `<th title="${esc(refB.period)}">${esc(refB.label.replace(/^budget /i, 'Bud ').replace(/ budget$/i, ' bud'))}</th>` : ''}${cols.punit ? '<th>$/Unit</th>' : ''}${cols.note ? '<th class="l">Note</th>' : ''}</tr>`);
   const units = Number(bv.budget.inputs?.units) || 1;
   const GRAND = new Set(['5500', '7279', '7280', '8200', '9000']);
   // condensed (collapsed) sections — locked via localStorage across renders
@@ -2465,7 +2489,7 @@ function gridHtml(bv, totals) {
       rows.push(`<tr class="vacpct" title="Vacancy as a % of GPR (4994 + HAP) each month. Type a % in a month to set that month's vacancy to it — it overrides the formula, the T12 fit and the acquisition plan for that month only (bold). Clear the box to put the month back on the formula.">
         <td class="code"></td><td class="name">VACANCY % OF GPR <span class="muted">(type to set a month)</span></td>${cols.fx ? '<td></td>' : ''}
         ${monthIdx.map((i) => `<td${typedV[i] != null ? ' class="vlock"' : ''}><input class="vacm${typedV[i] != null ? ' typed' : ''}" data-vm="${i}" value="${(pv(i) * 100).toFixed(2)}" title="${typedV[i] != null ? `Locked: typed ${(typedV[i] * 100).toFixed(2)}% of GPR for ${labels[i] || MONTHS[i]}; the 5031 month above is held to it. Clear the box to go back to the formula` : 'From the formula — type a % to set this month'}"></td>`).join('')}
-        ${cols.annual ? `<td>${yr ? ((vy / yr) * 100).toFixed(2) + '%' : ''}</td>` : ''}${cols.overall ? '<td></td>' : ''}${cols.refpct ? '<td></td>' : ''}${cols.ref1 ? '<td></td>' : ''}${cols.ref3 ? '<td></td>' : ''}${cols.ref2 ? '<td></td>' : ''}
+        ${cols.annual ? `<td>${yr ? ((vy / yr) * 100).toFixed(2) + '%' : ''}</td>` : ''}${cols.overall ? '<td></td>' : ''}${cols.refpct ? '<td></td>' : ''}${cols.refbasis ? '<td></td>' : ''}${cols.ref1 ? '<td></td>' : ''}${cols.ref3 ? '<td></td>' : ''}${cols.ref2 ? '<td></td>' : ''}
         ${cols.punit ? '<td></td>' : ''}${cols.note ? '<td></td>' : ''}</tr>`);
     }
     // ECONOMIC VACANCY (Kara 2026-11-23: "Might want to also include models/admin/down, like Curtis' sheet"): vacancy +
@@ -2481,7 +2505,7 @@ function gridHtml(bv, totals) {
       rows.push(`<tr class="vacpct econ" title="Economic vacancy: vacancy + models + admin + down units (5031–5034) as a % of GPR + HAP (4994 + 4995 + 4996, the vacancy base) each month. Reference only.">
         <td class="code"></td><td class="name">VACANCY + MODELS / ADMIN / DOWN % OF GPR <span class="muted">(reference)</span></td>${cols.fx ? '<td></td>' : ''}
         ${monthIdx.map((i) => `<td class="muted">${gm[i] ? (Math.abs(em[i]) / Math.abs(gm[i]) * 100).toFixed(2) + '%' : ''}</td>`).join('')}
-        ${cols.annual ? `<td>${budGprHap ? (Math.abs(et) / Math.abs(budGprHap) * 100).toFixed(2) + '%' : ''}</td>` : ''}${cols.overall ? '<td></td>' : ''}${cols.refpct ? '<td></td>' : ''}${cols.ref1 ? refSh(refA) : ''}${cols.ref3 ? refSh(refT3) : ''}${cols.ref2 ? refSh(refB) : ''}
+        ${cols.annual ? `<td>${budGprHap ? (Math.abs(et) / Math.abs(budGprHap) * 100).toFixed(2) + '%' : ''}</td>` : ''}${cols.overall ? '<td></td>' : ''}${cols.refpct ? '<td></td>' : ''}${cols.refbasis ? '<td></td>' : ''}${cols.ref1 ? refSh(refA) : ''}${cols.ref3 ? refSh(refT3) : ''}${cols.ref2 ? refSh(refB) : ''}
         ${cols.punit ? '<td></td>' : ''}${cols.note ? '<td></td>' : ''}</tr>`);
     }
     // NET DELINQUENCY (Troy 2026-11-12: "Need subtotal line for combined Current DQ and Prior Period Collections"):
@@ -2496,7 +2520,7 @@ function gridHtml(bv, totals) {
         <td class="code"></td><td class="name">NET DELINQUENCY (5035 + 5036)</td>${cols.fx ? '<td></td>' : ''}
         ${monthIdx.map((i) => `<td class="${nm[i] < 0 ? 'neg' : ''}">${money(nm[i])}</td>`).join('')}
         ${cols.annual ? `<td class="${nt < 0 ? 'neg' : ''}"><b>${money(nt)}</b>${gprShare(nt, budGpr)}</td>` : ''}
-        ${cols.overall ? (() => { const g = ((linesByGl.get('4994') || {}).months || []).reduce((a, v) => a + (Number(v) || 0), 0); return overallCellHtml(Math.abs(g) > 0.5 ? { v: Math.abs(nt) / g, kind: 'ratio', what: 'GPR' } : null, null); })() : ''}${cols.refpct ? `<td class="ref">${r1 ? `${((nt - r1) / Math.abs(r1) * 100 >= 0 ? '+' : '')}${((nt - r1) / Math.abs(r1) * 100).toFixed(1)}%` : ''}</td>` : ''}${cols.ref1 ? rc(refA) : ''}${cols.ref3 ? rc(refT3) : ''}${cols.ref2 ? rc(refB) : ''}
+        ${cols.overall ? (() => { const g = ((linesByGl.get('4994') || {}).months || []).reduce((a, v) => a + (Number(v) || 0), 0); return overallCellHtml(Math.abs(g) > 0.5 ? { v: Math.abs(nt) / g, kind: 'ratio', what: 'GPR' } : null, null); })() : ''}${cols.refpct ? `<td class="ref">${r1 ? `${((nt - r1) / Math.abs(r1) * 100 >= 0 ? '+' : '')}${((nt - r1) / Math.abs(r1) * 100).toFixed(1)}%` : ''}</td>` : ''}${cols.refbasis ? '<td></td>' : ''}${cols.ref1 ? rc(refA) : ''}${cols.ref3 ? rc(refT3) : ''}${cols.ref2 ? rc(refB) : ''}
         ${cols.punit ? `<td>${money(nt / units)}</td>` : ''}${cols.note ? '<td></td>' : ''}</tr>`);
     }
   }
@@ -3019,7 +3043,7 @@ function openColsMenu(anchorBtn, labels) {
     ${labels.map((lb, i) => item('m' + i, lb)).join('')}
     ${item('annual', S.bv && S.bv.annual ? `${S.bv.budget.year} total` : 'Year 1 total')}
     ${item('overall', 'Overall % (what each line comes to)')}
-    ${S.bv && S.bv.annual ? item('refpct', 'Δ% vs T12') + item('ref1', 'T12 actuals') + item('ref3', 'T3 annualized') + item('ref2', 'CY budget') : ''}
+    ${S.bv && S.bv.annual ? item('refpct', 'Δ% vs T12') + (S.bv.t12Basis && S.bv.t12Basis.calc ? item('refbasis', 'Δ% vs basis T12 (the T12 each line is figured from)') : '') + item('ref1', 'T12 actuals') + item('ref3', 'T3 annualized') + item('ref2', 'CY budget') : ''}
     ${item('punit', '$/Unit')}
     ${item('note', 'Note')}
     <button data-all="1" style="color:var(--accent)">Show all</button>`;
@@ -3802,6 +3826,16 @@ function openCopyFormulasOut(b) {
 }
 
 /* the trailing-12 total on file for a GL (annual budgets) */
+/* one GL onto the prior or the new T12 (the row menu's Calculated on, and the PRIOR / NEW T12 chip) */
+async function setGlT12Basis(b, gl, basis) {
+  try {
+    pushUndo();
+    S.bv = await POST(`/budgets/${b.id}/t12-gl`, { gl, basis });
+    const mv = (S.bv.t12GlResult || {}).alsoMoved || [];
+    render();
+    if (mv.length) alert(`${gl} is on the ${basis} T12. Also moved, figured from it: ${mv.map((x) => `${x.gl} ${x.name}`).join(', ')}.`);
+  } catch (err) { alert(err.message); }
+}
 function rowT12(gl) { return ((((S.bv || {}).refs || []).find((r) => r.key === 'actual') || {}).byGl || {})[gl] || 0; }
 
 /* ---- lines the template dropped (T12 at or under $1,000) ---- */
@@ -6169,14 +6203,7 @@ function openRowTools(b, gl, anchorBtn) {
     if (act === 'shape') return openShapeMenu(b, gl, acc, anchorBtn, inp);
     if (act === 't12new' || act === 't12prior') {
       if ((act === 't12new') === !!(inp.t12GlThrough || {})[gl]) return;   // already there
-      try {
-        pushUndo();
-        S.bv = await POST(`/budgets/${b.id}/t12-gl`, { gl, basis: act === 't12new' ? 'new' : 'prior' });
-        const mv = (S.bv.t12GlResult || {}).alsoMoved || [];
-        render();
-        if (mv.length) alert(`${gl} is on the ${act === 't12new' ? 'new' : 'prior'} T12. Also moved, figured from it: ${mv.map((x) => `${x.gl} ${x.name}`).join(', ')}.`);
-      } catch (err) { alert(err.message); }
-      return;
+      return setGlT12Basis(b, gl, act === 't12new' ? 'new' : 'prior');
     }
     if (act === 'pctgpr') {
       const cur = line && line.driver && line.driver.method === 'pctGpr' ? (line.driver.pct || 0) * 100 : 0;
@@ -8941,9 +8968,11 @@ function editorViewToggle(main) {
   if (!S.bv) return;
   if (!S.edView) S.edView = localStorage.getItem('bt-edview') || 'grid';
   const bar = main.querySelector('#undo-btn');
-  if (bar && !main.querySelector('.edseg')) {
+  // its own class: the import and T12 reviews' Accept / Flag / Deny buttons are .edseg too, and while a review showed
+  // the switch was never added (Troy 2026-12-02: "If review shows I cant switch")
+  if (bar && !main.querySelector('.edseg.edview')) {
     const seg = document.createElement('span');
-    seg.className = 'edseg';
+    seg.className = 'edseg edview';
     seg.innerHTML = `<button data-ev="grid" class="${S.edView === 'grid' ? 'on' : ''}" title="The month-by-month budget grid">Grid</button><button data-ev="summary" class="${S.edView === 'summary' ? 'on' : ''}" title="The budget-comps summary: T12, T4 annualized and this budget side by side">Summary</button>`;
     bar.parentElement.insertBefore(seg, bar);
     seg.querySelectorAll('button').forEach((b) => b.addEventListener('click', () => { S.edView = b.dataset.ev; localStorage.setItem('bt-edview', S.edView); render(); }));

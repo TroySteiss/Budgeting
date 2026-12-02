@@ -1402,7 +1402,14 @@ export async function loadBudget(id: number, opts: { extraActual?: StmtData | nu
     }
     shownStmt = shownFy !== fyDefault ? (calcFy === shownFy ? calcStmt : await budgetStmtOf(shownFy)) : null;
     if (t12Basis) t12Basis.budgetFy = { year: shownFy, found: shownFy === fyDefault || !!shownStmt, label: shownStmt ? budgetRefLabel(shownStmt.period) : budgetRefLabel(sb?.period) };
-    if (t12Basis && calc) { t12Basis.calc = calc.through; t12Basis.calcGls = calc.gls; t12Basis.calcPeriod = calc.period; }
+    if (t12Basis && calc) {
+      t12Basis.calc = calc.through; t12Basis.calcGls = calc.gls; t12Basis.calcPeriod = calc.period;
+      const yr = (m: number[] | undefined) => Math.round((m || []).reduce((a, v) => a + (Number(v) || 0), 0) * 100) / 100;
+      const by: Record<string, number> = {};
+      for (const [gl, m] of Object.entries(calc.actualCal)) by[gl] = yr(m);
+      for (const w of calc.worlds) for (const gl of w.gls) by[gl] = yr(w.actualCal[gl]);
+      t12Basis.basisByGl = by;
+    }
     lastMonth = t12 ? t12.lastMonth : (template?.lastActual?.month || 10);
     const pt = (await query(
       `select id, label, period, data from stmt_snapshots where property_code=$1 and kind='payroll_template' and (data->>'year')::int = $2 order by created_at desc limit 1`,
@@ -2553,6 +2560,9 @@ router.delete('/month-actuals/reviews/:id', h(async (req, res) => {
 interface T12Basis { through: string | null; used: string | null; latest: string; ends: { ym: string; period: string; latest: boolean; missing: number }[];
   /** the lines' own basis when behind `used` (Import, no recalculation), the GLs moved past it, its window */
   calc?: string | null; calcGls?: number; calcPeriod?: string;
+  /** each GL's trailing-12 on the basis its line is figured from (the prior window, or its own window once moved to a
+      newer T12): the grid's "Δ% basis T12" column and the PRIOR / NEW T12 chip (Troy 2026-12-02) */
+  basisByGl?: Record<string, number>;
   /** the CY budget compared against: the year the T12 ends in (found = a statement for it is on file) */
   budgetFy?: { year: number; found: boolean; label: string } }
 /* The trailing-12 composed over every actual statement on file for the property. Precedence where two cover a month:
