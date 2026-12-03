@@ -10,6 +10,8 @@ export interface BudgetEmailInput {
   propName: string; propCode: string; city: string; year: number; units: number; capital: number;
   /** the T12's last month as Riley writes it: "Oct." */
   t12Mon: string;
+  /** the T12 the values are built on when earlier than the one compared to (Values on, Troy 2026-12-03): "Oct." */
+  valuesMon?: string | null;
   t12: SummaryCol | null; t4: SummaryCol | null; bud: SummaryCol;
   /** the budget's cash-on-cash (as the KPI tile) and the T12's */
   coc: number | null;
@@ -139,7 +141,8 @@ export function budgetEmail(d: BudgetEmailInput, opts: { imageCid?: string | nul
   const li = (it: Item): string => (typeof it === 'string'
     ? `<li ${LI}>${ph(esc(it), true)}</li>`
     : `<li ${LI}>${ph(esc(it.text), true)}<ul ${UL} type="circle">${it.sub.map(li).join('')}</ul></li>`);
-  const intro = `Attached please find the ${d.year} budget analysis for ${d.propName}${d.city ? ` in ${d.city}` : ''}. I’ve listed a few notes/comments below regarding the budget.`;
+  const basis = d.valuesMon && d.valuesMon !== d.t12Mon ? ` The budget is built on the ${d.valuesMon} T12 and compared to the ${`${d.t12Mon} T12`.trim()}.` : '';
+  const intro = `Attached please find the ${d.year} budget analysis for ${d.propName}${d.city ? ` in ${d.city}` : ''}.${basis} I’ve listed a few notes/comments below regarding the budget.`;
   const sig = d.sender ? [d.sender.name, d.sender.title, 'Monarch Investment & Management Group', d.sender.email] : [];
   const P = (s: string) => `<p class="MsoNormal" style="margin:0in;margin-bottom:.0001pt;line-height:normal;${FONT}">${s}</p>`;
   const GAP = P('&nbsp;');

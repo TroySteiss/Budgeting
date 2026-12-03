@@ -24,7 +24,7 @@ import {
   calendarSlice, monthLabels, applyRounding, zero12, r2, sum, rollup, rotate12, CURVES, WAGE_GLS, type Lease, type SellerUtilRow,
   actualizeFromComparison, applyActuals, injectPreStartActuals, ownershipIndexOf, actualKey, parseActualKey, type ActualizedMonth,
   calYearOf, calMonthOf,
- companionNoiOf, recalcReview, draftChangedMonths, stillChanging, scaleKeepShape, hapOutOfGpr,
+ companionNoiOf, recalcReview, draftChangedMonths, stillChanging, scaleKeepShape, hapOutOfGpr, clearedImportMonths,
 } from '../shared/domain.js';
 
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 50 * 1024 * 1024 } });
@@ -4188,6 +4188,14 @@ function t12BasisText(lb: LoadedBudget): string {
   if (/seller/i.test(actualLabel)) return `T12 = ${runs(live)} posted + seller actuals (${runs(excluded)} from the seller T12)`;
   return `T12 = ${runs(live)} × 12/${live.length} (${runs(excluded)} excluded)`;
 }
+/** VALUES ON (Troy 2026-12-03): the T12 the lines are built on when it is earlier than the one compared to (shown);
+    null = the same. Its end month (as the email writes it, "Oct.") and its period. */
+function valuesOnOf(lb: LoadedBudget): { mon: string; period: string } | null {
+  const c = lb.calc;
+  if (!c || !lb.t12Basis || c.through === lb.t12Basis.used) return null;
+  const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  return { mon: `${MON[c.t12End.month - 1]}.`, period: c.period || c.through };
+}
 export function reviewArgs(lb: LoadedBudget, prop: any, compName: string): ReviewArgs {
   return {
     propertyCode: lb.budget.property_code, propertyName: prop?.name || lb.budget.property_code,
@@ -4195,6 +4203,7 @@ export function reviewArgs(lb: LoadedBudget, prop: any, compName: string): Revie
     coa: lb.coa, lines: effectiveLines(lb), inputs: lb.budget.inputs, uw: lb.annual ? null : lb.uw,
     compWeights: lb.annual ? null : (lb.comps?.byGl || null), compUnits: lb.annual ? null : (lb.comps?.units || null), compName,
     annual: lb.annual, refs: lb.annual ? lb.refs : [], refLabel: lb.refLabel, template: lb.template,
+    valuesOn: valuesOnOf(lb)?.period ?? null,
     payrollHist: lb.annual ? {
       t12: lb.actualCal, t12Label: lb.refs.find((r) => r.key === 'actual')?.label || 'T12 actuals',
       budget: lb.budgetCal, budgetLabel: lb.refs.find((r) => r.key === 'budget')?.label || 'CY budget',
@@ -4321,7 +4330,7 @@ const summaryEmailRoute = h(async (req, res) => {
   const mail = budgetEmail({
     propName: String(prop.name || lb.budget.property_code.toUpperCase()), propCode: lb.budget.property_code,
     city: String(prop.market || '').replace(/,?\s+[A-Z]{2}$/, '').trim(), year, units: s.units, capital,
-    t12Mon: mon, t12: s.t12, t4: s.t4, bud: s.bud, coc: k.coc,
+    t12Mon: mon, valuesMon: valuesOnOf(lb)?.mon ?? null, t12: s.t12, t4: s.t4, bud: s.bud, coc: k.coc,
     fy: s.cyBudgetNoi != null ? { year: year - 1, noi: s.cyBudgetNoi } : null,
     dist: distQ,
     fee: { pct: Number(inputs.mgmtPct || feeD.pct || 0), byQuarter: Array.isArray(feeD.byQuarter) ? feeD.byQuarter : null, picked: Array.isArray(feeD.picked) ? feeD.picked : null, rates: Array.isArray(feeD.rates) ? feeD.rates.map(Number) : null },
@@ -4524,7 +4533,7 @@ function closedMonthIdx(lb: LoadedBudget): Set<number> {
   }
   return out;
 }
-async function draftChanges(lb: LoadedBudget, parsed: ReviewDraft, filename: string): Promise<{ rows: ImportReviewRow[]; base: string; capital: { from: number; to: number } | null }> {
+export async function draftChanges(lb: LoadedBudget, parsed: ReviewDraft, filename: string): Promise<{ rows: ImportReviewRow[]; base: string; capital: { from: number; to: number } | null }> {
   // the baseline: what the file was exported with
   let base: Record<string, number[]> | null = parsed.exported, baseFrom = 'the file\'s Formulas sheet';
   if (!base) {
@@ -4548,10 +4557,15 @@ async function draftChanges(lb: LoadedBudget, parsed: ReviewDraft, filename: str
   for (const [gl, m] of Object.entries(parsed.glMonths)) {
     const a = lb.coaMap.get(gl);
     if (!a || a.kind !== 'detail') continue;
-    const typed = draftChangedMonths(m, base[gl], nowBy.get(gl), actIdx);
+    const moved = draftChangedMonths(m, base[gl], nowBy.get(gl), actIdx);
+    // an earlier import's number the RM has since deleted in the same workbook (clearedImportMonths)
+    const cleared = clearedImportMonths(m, nowBy.get(gl), (byGl.get(gl)?.driver as any)?.imported?.months, actIdx).filter((i) => !moved.includes(i));
+    const typed = [...moved, ...cleared].sort((x, y) => x - y);
     if (!typed.length) continue;
-    if (followsInWorkbook(byGl.get(gl), gl, typed, parsed, lb)) continue;
-    const change = r2(typed.reduce((a2, i) => a2 + (Number(m[i]) || 0) - (Number(base![gl]?.[i]) || 0), 0));
+    if (!cleared.length && followsInWorkbook(byGl.get(gl), gl, typed, parsed, lb)) continue;
+    // the change: file less what it was exported with; a deleted import, file less what the budget holds now
+    const change = r2(moved.reduce((a2, i) => a2 + (Number(m[i]) || 0) - (Number(base![gl]?.[i]) || 0), 0)
+      + cleared.reduce((a2, i) => a2 - (Number(nowBy.get(gl)?.[i]) || 0), 0));
     out.set(gl, { gl, months: m.map((v) => r2(Number(v) || 0)), typed, note: null, status: 'pending', change });
   }
   /* RMs' NOTES COME BACK (Troy 2026-11-18): a note typed in the Budget sheet's "Notes for Budget Upload" column replaces the

@@ -1655,6 +1655,16 @@ export function draftChangedMonths(file: number[], exported: number[] | undefine
   }
   return out;
 }
+/** AN IMPORTED NUMBER DELETED IN THE WORKBOOK (Troy 2026-12-03: "a cell that previously held a value that has been
+    deleted (meaning no $0, empty cell), the import is not catching it"). The RM keeps working in the same workbook: a month
+    that was $0 when it was exported, typed in, imported, then emptied (or set to $0) matches the export again, so
+    draftChangedMonths sees no change while the budget still holds the earlier import's number. A month the file has at $0
+    that an import set on the line (`imported`) and that is not $0 in the budget now is a change. Months the budget moved on
+    its own (a formula, typed in the tool) are not: the file's $0 there is only what it was exported with. Pure. */
+export function clearedImportMonths(file: number[], now: number[] | undefined | null, imported: number[] | undefined | null, closed: Set<number> = new Set()): number[] {
+  const n = (v: unknown) => Number(v) || 0;
+  return (imported || []).filter((i) => i >= 0 && i < 12 && !closed.has(i) && Math.abs(n(file[i])) < 0.01 && Math.abs(n(now?.[i])) >= 0.01).sort((a, b) => a - b);
+}
 /** A year scaled to a new total in the same shape (Troy 2026-12-03: "change the total of any GL, and apply it by month
     maintaining the same shape. For ex, 5% example increases all months by 5%"): every open month times one factor —
     1 + `pct` (0.05 = +5%), or the factor that brings the year to `total`; closed months stay as they are. Open months

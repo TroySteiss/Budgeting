@@ -1528,8 +1528,19 @@ function renderEditor(el) {
   };
   document.getElementById('ex-btn').addEventListener('click', (e) => {
     e.stopPropagation();
+    /* VALUES ON / COMPARED TO (Troy 2026-12-03: "toggle all of the T12 labels ... prior to generating the email and export, I
+       could say based on Oct T12 for values, but compared to Nov T12" → two picks): Compared to = the T12 every column,
+       label, growth % and the email read (inputs.t12Through); Values on = the T12 the lines are built on
+       (inputs.t12CalcThrough), never later than Compared to. Saved on the budget, so the email and every export follow. */
+    const tb = bv.annual ? (bv.t12Basis || null) : null;
+    const tEnds = tb && (tb.ends || []).length ? tb.ends : null;
+    const cmpYm = tb ? tb.used : null, valYm = tb ? (tb.calc || tb.used) : null;
+    const t12Opt = (e, cur, maxYm) => `<option value="${esc(e.ym)}" ${e.ym === cur ? 'selected' : ''} ${maxYm && e.ym > maxYm ? 'disabled' : ''}>${esc(MONTHS[Number(e.ym.slice(5)) - 1])} ${esc(e.ym.slice(2, 4))} T12${e.latest ? ' (latest)' : ''}</option>`;
     popMenu(e.currentTarget, `
-      <div class="rm-head">Export</div>
+      ${tEnds ? `<div class="rm-head">T12</div>
+      <label data-keep style="display:flex; gap:6px; align-items:center; justify-content:space-between" title="The T12 the lines are built on: every formula reads it. Never later than Compared to.">Values on <select data-t12vals style="font-size:12px">${tEnds.map((x) => t12Opt(x, valYm, cmpYm)).join('')}</select></label>
+      <label data-keep style="display:flex; gap:6px; align-items:center; justify-content:space-between" title="The T12 the budget is compared to: the T12 column, every label, growth % and the summary email.">Compared to <select data-t12cmp style="font-size:12px">${tEnds.map((x) => t12Opt(x, cmpYm, null)).join('')}</select></label>` : ''}
+      <div class="rm-head"${tEnds ? ' style="margin-top:4px"' : ''}>Export</div>
       <button data-x="all" title="The ${b.year} Yardi CSV${start > 1 ? `, the ${b.year + 1} Yardi CSV` : ''} and the Budget Draft workbook in one go — the budget is captured as a save point"><b>⬇ All exports</b></button>
       <button data-x="csv1">⬇ ${b.year} Yardi CSV${start > 1 ? ` (${labels[0]}–Dec)` : ''}</button>
       ${start > 1 ? `<button data-x="csv2">⬇ ${b.year + 1} Yardi CSV (Jan–${labels[11].split('-')[0]})</button>` : ''}
@@ -1539,6 +1550,18 @@ function renderEditor(el) {
       <button data-x="imp" title="Upload an EDITED Budget Draft workbook — the current state is saved as its own iteration first, then every changed month imports as an override (IMP chip); Summary D27 updates capital">⬆ Import edited draft…</button>
       <button data-x="act" title="Partial-month rule: after a month closes, upload its Yardi Property Comparison (Cash) and that month is budgeted 1:1 to what posted — locked through recalcs and exports">✓ Actualize a closed month…${acts.length ? ` (${acts.length})` : ''}</button>`, (menu) => {
       menu.querySelector('[data-cutoff]').addEventListener('change', (ev) => { S.exCutoff = Number(ev.target.value) || 0; });
+      const vSel = menu.querySelector('[data-t12vals]'), cSel = menu.querySelector('[data-t12cmp]');
+      if (cSel) cSel.addEventListener('change', async () => {
+        const c = cSel.value;
+        // the lines stay where they are; values later than the new comparison come back to it (the lines recalculate)
+        if (valYm > c && !confirm(`The values are on the ${ymLabel(valYm)} T12, later than ${ymLabel(c)}. Put the values on the ${ymLabel(c)} T12 too? Every line recalculates.`)) { cSel.value = cmpYm; return; }
+        try { pushUndo(); S.bv = await PUT(`/budgets/${b.id}`, { inputs: { t12Through: c === tb.latest ? null : c, t12CalcThrough: valYm < c ? valYm : null } }); render(); } catch (err) { alert(err.message); }
+      });
+      if (vSel) vSel.addEventListener('change', async () => {
+        const v = vSel.value;
+        if (!confirm(`Build every line on the ${ymLabel(v)} T12, compared to the ${ymLabel(cmpYm)} T12? Every line recalculates; lines moved to another T12 one by one${bv.t12Review ? ' and the open T12 review' : ''} are let go.`)) { vSel.value = valYm; return; }
+        try { pushUndo(); S.bv = await PUT(`/budgets/${b.id}`, { inputs: { t12CalcThrough: v < cmpYm ? v : null, t12GlThrough: null, t12GlPrior: null, t12Review: null } }); render(); } catch (err) { alert(err.message); }
+      });
       menu.querySelector('[data-x="all"]').addEventListener('click', exportAll);
       menu.querySelector('[data-x="csv1"]').addEventListener('click', () => exportCsv(b.year));
       const c2 = menu.querySelector('[data-x="csv2"]'); if (c2) c2.addEventListener('click', () => exportCsv(b.year + 1));

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { draftChangedMonths, stillChanging, scaleKeepShape } from '../shared/domain.js';
+import { draftChangedMonths, stillChanging, scaleKeepShape, clearedImportMonths } from '../shared/domain.js';
 
 const m = (...v: number[]) => [...v, ...Array(12 - v.length).fill(0)];
 
@@ -49,5 +49,21 @@ describe('scaleKeepShape (a GL total set in a review, Troy 2026-12-03)', () => {
   });
   it('an empty year is spread evenly', () => {
     expect(scaleKeepShape(Array(12).fill(0), new Set(), { total: 1200 })).toEqual(Array(12).fill(100));
+  });
+});
+
+describe('clearedImportMonths (an imported number deleted in the workbook)', () => {
+  // exported with $0 in Apr; the RM typed $1,500, it was imported; then the RM emptied the cell and imported again
+  it('the emptied month is a change back to $0', () => {
+    expect(draftChangedMonths(m(100, 100, 100, 0), m(100, 100, 100, 0), m(100, 100, 100, 1500))).toEqual([]);
+    expect(clearedImportMonths(m(100, 100, 100, 0), m(100, 100, 100, 1500), [3])).toEqual([3]);
+  });
+  it('a month the budget moved on its own (not imported) is not', () => {
+    expect(clearedImportMonths(m(100, 100, 100, 0), m(100, 100, 100, 1500), [])).toEqual([]);
+  });
+  it('the file still has a number there, the budget is already $0, or the month is closed: not', () => {
+    expect(clearedImportMonths(m(100, 100, 100, 1500), m(100, 100, 100, 1500), [3])).toEqual([]);
+    expect(clearedImportMonths(m(100, 100, 100, 0), m(100, 100, 100, 0), [3])).toEqual([]);
+    expect(clearedImportMonths(m(100, 100, 100, 0), m(100, 100, 100, 1500), [3], new Set([3]))).toEqual([]);
   });
 });

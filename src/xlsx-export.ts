@@ -258,6 +258,8 @@ export interface ReviewArgs {
       trailing-12 actuals, the current-year budget and 4-months-annualized,
       plus the Yardi template facts. */
   annual?: boolean; refs?: RefCol[]; refLabel?: string; template?: any;
+  /** the T12 the lines are built on, when earlier than the one compared to (Values on, Troy 2026-12-03): its period */
+  valuesOn?: string | null;
   /** the summary email's workbook (Troy 2026-12-02: "This template only needs to be in the email export"): Summary is the
       Yardi template's standard Account Summary, the budget-comps panel moves to a Budget Comps tab after it */
   standardSummary?: boolean;
@@ -595,7 +597,7 @@ function addReviewSheets(wb: ExcelJS.Workbook, args: ReviewArgs, prefix: string)
   ws.getCell(1, 2).font = { size: 12, bold: true };
   ws.getCell(1, 3).value = `(${args.propertyCode})`;
   ws.getCell(1, 3).font = { size: 10, color: { argb: 'FF808080' } };
-  ws.getCell(1, 5).value = args.annual ? `${args.year} Annual Budget · ${labels[0]} – ${labels[11]}${refA?.period ? ` · T12 actuals ${refA.period}` : ''}` : `Year 1 Budget · ${labels[0]} – ${labels[11]}`;
+  ws.getCell(1, 5).value = args.annual ? `${args.year} Annual Budget · ${labels[0]} – ${labels[11]}${refA?.period ? ` · compared to T12 actuals ${refA.period}` : ''}${args.valuesOn ? ` · values on the T12 ${args.valuesOn}` : ''}` : `Year 1 Budget · ${labels[0]} – ${labels[11]}`;
   ws.getCell(1, 5).font = { size: 10, bold: true, color: { argb: 'FF505050' } };
 
   // r3 KPI strip (FHND row 3: 9pt bold labels, 11pt bold $ values off the R column)
