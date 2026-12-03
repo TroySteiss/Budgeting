@@ -1674,6 +1674,31 @@ export function scaleKeepShape(months: number[], closed: Set<number>, to: { tota
   if (diff) { const big = open.reduce((b, i) => (Math.abs(out[i]) > Math.abs(out[b]) ? i : b), open[0]); out[big] = r2(out[big] + diff); }
   return out;
 }
+/** HAP OUT OF GPR FOR THE YARDI CSV (Troy 2026-12-03: "In the csv export, HAP needs to be subtracted out of GPR based on
+    most recent month of financials. Can be set equal to that month for entire year"). The books post 4994 net of HAP and
+    the HAP on 4995 / 4996, while a budget whose HAP lines are $0 carries the whole UAD GPR, HAP included, on 4994. For
+    each HAP line that is $0 all year in the budget, the last posted month's HAP (`actualCal`, calendar months, `lastMonth`
+    1-12) goes on that line every month and comes off 4994 every month, so GPR + HAP is unchanged. A HAP line the budget
+    already carries is left alone (4994 is already net of it). Pure; returns new lines and the monthly amount moved per GL. */
+export const HAP_LINE_GLS = ['4995', '4996'];
+export function hapOutOfGpr(lines: BudgetLine[], actualCal: Record<string, number[]> | null | undefined, lastMonth: number | null | undefined): { lines: BudgetLine[]; moved: Record<string, number> } {
+  const moved: Record<string, number> = {};
+  const gpr = lines.find((l) => l.gl_code === '4994');
+  const lm = Number(lastMonth) || 0;
+  if (!gpr || !actualCal || lm < 1 || lm > 12) return { lines, moved };
+  for (const gl of HAP_LINE_GLS) {
+    const have = lines.find((l) => l.gl_code === gl);
+    if (have && have.months.some((v) => Math.abs(Number(v) || 0) >= 0.005)) continue;
+    const last = r2(Number(actualCal[gl]?.[lm - 1]) || 0);
+    if (last) moved[gl] = last;
+  }
+  if (!Object.keys(moved).length) return { lines, moved };
+  const total = Object.values(moved).reduce((a, v) => a + v, 0);
+  const out = lines.map((l) => (l.gl_code === '4994' ? { ...l, months: l.months.map((v) => r2((Number(v) || 0) - total)) as Months }
+    : moved[l.gl_code] != null ? { ...l, months: Array(12).fill(moved[l.gl_code]) as Months } : l));
+  for (const gl of Object.keys(moved)) if (!out.some((l) => l.gl_code === gl)) out.push({ ...gpr, gl_code: gl, months: Array(12).fill(moved[gl]) as Months, driver: { method: 'manual' } as any, note: '', override: false });
+  return { lines: out, moved };
+}
 /** A held review row's months that still change the budget as it stands now (the budget can have moved since it was held). */
 export function stillChanging(typed: number[], file: number[], now: number[] | undefined | null): number[] {
   return typed.filter((i) => Math.abs((Number(file[i]) || 0) - (Number(now?.[i]) || 0)) >= 0.01);

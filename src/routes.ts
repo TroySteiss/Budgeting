@@ -24,7 +24,7 @@ import {
   calendarSlice, monthLabels, applyRounding, zero12, r2, sum, rollup, rotate12, CURVES, WAGE_GLS, type Lease, type SellerUtilRow,
   actualizeFromComparison, applyActuals, injectPreStartActuals, ownershipIndexOf, actualKey, parseActualKey, type ActualizedMonth,
   calYearOf, calMonthOf,
- companionNoiOf, recalcReview, draftChangedMonths, stillChanging, scaleKeepShape,
+ companionNoiOf, recalcReview, draftChangedMonths, stillChanging, scaleKeepShape, hapOutOfGpr,
 } from '../shared/domain.js';
 
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 50 * 1024 * 1024 } });
@@ -4225,6 +4225,12 @@ async function captureExportPoint(lb: LoadedBudget, user: string): Promise<void>
   await captureSnapshot(lb, name, user);
 }
 
+/** The lines a Yardi CSV carries: the budget's, with HAP taken out of GPR at the last posted month when the budget's HAP
+    lines are $0 (hapOutOfGpr; Troy 2026-12-03). Only the CSV: the tool and the draft workbook show the budget as built. */
+function csvLines(lb: LoadedBudget): BudgetLine[] {
+  return hapOutOfGpr(effectiveLines(lb), lb.actualCal, lb.lastMonth).lines;
+}
+
 router.get('/budgets/:id/export.csv', h(async (req, res) => {
   const lb = await loadBudget(Number(req.params.id));
   if (!lb) return res.status(404).json({ error: 'Not found' });
@@ -4235,7 +4241,7 @@ router.get('/budgets/:id/export.csv', h(async (req, res) => {
     return res.status(400).json({ error: `calYear must be ${lb.budget.year} or ${lb.budget.year + 1}` });
   }
   const cutoff = Math.max(0, Math.min(11, Number(req.query.cutoff) || 0));
-  let sliced: BudgetLine[] = effectiveLines(lb).map((l) => ({
+  let sliced: BudgetLine[] = csvLines(lb).map((l) => ({
     ...l, months: calendarSlice(l.months, lb.budget.year, start, calYear),
   }));
   // a closed partial month BEFORE the ownership window (close mid-Aug, start
@@ -4399,7 +4405,7 @@ router.get('/export/bundle.zip', h(async (req, res) => {
     const prop = (await query('select * from properties where code=$1', [lb.budget.property_code])).rows[0];
     const folder = regionFolder(prop?.market);   // Minot / Williston-Watford / Bismarck-Jamestown, each with its uploads and drafts
     for (const calYear of start > 1 ? [lb.budget.year, lb.budget.year + 1] : [lb.budget.year]) {
-      let sliced: BudgetLine[] = effectiveLines(lb).map((l) => ({ ...l, months: calendarSlice(l.months, lb.budget.year, start, calYear) }));
+      let sliced: BudgetLine[] = csvLines(lb).map((l) => ({ ...l, months: calendarSlice(l.months, lb.budget.year, start, calYear) }));
       sliced = injectPreStartActuals(sliced, lb.coa, lb.budget.inputs?.actuals, lb.budget.year, start, calYear);
       const isRevision = cutoff > 0 || (calYear === lb.budget.year && start > 1);
       const kind = isRevision ? 'Revision' : 'Upload';
