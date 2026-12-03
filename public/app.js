@@ -9153,10 +9153,12 @@ async function loadSummary(year) {
 const HEAT_UP_GOOD = new Set(['1', 'ngpr', 'rental', '4', '5', 'oth', 'egi', 'noi', 'noix']);
 const SUM_COLS = [
   { k: '1', h: 'GPR', t: 'Gross Potential Rent', d: true },
-  { k: 'loss', h: 'LTL', t: 'Loss to Lease', d: true },
+  // LTL, concessions, vacancy read as a share of GPR (Troy 2026-12-03: "show as % of GPR for LTL, Conc, Vacancy. For those,
+  // map to the % compared to other properties"): the cell, the heat map and the sort all use the % of GPR
+  { k: 'loss', h: 'LTL', t: 'Loss to Lease', d: true, gp: true },
   { k: 'ngpr', h: 'Net GPR', t: 'Net Gross Potential Rent', of: ['1', 'loss'], d: true },
-  { k: '2', h: 'Conc.', t: 'Concessions', d: true },
-  { k: '3', h: 'Vac / loss', t: 'Vacancy, Delinq & Other Loss', d: true },
+  { k: '2', h: 'Conc.', t: 'Concessions', d: true, gp: true },
+  { k: '3', h: 'Vac / loss', t: 'Vacancy, Delinq & Other Loss', d: true, gp: true },
   { k: 'rental', h: 'Rental inc', t: 'Total Rental Income', of: ['1', 'loss', '2', '3'] },
   { k: '4', h: 'Util inc', t: 'Utility Income', d: true },
   { k: '5', h: 'Other inc', t: 'Other Income', d: true },
@@ -9184,6 +9186,11 @@ const SUM_COLS = [
   // No guidance colour of its own.
   { k: 'noix', h: 'NOI x-Fix', t: 'NOI growth excluding RE Tax & MGMT FEE: the budget NOI with those two lines held at the T12, over the T12 NOI (the property summary box of the same name)', big: true },
 ];
+/** a contra line's share of GPR on one side ('ref' | 'bud'): its size over GPR; null without GPR */
+function gprShare(cat, c, side) {
+  const v = sumVal(cat, c), g = cat && cat['1'];
+  return v && g && g[side] ? Math.abs(v[side]) / g[side] : null;
+}
 function sumVal(cat, c) {
   if (!cat) return null;
   const parts = c.of || [c.k];
@@ -9259,6 +9266,73 @@ const SUM_PORTFOLIOS = [
   { name: 'Bismarck 4', codes: ['cwnd', 'lhnd', 'nrnd', 'rrnd'], note: 'CWND, LHND, NRND, RRND' },
   { name: 'Jamestown 2', codes: ['drnd', 'mwnd'], note: 'DRND, MWND' },
 ];
+/* SUMMARY SCREEN EMAIL (Troy 2026-12-03: "add an email export button for the screen"): the Summary table exactly as it
+   shows (view, sort, open groups, income detail, heat map) as an unsent Outlook draft (.eml, X-Unsent: 1). Every cell's
+   colours are read off the screen in the light theme and written inline as plain hex: Outlook reads neither CSS
+   variables nor color-mix. Controls (status menus, carets) are left out. */
+function summaryScreenEml(root, d) {
+  const tbl = root.querySelector('table.sumtbl');
+  if (!tbl) throw new Error('there is no summary table on the screen');
+  const docEl = document.documentElement, prevTheme = docEl.getAttribute('data-theme');
+  docEl.setAttribute('data-theme', 'light');
+  try {
+    const cv = document.createElement('canvas'); cv.width = cv.height = 1;
+    const cx = cv.getContext('2d', { willReadFrequently: true });
+    // any CSS colour → #rrggbb over white; null when fully transparent
+    const hex = (css) => {
+      if (!css || css === 'transparent') return null;
+      cx.clearRect(0, 0, 1, 1); cx.fillStyle = '#000'; cx.fillStyle = css; cx.fillRect(0, 0, 1, 1);
+      const [r, g, b, a] = cx.getImageData(0, 0, 1, 1).data;
+      if (!a) return null;
+      const k = a / 255, m = (x) => Math.round(x * k + 255 * (1 - k));
+      return '#' + [m(r), m(g), m(b)].map((x) => x.toString(16).padStart(2, '0')).join('');
+    };
+    const txt = (n) => n.textContent.replace(/\s+/g, ' ').trim();
+    const rows = [...tbl.rows].filter((tr) => getComputedStyle(tr).display !== 'none').map((tr) => {
+      const trBg = hex(getComputedStyle(tr).backgroundColor);
+      const cells = [...tr.cells].filter((c) => getComputedStyle(c).display !== 'none').map((c) => {
+        const cs = getComputedStyle(c);
+        const bg = hex(cs.backgroundColor) || trBg || '#ffffff';
+        const col = hex(cs.color) || '#1d232b';
+        const k = c.cloneNode(true);
+        // a status menu reads as its status, on a line of its own
+        k.querySelectorAll('select').forEach((x) => { const o = x.options[x.selectedIndex]; const dv = document.createElement('div'); dv.textContent = o ? o.text : ''; x.replaceWith(dv); });
+        k.querySelectorAll('button, input, .bstcts, .sumcaret, .sumgrpbtn').forEach((x) => x.remove());
+        // wrapper divs (a div holding divs) give way to what they hold, so the name stays the main line
+        for (let w; (w = [...k.querySelectorAll('div')].find((x) => !x.parentElement.closest('div') && x.querySelector('div')));) w.replaceWith(...w.childNodes);
+        // the lines under the figure (the $ / unit, units · city, T12 share): smaller, on their own lines
+        const subs = [...k.querySelectorAll('div')].filter((x) => !x.parentElement.closest('div')).map((x) => { const t = txt(x); x.remove(); return t; }).filter(Boolean);
+        const main = esc(txt(k));
+        const span = c.colSpan > 1 ? ` colspan="${c.colSpan}"` : '';
+        const tag = c.tagName === 'TH' ? 'th' : 'td';
+        const style = `padding:3px 6px; border:1px solid #e2e5ea; font-family:Arial,sans-serif; font-size:${tag === 'th' ? 10.5 : 12}px; font-weight:${Number(cs.fontWeight) >= 600 ? 700 : 400}; color:${col}; background:${bg}; text-align:${cs.textAlign === 'left' || cs.textAlign === 'start' ? 'left' : cs.textAlign === 'center' ? 'center' : 'right'}; vertical-align:top; white-space:nowrap;${tag === 'th' ? ' text-transform:uppercase;' : ''}`;
+        return `<${tag}${span} style="${style}">${main || '&nbsp;'}${subs.map((s) => `<div style="font-size:10px; font-weight:400; color:${col}; opacity:.8">${esc(s)}</div>`).join('')}</${tag}>`;
+      });
+      return `<tr>${cells.join('')}</tr>`;
+    });
+    const region = (typeof REGIONS_UI !== 'undefined' && REGIONS_UI[S.region]) || 'North Dakota';
+    const today = new Date();
+    const dateTxt = today.toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' });
+    const sortTh = S.sumSort && S.sumSort.k ? tbl.querySelector(`th[data-sumsort="${S.sumSort.k}"]`) : null;
+    const sortTxt = sortTh ? ` Sorted by ${txt(sortTh).replace(/[▲▼▸▾]/g, '').trim()}, ${S.sumSort.dir === 'asc' ? 'lowest' : 'highest'} first${S.sumSortAll ? ', across every property' : ', within each region'}.` : '';
+    const heatTxt = S.sumHeat ? ' Shading: each property against the rest of its region, green = better per unit (more income / NOI, less expense), amber to red = worse, darker the further off.' : '';
+    const p = (t) => `<p style="font-family:Arial,sans-serif; font-size:13px; color:#1d232b; margin:0 0 8px">${t}</p>`;
+    const body = `<html><head><meta charset="utf-8"></head><body>
+${p(`Below is the ${esc(String(d.year))} budget summary for ${esc(region)} as of ${esc(dateTxt)}.`)}
+${p(`<span style="color:#6b7480; font-size:11.5px">Each property's latest ${esc(String(d.year))} budget against its T12 (UW Year 1 for acquisitions). Green / red figures meet / miss the ${esc(String(d.year))} guidance.${esc(sortTxt)}${esc(heatTxt)}</span>`)}
+<table cellspacing="0" cellpadding="0" style="border-collapse:collapse">${rows.join('\n')}</table>
+</body></html>`;
+    const u8b64 = (s) => btoa(unescape(encodeURIComponent(s)));
+    const subject = `${d.year} Budget Summary – ${region}`;
+    const subjHdr = /^[\x20-\x7e]*$/.test(subject) ? subject : `=?UTF-8?B?${u8b64(subject)}?=`;
+    const eml = ['X-Unsent: 1', `Subject: ${subjHdr}`, 'MIME-Version: 1.0', 'Content-Type: text/html; charset="utf-8"', 'Content-Transfer-Encoding: base64', '',
+      u8b64(body).replace(/.{76}(?=.)/g, '$&\r\n'), ''].join('\r\n');
+    const ymd = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
+    return { name: `${d.year} Budget Summary - ${region} - ${ymd}.eml`, eml };
+  } finally {
+    if (prevTheme == null) docEl.removeAttribute('data-theme'); else docEl.setAttribute('data-theme', prevTheme);
+  }
+}
 function renderSummary(el) {
   if (!S.sum || (!S.sum.data && !S.sum.loading && !S.sum.err)) { loadSummary(S.dashYear); el.innerHTML = '<div class="card"><p class="muted">Loading…</p></div>'; return; }
   if (S.sum.loading && !S.sum.data) { el.innerHTML = '<div class="card"><p class="muted">Loading…</p></div>'; return; }
@@ -9324,21 +9398,26 @@ function renderSummary(el) {
     };
   }
   const heatSide = mode === 'ref' ? 'ref' : 'bud';
+  // the rest of the region: its dollars over its units, or (a GPR-share column) its dollars over its GPR
   const peerPu = (c, self, peers) => {
     let dol = 0, u = 0;
     for (const q of peers || []) {
       if (q === self || !q.cmp || !q.cmp.hasRef || !q.units) continue;
       const vq = sumVal(q.cmp.cat, c);
       if (!vq) continue;
-      dol += Math.abs(vq[heatSide]); u += q.units;
+      const base = c.gp ? (q.cmp.cat['1'] || {})[heatSide] : q.units;
+      if (!base) continue;
+      dol += Math.abs(vq[heatSide]); u += base;
     }
     return u ? dol / u : null;
   };
+  const gpP = (x, dp = 2) => (x == null || !Number.isFinite(x) ? '—' : `${(x * 100).toFixed(dp)}%`);
   function heatOf(c, v, units, self, peers) {
     if (!S.sumHeat || !self || !units) return null;
     const avg = peerPu(c, self, peers);
     if (!avg) return null;
-    const pu = Math.abs(v[heatSide]) / units;
+    const pu = c.gp ? gprShare(self.cmp.cat, c, heatSide) : Math.abs(v[heatSide]) / units;
+    if (pu == null) return null;
     const dev = (pu - avg) / avg;
     // GOOD / BAD SCALE (Troy 2026-12-03: "more varied and more vivid", "No green either", "use dark colors and invert the
     // text color to light"): better than the region (more income / NOI per unit, less expense or loss per unit) runs
@@ -9352,7 +9431,7 @@ function renderSummary(el) {
     const a = Math.abs(dev) < 0.02 ? 0 : Math.min(100, Math.round(45 + t * 180));
     const rg = regionGroup(self.region);
     return { style: a ? `background: color-mix(in srgb, ${hue} ${a}%, var(--panel))` : '', cls: a ? (t >= 0.5 ? 'hot' : 'warm') : '',
-      tip: ` · heat: ${money(pu)} / unit vs ${money(avg)} for the rest of ${rg} (${dev > 0 ? '+' : ''}${(dev * 100).toFixed(1)}%${heatSide === 'ref' ? ', T12' : ', budget'}, ${Math.abs(dev) < 0.02 ? 'in line' : good ? 'better' : 'worse'})` };
+      tip: ` · heat: ${c.gp ? `${gpP(pu)} of GPR vs ${gpP(avg)}` : `${money(pu)} / unit vs ${money(avg)}`} for the rest of ${rg} (${dev > 0 ? '+' : ''}${(dev * 100).toFixed(1)}%${heatSide === 'ref' ? ', T12' : ', budget'}, ${Math.abs(dev) < 0.02 ? 'in line' : good ? 'better' : 'worse'})` };
   }
   function cmpCells(r, useGuide, self, peers) {
     return cols.map((c, i) => {
@@ -9364,8 +9443,13 @@ function renderSummary(el) {
       const inn = rg ? rg.ok : null;
       const cu = r.ctx.units;
       // the growth %, with the budget's $ per unit per year under it
-      const shown = mode === 'pct' ? `${pct(g)}${cu ? `<div class="sumsub">${$u(v.bud, cu)}</div>` : ''}` : mode === 'dlr' ? $u(v.bud - v.ref, cu) : mode === 'bud' ? $u(v.bud, cu) : $u(v.ref, cu);
-      const pu = cu ? ` (${unitTxt}: ${$u(v.ref, cu)} → ${$u(v.bud, cu)} on ${xsNum(cu)} units)` : '';
+      const sb = c.gp ? gprShare(r.cat, c, 'bud') : null, sr = c.gp ? gprShare(r.cat, c, 'ref') : null;
+      const refName = r.kind === 'T12' ? 'T12' : 'UW';
+      const shown = c.gp
+        // a share of GPR: the budget's, the reference's under it; Δ $ = the change in points
+        ? (mode === 'pct' ? `${gpP(sb)}<div class="sumsub">${refName} ${gpP(sr)}</div>` : mode === 'dlr' ? (sb == null || sr == null ? '—' : `${sb - sr > 0 ? '+' : ''}${((sb - sr) * 100).toFixed(2)} pts`) : mode === 'bud' ? gpP(sb) : gpP(sr))
+        : mode === 'pct' ? `${pct(g)}${cu ? `<div class="sumsub">${$u(v.bud, cu)}</div>` : ''}` : mode === 'dlr' ? $u(v.bud - v.ref, cu) : mode === 'bud' ? $u(v.bud, cu) : $u(v.ref, cu);
+      const pu = (cu ? ` (${unitTxt}: ${$u(v.ref, cu)} → ${$u(v.bud, cu)} on ${xsNum(cu)} units)` : '') + (c.gp ? ` · % of GPR: ${refName} ${gpP(sr)} → budget ${gpP(sb)}` : '');
       const tip = `${c.t}: ${r.kind === 'T12' ? 'T12' : 'UW Y1'} ${money(v.ref)} → budget ${money(v.bud)} (Δ ${money(v.bud - v.ref)}, ${pct(g)})${pu}${rg ? ` · guidance: ${rg.text}, ${inn ? 'met' : 'missed'}` : ''}`;
       return `<td class="${i === 0 ? 'cmp1' : ''} ${c.big ? 'big' : ''} ${c.grp ? 'sgrp' : ''} ${c.in ? 'sin' : ''} ${inn == null ? '' : inn ? 'gin' : 'gout'} ${ht && ht.cls ? ht.cls : ''}"${ht && ht.style ? ` style="${ht.style}"` : ''} title="${esc(tip + (ht ? ht.tip : ''))}">${shown}</td>`;
     }).join('');
@@ -9415,7 +9499,7 @@ function renderSummary(el) {
       <td>${r.coc != null ? `${(r.coc * 100).toFixed(1)}%` : '—'}</td><td></td></tr>`;
   }
   const portOf = (code) => SUM_PORTFOLIOS.find((x) => x.codes.includes(String(code || '').toLowerCase()));
-  // the figure a header sorts on: what the column shows (the growth in the Δ % view, else $ per unit)
+  // the figure a header sorts on: the $ per unit (the budget's in the Δ % view; % of GPR for LTL / concessions / vacancy)
   const sortVal = (p, key) => {
     const r = rowData([p]), c0 = p.cmp || {};
     if (key === 'code') return String(p.code);
@@ -9427,8 +9511,14 @@ function renderSummary(el) {
     const col = SUM_COLS.find((x) => x.k === key);
     const v = col ? sumVal(r.cat, col) : null;
     if (!v) return null;
+    if (col.gp) {
+      const sb = gprShare(r.cat, col, 'bud'), sr = gprShare(r.cat, col, 'ref');
+      return mode === 'dlr' ? (sb == null || sr == null ? null : sb - sr) : mode === 'ref' ? sr : sb;
+    }
     const u = r.ctx.units;
-    return mode === 'pct' ? gr(v.bud, v.ref) : mode === 'dlr' ? perU(v.bud - v.ref, u) : mode === 'bud' ? perU(v.bud, u) : perU(v.ref, u);
+    // the dollars, never the growth % (Troy 2026-12-03: "It is sorting by %, not the $ amount"): in the Δ % view the
+    // budget's $ / unit / year under each %
+    return mode === 'dlr' ? perU(v.bud - v.ref, u) : mode === 'ref' ? perU(v.ref, u) : perU(v.bud, u);
   };
   const sortOn = S.sumSort && S.sumSort.k ? S.sumSort : null;
   const sorted = (list) => {
@@ -9496,6 +9586,7 @@ function renderSummary(el) {
           <button class="btn sub sm" id="sum-detail" title="Show or hide GPR, loss to lease, concessions, vacancy, utility and other income">${S.sumDetail ? '▾ Hide' : '▸ Show'} income detail</button>
           <label class="muted" style="font-size:12px">Budget year</label><select id="sum-year">${[...new Set([d.year, ...d.years])].sort((a, b) => b - a).map((y) => `<option value="${y}" ${y === d.year ? 'selected' : ''}>${y}</option>`).join('')}</select>
           <button class="btn sub sm" id="sum-refresh" title="Reload from the budgets as they stand now">↻ Refresh</button>
+          ${d.properties.length ? `<button class="btn sub sm" id="sum-email" title="An Outlook draft with this table as it shows now: the view, sort, open groups and heat map">✉ Email</button>` : ''}
         </div>
       </div>
       ${d.properties.length ? `<div class="sumwrap"><table class="sumtbl${S.sumHeat ? ' heat' : ''}">
@@ -9503,17 +9594,26 @@ function renderSummary(el) {
         <tr class="sumsorts"><th class="l stick"${sortAttr('code')} title="Sort by property">Property${sortArrow('code')}</th><th class="l"${sortAttr('guide')} title="Exec-team guidance: growth over the T12 · click to sort on NOI growth">Guidance${sortArrow('guide')}</th>
           ${cols.map((c, i) => c.grp
             ? `<th class="${i === 0 ? 'cmp1' : ''} sgrp sgrph"${sortAttr(c.k)} title="${esc(c.t)} · click to sort · ${S.sumOpen.has(c.grp) ? '▾ condenses' : '▸ breaks out'} the group"><span class="sumgrpbtn" data-sumgrp="${c.grp}">${S.sumOpen.has(c.grp) ? '▾' : '▸'}</span> ${esc(c.h)}${sortArrow(c.k)}</th>`
-            : `<th class="${i === 0 ? 'cmp1' : ''} ${c.in ? 'sin' : ''}"${sortAttr(c.k)} title="${esc(c.t)} · click to sort">${esc(c.h)}${sortArrow(c.k)}</th>`).join('')}
+            : `<th class="${i === 0 ? 'cmp1' : ''} ${c.in ? 'sin' : ''}"${sortAttr(c.k)} title="${esc(c.t)}${c.gp ? ' as a share of GPR' : ''} · click to sort">${esc(c.h)}${sortArrow(c.k)}${c.gp ? '<div class="sumsub">% of GPR</div>' : ''}</th>`).join('')}
           <th${sortAttr('sp')} title="Special projects budgeted (7321-7499), $ per unit per year; hover for the totals and the T12's posted SP · click to sort">SP ${'$'}${sortArrow('sp')}</th>
           <th${sortAttr('cy')} title="NOI over the FY ${fyYear} budget (Jan–Dec ${fyYear}; the guidance: never below it). Hover a cell for the budget it reads · click to sort">NOI vs ${fyYear} bud${sortArrow('cy')}</th><th${sortAttr('coc')} title="Cash on cash · click to sort">CoC${sortArrow('coc')}</th><th class="l"${sortAttr('upd')} title="Click to sort">Updated${sortArrow('upd')}</th></tr>
         ${body}
       </table></div>
-      <p class="muted" style="font-size:11.5px; margin:8px 0 0">Each property's latest ${d.year} budget. The compare columns are the compare card's subtotals with the same math, always against the trailing-12 for annual budgets (the guidance is growth over the T12, whatever a budget's own compare card is set to) and against UW Year 1 for acquisitions. <span class="gin-key">Green</span> = meets the 2027 guidance memo, <span class="gout-key">red</span> = misses it${gTxt ? `: ${esc(gTxt)}` : ''}. Hover a cell for the exact target and why. The colours stay on in every view. Numbers typed in a budget's own target boxes are not used here. Under each growth % is the budget's dollars per unit per year (a subtotal's dollars over its units); hover a cell for the T12 / UW and budget totals. Each portfolio (Minot 4, Williston 2, Basin 2, Bismarck 4, Jamestown 2) and each region opens with a subtotal (above its properties) that adds its properties' dollars, its growth on those sums; click a subtotal to collapse or open it. NOI vs ${fyYear} budget reads each property's FY ${fyYear} budget statement (Jan–Dec). Click a property to open it. Click a header to sort every property by it (By region ranks them inside each region).${S.sumHeat ? ` Heat map: each property's $ per unit (${mode === 'ref' ? 'the T12' : 'the budget'}) against the rest of its region, <span class="heat-g-key">green</span> = better than the region (more income / NOI, less expense per unit), <span class="heat-b-key">amber → orange → red</span> = worse, darker the further off (deepest at 30%), plain within 2%; in the heat map the cell text is plain, the guidance stays in the tooltip, the subtotals and the Guidance column; hover a cell for both figures.` : ''}</p>`
+      <p class="muted" style="font-size:11.5px; margin:8px 0 0">Each property's latest ${d.year} budget. The compare columns are the compare card's subtotals with the same math, always against the trailing-12 for annual budgets (the guidance is growth over the T12, whatever a budget's own compare card is set to) and against UW Year 1 for acquisitions. <span class="gin-key">Green</span> = meets the 2027 guidance memo, <span class="gout-key">red</span> = misses it${gTxt ? `: ${esc(gTxt)}` : ''}. Hover a cell for the exact target and why. The colours stay on in every view. Numbers typed in a budget's own target boxes are not used here. Under each growth % is the budget's dollars per unit per year (a subtotal's dollars over its units); hover a cell for the T12 / UW and budget totals.${S.sumDetail ? ' In the income detail, loss to lease, concessions and vacancy read as a share of GPR: the budget’s, with the T12 / UW share under it (Δ $: the change in points); the heat map and the sort compare that share.' : ''} Each portfolio (Minot 4, Williston 2, Basin 2, Bismarck 4, Jamestown 2) and each region opens with a subtotal (above its properties) that adds its properties' dollars, its growth on those sums; click a subtotal to collapse or open it. NOI vs ${fyYear} budget reads each property's FY ${fyYear} budget statement (Jan–Dec). Click a property to open it. Click a header to sort every property by its $ / unit / year (the budget’s in the Δ % view; % of GPR for loss to lease, concessions and vacancy); By region ranks them inside each region.${S.sumHeat ? ` Heat map: each property's $ per unit (${mode === 'ref' ? 'the T12' : 'the budget'}) against the rest of its region, <span class="heat-g-key">green</span> = better than the region (more income / NOI, less expense per unit), <span class="heat-b-key">amber → orange → red</span> = worse, darker the further off (deepest at 30%), plain within 2%; in the heat map the cell text is plain, the guidance stays in the tooltip, the subtotals and the Guidance column; hover a cell for both figures.` : ''}</p>`
       : `<p class="muted">No ${d.year} budgets yet.</p>`}
     </div>`;
   el.querySelector('#sum-year').addEventListener('change', (e) => loadSummary(Number(e.target.value)));
   el.querySelector('#sum-refresh').addEventListener('click', () => loadSummary(d.year));
   el.querySelector('#sum-detail').addEventListener('click', () => { S.sumDetail = !S.sumDetail; store('bt-sumdetail', S.sumDetail ? '1' : '0'); render(); });
+  { const em = el.querySelector('#sum-email'); if (em) em.addEventListener('click', () => {
+    try {
+      const { name, eml } = summaryScreenEml(el, d);
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(new Blob([eml], { type: 'message/rfc822' })); a.download = name;
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+    } catch (e) { alert('Could not build the email: ' + e.message); }
+  }); }
   el.querySelector('#sum-heat').addEventListener('click', () => { S.sumHeat = !S.sumHeat; store('bt-sumheat', S.sumHeat ? '1' : '0'); render(); });
   const saveSort = () => { store('bt-sumsort', JSON.stringify(S.sumSort)); render(); };
   const un = el.querySelector('#sum-unsort'); if (un) un.addEventListener('click', () => { S.sumSort = null; saveSort(); });
