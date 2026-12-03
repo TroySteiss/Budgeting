@@ -4603,11 +4603,20 @@ function applyDraftRows(lb: LoadedBudget, rows: ImportReviewRow[], src?: { file:
 }
 /** Held review rows against the budget as it stands now (Troy 2026-11-30: "A lot of items being flagged that are not
     changing at all"): each row keeps only the months the budget does not already have; a row left with none and no
-    note changes nothing and drops out (it was held before the budget moved, or before this check existed). */
+    note changes nothing and drops out (it was held before the budget moved, or before this check existed).
+    SMALL NUMBERS ARE FILTERED OUT (Troy 2026-12-03, on reviews held before the $1,000 rule: "Just filter out small
+    numbers"): a row whose months move the budget's year by IMPORT_REVIEW_MIN or less either way is not listed (its
+    note with it), unless a month was typed in the review itself. Nothing is applied by this; the line stays as it is. */
 function liveReviewRows(rows: ImportReviewRow[], lines: BudgetLine[]): ImportReviewRow[] {
   const now = new Map(lines.map((l) => [l.gl_code, l.months]));
   return rows.map((r) => ({ ...r, typed: stillChanging(r.typed || [], r.months, now.get(r.gl)) }))
-    .filter((r) => r.typed.length || r.note != null);
+    .filter((r) => r.typed.length || r.note != null)
+    .filter((r) => {
+      if ((r.edited || []).length) return true;
+      const m = now.get(r.gl);
+      const change = r.typed.reduce((a, i) => a + (Number(r.months[i]) || 0) - (Number(m?.[i]) || 0), 0);
+      return Math.abs(change) > IMPORT_REVIEW_MIN;
+    });
 }
 /** The held import review, GL by GL, for the editor card: the file's months and year, the current model's, the T12's. */
 export function importReviewView(lb: LoadedBudget, lines?: BudgetLine[]) {
