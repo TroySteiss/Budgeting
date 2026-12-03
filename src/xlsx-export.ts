@@ -257,6 +257,9 @@ export interface ReviewArgs {
       trailing-12 actuals, the current-year budget and 4-months-annualized,
       plus the Yardi template facts. */
   annual?: boolean; refs?: RefCol[]; refLabel?: string; template?: any;
+  /** the summary email's workbook (Troy 2026-12-02: "This template only needs to be in the email export"): Summary is the
+      Yardi template's standard Account Summary, the budget-comps panel moves to a Budget Comps tab after it */
+  standardSummary?: boolean;
   /** ANNUAL: the payroll historicals laid out on the Payroll sheet — the
       trailing-12 actual and CY budget calendars by GL (Jan..Dec). */
   payrollHist?: { t12: Record<string, Months> | null; t12Label: string; budget: Record<string, Months> | null; budgetLabel: string } | null;
@@ -502,6 +505,7 @@ function addReviewSheets(wb: ExcelJS.Workbook, args: ReviewArgs, prefix: string)
      plus Raw Data (org rule) and the hidden Formulas sheet. No Budget Comps or T12 tab. The all-sites workbook
      (prefixed tabs, no longer offered in the app) keeps the older layout its Portfolio tab reads. */
   const template = !prefix && !!args.annual;
+  const std = template && !!args.standardSummary;   // the email's workbook: the standard Summary, the panel on Budget Comps
   const budName = template ? 'Budget Worksheet' : `${prefix}Budget`;
   const BQ = `'${budName}'!`;
   const SQ = prefix ? `'${prefix}Summary'!` : 'Summary!';
@@ -635,7 +639,7 @@ function addReviewSheets(wb: ExcelJS.Workbook, args: ReviewArgs, prefix: string)
   ws.getCell(4, 2).font = { size: 9, bold: true };
   // capital lives on the Summary (D27 Capital Contributions) — single source
   // of truth, per Troy's edited draft
-  ws.getCell(4, 3).value = { formula: template ? `${SQ}C${PANEL_ROW.capital}` : `${SQ}D${S_CAP_ROW}` } as any;
+  ws.getCell(4, 3).value = { formula: std ? `${SQ}C${STD_ROW.capital}` : template ? `${SQ}C${PANEL_ROW.capital}` : `${SQ}D${S_CAP_ROW}` } as any;
   ws.getCell(4, 3).font = f8b;
   ws.getCell(4, 3).numFmt = CUR;
   // row 5: formula-colour legend (mirrors the app's fills)
@@ -958,6 +962,11 @@ function addReviewSheets(wb: ExcelJS.Workbook, args: ReviewArgs, prefix: string)
 
   /* ================= Summary sheet ================= */
   const wsS = wb.addWorksheet(`${prefix}Summary`, { properties: { tabColor: { argb: 'FF92D050' } }, views: [{ state: 'frozen', ySplit: template ? 8 : 4 }] });
+  /* the summary email's workbook: Summary = the Yardi template's standard Account Summary (an approver, 2026-12-02: "what
+     happened to the normal summary page? ... I like seeing the budget vs. budget comparison. And the per unit breakdown and
+     comparison"; Troy: "This template only needs to be in the email export"); the budget-comps panel moves to its own
+     Budget Comps tab right after it. Every other export keeps the panel as its Summary. */
+  const wsComps = std ? wb.addWorksheet('Budget Comps', { properties: { tabColor: { argb: 'FF70AD47' } } }) : null;
   /* a property's own workbook: the Summary IS the budget-comps panel (Troy 2026-11-18: "Should look like this, plus any
      additional data points of importance") — filled below with the Budget Comps code, and the extra block under it */
   if (!template) {
@@ -1240,7 +1249,13 @@ function addReviewSheets(wb: ExcelJS.Workbook, args: ReviewArgs, prefix: string)
     if (t || l.override) rawRow([l.gl_code, t, l.override ? 'Y' : '', JSON.stringify(l.driver)]);
   }
   /* ================= Budget Comps sheet (the summary panel) — the property workbook's Summary ================= */
-  const wsPanel = wsX || (template ? wsS : null);
+  if (std) fillStandardSummary(wsS, {
+    BQ, RQ: `'${rawName.replace(/'/g, "''")}'!`, annL: colLetter(C.annual), m1: C.m1, rowOf, units, year: Number(args.year),
+    title: `${args.propertyName || args.propertyCode.toUpperCase()} FY ${args.year} Budget Analysis`,
+    refs, t4Label: args.summaryLabels?.t4 || '', capital: Number(inputs.capital) || 0, principalRows, tpl: args.template || null,
+    rawRow: (vals) => { const r = rrw; rawRow(vals); return r; }, rawHead: (t) => { rrw++; rawRow([t], true); },
+  });
+  const wsPanel = wsX || wsComps || (template ? wsS : null);
   if (wsPanel) {
     const monthsMap = new Map(lines.map((l) => [l.gl_code, l.months]));
     const totalsOf = (code: string): number => {
@@ -1322,6 +1337,8 @@ function addReviewSheets(wb: ExcelJS.Workbook, args: ReviewArgs, prefix: string)
       labels: args.summaryLabels || { t12: 'T12', t4: 'T4 Ann.', draft: 'Draft #1' },
       capital, units, t12, t4, bud,
       src: (col, key) => {
+        // capital is typed once, on the Summary (the standard sheet's Capital Contributions); the panel reads it
+        if (key === 'capital' && col === 'C' && std) return `+${SQ}C${STD_ROW.capital}`;
         if (key === 'capital' || key === 'units') return col === 'C' ? null : '+C' + PANEL_ROW[key];
         if (col === 'C') return t12 ? fromBudget(C.uw, key) : null;
         if (col === 'E') return fromBudget(C.annual, key);
@@ -1394,6 +1411,238 @@ function addReviewSheets(wb: ExcelJS.Workbook, args: ReviewArgs, prefix: string)
   return payInfo;
 }
 const colLetter = (n: number): string => { let s = ''; while (n > 0) { s = String.fromCharCode(65 + ((n - 1) % 26)) + s; n = Math.floor((n - 1) / 26); } return s; };
+
+/* ================= the standard Summary (the summary email's workbook only) =================
+   The 2027 Yardi budget template's own "Summary" sheet, row for row (the copy checked: GCMO 2027 Budget Template.xlsm):
+   the account summary in four columns — 4 months annualized, trailing 12, the current-year budget, this budget — with a
+   % change row under each line, the increase over the T12 per month and per unit, per-unit expense against the MIMG
+   average, the goal amounts, the management fee, financing, and the budget's expected return by quarter. The three
+   history columns are typed on the Raw Data sheet (show the work) and read from there; the budget column reads the
+   Budget Worksheet's year total. Not carried over: the template's distribution history and prior-quarter actual return
+   (owner distribution figures the tool does not hold). */
+export const STD_ROW = { units: 3, head: 8, income: 13, expense: 37, noi: 40, sp: 43, interest: 47, cashFlow: 52, capital: 53, coc: 54 } as const;
+/** MIMG average per unit (annual) and its 1- & 4-year average change, by expense category: the template's columns I17:I38
+    as published in the 2027 release (GCMO copy, 2026-12-02). Total expense is the sum of the categories. */
+const MIMG_AVG: Record<string, [number, string]> = {
+  '6170': [2335, '1.53% & 5.44%'], '6370': [395, '9.69% & 8.70%'], '6470': [2025, '0.83% & 6.34%'], '6570': [167, '11.59% & 14.09%'],
+  '6670': [1123, '5.12% & 6.11%'], '6770': [286, '10.82% & 8.21%'], '6870': [30, '15.72% & 12.03%'], '6970': [589, '5.35% & 6.53%'],
+  '7070': [358, '0.80% & 3.00%'],
+};
+const MIMG_TOTAL_CHANGE = '5.41% & 5.88%';
+interface StdSummaryCtx {
+  BQ: string; RQ: string; annL: string; m1: number; rowOf: Map<string, number>; units: number; year: number; title: string;
+  refs: RefCol[]; t4Label: string; capital: number; principalRows: number[]; tpl: any;
+  rawRow: (vals: any[]) => number; rawHead: (title: string) => void;
+}
+function fillStandardSummary(ws: ExcelJS.Worksheet, x: StdSummaryCtx): void {
+  const { BQ, RQ, annL, rowOf } = x;
+  const t4 = x.refs.find((r) => r.key === 'ann4') || null, t12 = x.refs.find((r) => r.key === 'actual') || null, cy = x.refs.find((r) => r.key === 'budget') || null;
+  const cols: [string, RefCol | null][] = [['D', t4], ['E', t12], ['F', cy]];
+  /* the template's formatting, read cell by cell off the GCMO 2027 Summary (Troy 2026-12-02: "The formatting is the bigger
+     thing. Make sure colors match"): Arial 10 body, Calibri labels, the budget column shaded Aqua accent 5 lighter 80%, the
+     goal inputs Olive accent 3 lighter 40% with the Input style's navy text, the account box and side blocks in medium
+     rules. Theme colours are referenced, not copied: exceljs writes the same Office theme the template uses. */
+  const AR: Partial<ExcelJS.Font> = { name: 'Arial', size: 10 };
+  const cal = (size: number, o: Partial<ExcelJS.Font> = {}): Partial<ExcelJS.Font> => ({ name: 'Calibri', size, ...o });
+  const LINE = cal(11, { bold: true }), PCTL = cal(9, { italic: true }), PCTV = cal(8, { italic: true }), PUF = cal(9, { italic: true });
+  const BLUE: any = { type: 'pattern', pattern: 'solid', fgColor: { theme: 8, tint: 0.7999816888943144 }, bgColor: { indexed: 64 } };
+  const GOALIN: any = { type: 'pattern', pattern: 'solid', fgColor: { theme: 6, tint: 0.3999755851924192 }, bgColor: { indexed: 64 } };
+  const M = { style: 'medium' } as const, T = { style: 'thin' } as const, GREY = { style: 'thin', color: { argb: 'FF7F7F7F' } } as const;
+  const ACCT = '_(* #,##0_);_(* \\(#,##0\\);_(* "-"??_);_(@_)';   // the template's own spelling of the accounting format
+  const DOL = '"$"#,##0', P1 = '0.0%', P0 = '0%', P2 = '0.00%', N0 = '#,##0';
+  const put = (addr: string, v: any, numFmt?: string, font: Partial<ExcelJS.Font> = AR, horizontal?: ExcelJS.Alignment['horizontal'], indent?: number) => {
+    const c = ws.getCell(addr); c.value = v; if (numFmt) c.numFmt = numFmt; c.font = font;
+    if (horizontal) c.alignment = { horizontal, ...(indent ? { indent } : {}) };
+    return c;
+  };
+  const edge = (addr: string, sides: Partial<ExcelJS.Borders>) => { const c = ws.getCell(addr); c.border = { ...(c.border || {}), ...sides }; };
+  const fmt = (addr: string, numFmt: string, font: Partial<ExcelJS.Font> = AR, horizontal?: ExcelJS.Alignment['horizontal']) => { const c = ws.getCell(addr); c.numFmt = numFmt; c.font = font; if (horizontal) c.alignment = { horizontal }; };
+  const fx = (formula: string) => ({ formula }) as any;
+  [9.1, 35.3, 9.4, 28.7, 15.9, 14.7, 14.3, 13.1, 15, 24.7, 14, 11.6, 10.1].forEach((w, i) => { ws.getColumn(i + 1).width = w; });
+  ws.getColumn(1).hidden = true; ws.getColumn(3).hidden = true;   // GL codes and capital: hidden, as in the template
+  ws.views = [{ zoomScale: 90 } as any];
+  const HEIGHTS: Record<number, number> = { 3: 26.25, 8: 43.5, 55: 13.5 };
+  for (let r = 9; r <= 63; r++) if (r < 56 || r > 59) ws.getRow(r).height = HEIGHTS[r] ?? ([9, 10, 13, 15, 16, 17, 19, 20, 21, 31, 32, 33, 38, 39, 40, 41, 46, 48, 49, 53, 54].includes(r) ? 15.75 : 15);
+  ws.getRow(3).height = 26.25; ws.getRow(8).height = 43.5;
+  for (const r of [5, 6, 7]) { const row = ws.getRow(r); row.height = 43.5; row.hidden = true; }   // the template's date-range driver rows, hidden there too
+  // (a row with no cells is not written, so not hidden: the template's box top on row 5 gives it some)
+  for (const c of ['B', 'C', 'D', 'E', 'F', 'G', 'H', 'I']) edge(`${c}5`, { top: M, ...(c === 'B' ? { left: M } : c === 'I' ? { right: M } : {}) });
+  put('B3', x.title, undefined, cal(20, { bold: true, italic: true, underline: true }));
+  put('H3', 'Unit Count:', undefined, cal(14, { bold: true }), 'right');
+  put(`I${STD_ROW.units}`, x.units, undefined, cal(14, { bold: true }), 'left');
+  // headers
+  const heads: [string, string, Partial<ExcelJS.Font>][] = [
+    ['B8', 'Account Summary', cal(12, { bold: true })],
+    ['D8', `${t4 ? '4 Months Annualized' : ''}${x.t4Label ? `\n(${x.t4Label})` : ''}`, cal(11, { bold: true })],
+    ['E8', `Trailing 12${t12?.period ? ` \n(${t12.period})` : ''}`, cal(11, { bold: true })],
+    ['F8', cy ? `${cy.label.replace(/^(\d{4}) budget$/i, '$1 Budget')}${cy.nMonths && cy.nMonths < 12 ? `\n(${cy.nMonths} mo)` : ''}` : 'CY Budget', cal(11, { bold: true })],
+    ['G8', `${x.year} Budget`, cal(11, { bold: true })], ['H8', 'Increase over trailing 12 (per month)', cal(9, { bold: true })],
+    ['I8', 'Increase -- per unit / per month', cal(9, { bold: true })], ['J8', 'GOAL AMOUNTS', cal(11, { bold: true })],
+  ];
+  for (const [a, t, f] of heads) {
+    const c = put(a, t, undefined, f);
+    if (a !== 'B8') { c.alignment = { horizontal: 'center', wrapText: true }; c.border = { bottom: T }; }
+  }
+  ws.mergeCells('J8:L8');
+  edge('J8', { left: M, bottom: T }); edge('K8', { bottom: T }); edge('L8', { bottom: T });
+  // the account lines: [sheet row, code, label, Budget Worksheet totals added, how a history column reads it]
+  const bw = (codes: string[], neg = false) => { const parts = codes.map((c) => rowOf.get(c)).filter((r): r is number => !!r).map((r) => `${BQ}${annL}${r}`); if (!parts.length) return '0'; const s = parts.join('+'); return neg ? `-ABS(${s})` : `+${s}`; };
+  const refOf = (r: RefCol, codes: string[], neg = false) => { const v = codes.reduce((a, c) => a + (r.totals[c] ?? r.byGl[c] ?? 0), 0); return neg ? -Math.abs(v) : v; };
+  const LINES: { row: number; code: string; label: string; codes: string[]; neg?: boolean; exp?: boolean; small?: boolean }[] = [
+    { row: 9, code: '5070', label: 'Total Rental Income', codes: ['5070'] },
+    { row: 11, code: '5190', label: 'Total Other Income', codes: ['5190'] },
+    { row: 17, code: '6170', label: 'Fixed Administrative', codes: ['6170'], exp: true },
+    { row: 19, code: '6370', label: 'Administrative & Corporate Events', codes: ['6370', '6399'], exp: true },
+    { row: 21, code: '6470', label: 'Payroll', codes: ['6470'], exp: true },
+    { row: 23, code: '6570', label: 'Marketing', codes: ['6570'], exp: true },
+    { row: 25, code: '6670', label: 'Utilities', codes: ['6670'], exp: true },
+    { row: 27, code: '6770', label: 'In House Maintenance', codes: ['6770'], exp: true },
+    { row: 29, code: '6870', label: 'Exterior/CAM Maintenance', codes: ['6870'], exp: true },
+    { row: 31, code: '6970', label: 'Contract Services', codes: ['6970'], exp: true },
+    { row: 33, code: '7070', label: 'Rehab / Replacement', codes: ['7070'], exp: true },
+    { row: 43, code: '7500', label: 'Special Projects', codes: ['7500'] },
+    { row: 44, code: '8930', label: 'Asset Management Fee', codes: ['8930'] },
+    { row: 47, code: '7315', label: 'Interest', codes: ['7315'], small: true },
+    { row: 48, code: '3080', label: 'Mortgage 1', codes: ['3080'], neg: true, small: true },
+    { row: 49, code: '3090', label: 'Mortgage 2', codes: ['3090'], neg: true, small: true },
+    { row: 50, code: '3091', label: 'Mortgage 3', codes: ['3091'], neg: true, small: true },
+  ];
+  x.rawHead('Summary sheet — inputs: each history column by summary line (the Summary reads columns B, C and D; mortgages as principal paid, negative)');
+  x.rawRow(['line', t4 ? `4 months annualized${x.t4Label ? ` (${x.t4Label})` : ''}` : '4 months annualized (none on file)', `Trailing 12${t12?.period ? ` (${t12.period})` : ''}`, cy ? `${cy.label}${cy.period ? ` (${cy.period})` : ''}` : 'CY budget (none on file)', 'GLs']);
+  const rawAt: Record<number, number> = {};
+  for (const L of LINES) rawAt[L.row] = x.rawRow([`${L.code} ${L.label}`, ...cols.map(([, r]) => (r ? refOf(r, L.codes, L.neg) : '')), L.codes.join(' + ')]);
+  const RAWC: Record<string, string> = { D: 'B', E: 'C', F: 'D' };
+  const CODEF = cal(11, { color: { argb: 'FFFF0000' } });
+  for (const L of LINES) {
+    put(`A${L.row}`, L.code, '0', CODEF);
+    put(`B${L.row}`, L.label, undefined, L.small ? PCTL : LINE, L.row === 19 ? 'left' : undefined);
+    for (const [c, r] of cols) if (r) put(`${c}${L.row}`, fx(`+${RQ}${RAWC[c]}${rawAt[L.row]}`), ACCT);
+    put(`G${L.row}`, fx(bw(L.codes, L.neg)), ACCT);
+  }
+  // totals, written as sums of the rows above (the template's own formulas)
+  const SUMS: { row: number; label: string; of: (c: string) => string; font: Partial<ExcelJS.Font>; indent?: boolean }[] = [
+    { row: 13, label: 'Total Income', of: (c) => `${c}9+${c}11`, font: LINE },
+    { row: 35, label: 'Total Maintenance', of: (c) => `+${c}27+${c}29+${c}31+${c}33`, font: PCTL, indent: true },
+    { row: 37, label: ' Total Expense', of: (c) => `+${c}17+${c}19+${c}21+${c}23+${c}25+${c}27+${c}29+${c}31+${c}33`, font: LINE },
+    { row: 40, label: 'NOI', of: (c) => `+${c}13-${c}37`, font: LINE },
+    { row: 52, label: 'Cash Flow', of: (c) => `+${c}40-${c}47+${c}48+${c}49+${c}50`, font: AR },
+  ];
+  for (const S of SUMS) {
+    put(`B${S.row}`, S.label, undefined, S.font, S.indent ? 'left' : undefined, S.indent ? 1 : undefined);
+    for (const c of ['D', 'E', 'F', 'G']) if (c === 'G' || cols.find(([k]) => k === c)![1]) put(`${c}${S.row}`, fx(S.of(c)), ACCT);
+  }
+  put('A13', '5500', '0', CODEF); put('A40', '7280', '0', CODEF);
+  put('B16', 'EXPENSES:', undefined, cal(9, { bold: true, italic: true }), 'left', 1);
+  put('B46', 'Annual Debt Service', undefined, LINE);
+  // % change under each line: this budget against each history column
+  for (const r of [9, 11, 13, 17, 19, 21, 23, 25, 27, 29, 31, 33, 35, 37, 40]) {
+    put(`B${r + 1}`, '          % Change', undefined, PCTL, 'left', 1);
+    for (const [c, ref] of cols) if (ref) put(`${c}${r + 1}`, fx(`IF(${c}${r}=0,"",($G$${r}-${c}${r})/ABS(${c}${r}))`), r === 29 ? P2 : P1, r === 29 ? cal(10, { italic: true }) : PCTV);   // row 30 is 0.00% in the template
+  }
+  // income: the increase over the T12 per month, and per unit per month
+  for (const r of [9, 11, 13]) {
+    put(`H${r}`, fx(`(G${r}-E${r})/12`), ACCT);
+    put(`I${r}`, fx(`H${r}/$I$${STD_ROW.units}`), r === 13 ? '0.00' : ACCT);
+  }
+  // expenses: per unit for the year, against the MIMG average (H16:I38, the template's boxed per-unit block)
+  put('H16', 'Per unit', undefined, cal(9, { bold: true, italic: true }), 'center');
+  put('I16', 'MIMG Avg.', undefined, cal(9, { bold: true, italic: true }), 'center');
+  for (let r = 17; r <= 38; r++) { fmt(`H${r}`, DOL, PUF, 'center'); fmt(`I${r}`, DOL, PUF, 'center'); }
+  for (const L of LINES.filter((l) => l.exp)) {
+    put(`H${L.row}`, fx(`G${L.row}/$I$${STD_ROW.units}`), DOL, PUF, 'center');
+    const m = MIMG_AVG[L.code];
+    if (m) { put(`I${L.row}`, m[0], DOL, PUF, 'center'); put(`H${L.row + 1}`, '1 & 4Yr avg Δ -->', DOL, PUF, 'center'); put(`I${L.row + 1}`, m[1], DOL, PUF, 'center'); }
+  }
+  put('H37', fx(`G37/$I$${STD_ROW.units}`), DOL, PUF, 'center');
+  put('I37', fx('I17+I19+I21+I23+I25+I27+I29+I31+I33'), DOL, PUF, 'center');
+  put('H38', '1 & 4Yr avg Δ -->', DOL, PUF, 'center'); put('I38', MIMG_TOTAL_CHANGE, DOL, PUF, 'center');
+  // capital and the return
+  put(`B${STD_ROW.capital}`, 'Capital Contributions', undefined, PCTL);
+  put(`C${STD_ROW.capital}`, x.capital || 0);
+  put(`B${STD_ROW.coc}`, 'COC Return', undefined, PCTL);
+  put('B55', 'COC after SP');
+  for (const c of ['D', 'E', 'F', 'G']) {
+    if (c !== 'G' && !cols.find(([k]) => k === c)![1]) continue;
+    put(`${c}${STD_ROW.coc}`, fx(`IF($C$${STD_ROW.capital}=0,"",${c}52/$C$${STD_ROW.capital})`), c === 'G' ? P1 : P0);
+    put(`${c}55`, fx(`IF($C$${STD_ROW.capital}=0,"",(${c}52-${c}43)/$C$${STD_ROW.capital})`), c === 'G' ? P1 : P0);
+  }
+  // GOAL AMOUNTS: the T12 figures in the template's Input style, this budget under each with the % change boxed
+  const goal = (r: number, label: string, v: string, o: { input?: boolean; pctOf?: number; numFmt?: string } = {}) => {
+    if ([9, 10, 19, 20].includes(r)) put(`J${r}`, label, DOL, AR, 'left'); else put(`J${r}`, label);
+    const k = put(`K${r}`, fx(v), o.numFmt || DOL, o.input ? cal(11, { color: { argb: 'FF3F3F76' } }) : AR, 'center');
+    if (o.input) { k.fill = GOALIN; k.border = { left: GREY, right: GREY, top: GREY, bottom: GREY }; }
+    if (o.pctOf) { if (!o.numFmt) k.border = { bottom: T }; const l = put(`L${r}`, fx(`IF(K${o.pctOf}=0,"",(K${r}-K${o.pctOf})/ABS(K${o.pctOf}))`), P0, AR, 'center'); l.border = { left: M, right: M, top: M, bottom: M }; }
+  };
+  goal(9, 'Trailing 12 Income', '+E13', { input: true }); goal(10, `${x.year} Budget`, '+G13', { pctOf: 9 });
+  goal(12, 'Trailing 12 Expenses', '+E37', { input: true }); goal(13, `${x.year} Budget`, '+G37', { pctOf: 12 });
+  put('K15', 'NOI', undefined, cal(11, { bold: true }), 'center').border = { bottom: T };
+  goal(16, 'T12 NOI', '+E40', { numFmt: ACCT }); goal(17, `${x.year} Budget`, '+G40', { numFmt: ACCT, pctOf: 16 });
+  goal(19, 'T12 (Minus SP)', 'K16-E43'); goal(20, `${x.year} Budget (Minus SP)`, 'K17-G43', { pctOf: 19 });
+  ws.getCell('K20').border = {};
+  // MANAGEMENT FEE (J22:L31, boxed): the template's actual rate and override, then the fee this budget carries by quarter
+  const qSum = (row: number | undefined, q: number) => (row ? `SUM(${BQ}${colLetter(x.m1 + q * 3)}${row}:${colLetter(x.m1 + q * 3 + 2)}${row})` : '0');
+  put('J22', 'MANAGEMENT FEE', undefined, { ...AR, bold: true }); fmt('K22', P0, AR, 'center');
+  const fee = x.tpl?.mgmtFee || null;
+  put('J23', `QT 4 ${x.year - 1} Management Fee`, undefined, { ...AR, size: 9, italic: true }); put('K23', fee?.actualPct ?? '', P2);
+  put('J24', 'Override Percentage'); put('K24', fee?.override != null ? fee.override : 'No Override', fee?.override != null ? P2 : undefined);
+  put('J25', 'Override Notes'); put('K25', fee?.notes || 'No Override');
+  put('J26', `${x.year} Budget fee (6112 ÷ total income)`);
+  const feeR = rowOf.get('6112'), incR = rowOf.get('5500');
+  for (let q = 0; q < 4; q++) { put(`J${27 + q}`, `Q${q + 1} ${x.year}`); put(`K${27 + q}`, fx(`IF(${qSum(incR, q)}=0,"",${qSum(feeR, q)}/${qSum(incR, q)})`), P2); }
+  for (let r = 22; r <= 31; r++) { edge(`J${r}`, { left: M }); edge(`L${r}`, { right: M }); }
+  for (const c of ['J', 'K', 'L']) { edge(`${c}22`, { top: M }); edge(`${c}31`, { bottom: M }); }
+  // FINANCING (J33:L39, boxed): the template's mortgage detail
+  const FIN = cal(10), FINV = cal(11);
+  put('J33', 'FINANCING', undefined, cal(12, { bold: true }), 'left');
+  const loans: any[] = x.tpl?.mortgage || [];
+  const orig = loans.reduce((a, m) => a + (Number(m.origBal) || 0), 0);
+  put('J34', 'Loan Amount (original)', undefined, FIN, 'left'); put('L34', orig || '', N0, FINV);
+  put('J37', 'Interest Rate (Weighted)', undefined, FIN, 'left'); put('L37', orig ? loans.reduce((a, m) => a + (Number(m.origBal) || 0) * (Number(m.rate) || 0), 0) / orig : '', '0.000%', FINV);
+  put('J38', 'Annual D.S. ', undefined, FIN, 'left'); put('L38', fx('+G47-G48-G49-G50'), N0, FINV);
+  const ioRaw = loans.map((m) => m.ioEnd).filter(Boolean).sort()[0] || '';
+  const ioDate = ioRaw ? new Date(ioRaw) : null;
+  put('J39', 'I/O End Date', undefined, FIN, 'left'); put('L39', ioDate && !isNaN(ioDate.getTime()) ? ioDate : ioRaw, 'mm-dd-yy');
+  for (let r = 33; r <= 39; r++) { edge(`J${r}`, { left: M }); edge(`L${r}`, { right: M }); }
+  for (const c of ['J', 'K', 'L']) { edge(`${c}33`, { top: M }); edge(`${c}39`, { bottom: M }); }
+  // EXPECTED RETURNS (J49:L55): this budget's cash flow by quarter, annualized over the capital
+  put('J49', `Expected Returns (${x.year} Budget)`, undefined, cal(12, { bold: true }), 'left');
+  edge('J49', { top: M }); edge('K49', { top: M }); edge('L49', { top: M, right: M });
+  edge('J50', { left: M, bottom: { style: 'dotted' } }); edge('K50', { bottom: { style: 'dotted' } }); edge('L50', { right: M });
+  const noiR = rowOf.get('7280'), intR = rowOf.get('7315');
+  for (let q = 0; q < 4; q++) {
+    const r = 51 + q;
+    const prin = x.principalRows.map((pr) => `ABS(${qSum(pr, q)})`).join('+') || '0';
+    put(`J${r}`, `Q${q + 1} ${x.year}`, undefined, AR, 'right');
+    put(`K${r}`, fx(`${qSum(noiR, q)}-${qSum(intR, q)}-(${prin})`), N0, AR, 'right');
+    put(`L${r}`, fx(`IF($C$${STD_ROW.capital}=0,"",K${r}/($C$${STD_ROW.capital}/4))`), P2, AR, 'right');
+    edge(`L${r}`, { right: M });
+  }
+  for (const c of ['J', 'K', 'L']) edge(`${c}54`, { bottom: T });
+  const ARB = { ...AR, bold: true };
+  put('J55', `${x.year} Avg/Total`, undefined, ARB, 'right'); put('K55', fx('SUM(K51:K54)'), N0, ARB, 'right'); put('L55', fx(`IF($C$${STD_ROW.capital}=0,"",K55/$C$${STD_ROW.capital})`), P2, ARB);
+  for (const c of ['J', 'K', 'L']) edge(`${c}55`, { bottom: M });
+  edge('L55', { right: M });
+  // the account box (B8:I55): medium rules left and right, the budget column shaded, the template's inner rules
+  for (let r = 8; r <= 55; r++) {
+    edge(`B${r}`, { left: M }); edge(`I${r}`, { right: M });
+    if (r !== 35) ws.getCell(`G${r}`).fill = BLUE;   // G35 is unshaded in the template too
+  }
+  edge('H16', { left: M, top: M, bottom: T }); edge('I16', { top: M, bottom: T });
+  for (let r = 17; r <= 38; r++) edge(`H${r}`, { left: M });
+  edge('H38', { bottom: M }); edge('I38', { bottom: M });
+  for (const c of ['B', 'C', 'D']) { edge(`${c}34`, { bottom: T }); edge(`${c}36`, { bottom: T }); }
+  for (const c of ['D', 'E', 'F', 'G', 'H', 'I']) edge(`${c}37`, { top: T });
+  for (const c of ['C', 'D', 'E', 'F', 'G']) edge(`${c}45`, { top: T });
+  for (const c of ['B', 'C', 'D', 'E', 'F', 'G']) edge(`${c}54`, { top: M, bottom: M });
+  edge('G54', { right: M });
+  edge('B55', { top: M });
+  for (const c of ['B', 'C', 'D', 'E', 'F', 'G', 'H', 'I']) edge(`${c}55`, { bottom: M });
+  // the template's footnotes on the MIMG averages (column C, hidden there as here)
+  const FN = cal(11, { italic: true, color: { argb: 'FFFF0000' } });
+  put('C61', '** Thus a property owned for 2.5 years would be eligible for the One Year Change, but not the others', undefined, FN);
+  put('C62', '** To be included in the 4 Year Change, the property needs to have 5 full years of data', undefined, FN);
+  put('C63', '** The one year change group reflects the most properties, and the four year change group the least', undefined, FN);
+}
 
 /* ================= Payroll sheet =================
    Troy 2026-11-03, modelled on the per-property tabs of the Payroll Budget

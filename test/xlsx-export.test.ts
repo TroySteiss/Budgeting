@@ -161,6 +161,61 @@ describe('Budget Comps sheet (the budget-comps summary panel) and the Schedule',
     expect(resultOf(sm.getCell('C34'))).toBeCloseTo((resultOf(sm.getCell('C32')) + 120000) / 1000000, 6);
     expect(resultOf(sm.getCell('D36'))).toBe(120000);
   });
+  it('the summary email\'s workbook: Summary is the template\'s standard Account Summary, in its formatting; the panel moves to Budget Comps (2026-12-02)', async () => {
+    const a = withTrend('tst', 'Minot ND', 1.02);
+    const wb = await load(await buildReviewWorkbook({ ...a, inputs: { ...a.inputs, capital: 1000000 }, standardSummary: true }));
+    expect(wb.worksheets.map((w) => w.name)).toEqual(['Budget Worksheet', 'Payroll', 'Summary', 'Budget Comps', 'Raw Data', 'Formulas']);
+    const sm = wb.getWorksheet('Summary')!, comps = wb.getWorksheet('Budget Comps')!, bud = wb.getWorksheet('Budget Worksheet')!, raw = wb.getWorksheet('Raw Data')!;
+    const r = (code: string) => rowOfCode(bud, code);
+    const v = (addr: string) => Number(resultOf(sm.getCell(addr)));
+    expect(String(sm.getCell('B8').value)).toBe('Account Summary');
+    expect(String(sm.getCell('B9').value)).toBe('Total Rental Income');
+    // this budget reads the Budget Worksheet's year total; the history columns read the Raw Data inputs block
+    expect(formulaOf(sm.getCell('G9'))).toBe(`+'Budget Worksheet'!R${r('5070')}`);
+    expect(formulaOf(sm.getCell('G19'))).toBe(`+'Budget Worksheet'!R${r('6370')}+'Budget Worksheet'!R${r('6399')}`);
+    expect(formulaOf(sm.getCell('E9'))).toMatch(/^\+'Raw Data'!C\d+$/);
+    const rawRow = Number(formulaOf(sm.getCell('E9')).match(/C(\d+)$/)![1]);
+    expect(Number(raw.getCell(rawRow, 3).value)).toBeCloseTo(refColumn(actual).totals['5070'], 2);
+    // totals and NOI tie to the Budget Worksheet
+    expect(v('G13')).toBeCloseTo(Number(resultOf(bud.getCell(r('5500'), 18))), 0);
+    expect(v('G40')).toBeCloseTo(Number(resultOf(bud.getCell(r('7280'), 18))), 0);
+    expect(v('E40')).toBeCloseTo(refColumn(actual).totals['7280'], 0);
+    // % change rows, per unit, the MIMG average
+    expect(String(sm.getCell('B10').value).trim()).toBe('% Change');
+    expect(v('E10')).toBeCloseTo((v('G9') - v('E9')) / Math.abs(v('E9')), 6);
+    expect(v('H9')).toBeCloseTo((v('G9') - v('E9')) / 12, 4);
+    expect(v('I9')).toBeCloseTo(v('H9') / v('I3'), 4);
+    expect(v('H21')).toBeCloseTo(v('G21') / v('I3'), 4);
+    expect(sm.getCell('I21').value).toBe(2025);
+    // capital is typed once (C53): the panel's capital and the Budget Worksheet's C4 read it; the return, goals and quarters
+    expect(sm.getCell('C53').value).toBe(1000000);
+    expect(formulaOf(comps.getCell('C5'))).toBe('+Summary!C53');
+    expect(formulaOf(bud.getCell(4, 3))).toBe('Summary!C53');
+    expect(v('G54')).toBeCloseTo(v('G52') / 1000000, 6);
+    expect(v('K17')).toBeCloseTo(v('G40'), 4);
+    expect(v('K55')).toBeCloseTo(v('G52'), 0);
+    // the template's formatting: Arial 10 body, the budget column Aqua accent 5 +80%, goal inputs Olive accent 3 +40%,
+    // the account box in medium rules, A and C hidden, the date-driver rows 5-7 hidden, zoom 90
+    expect(sm.getCell('D9').font).toMatchObject({ name: 'Arial', size: 10 });
+    expect(sm.getCell('B9').font).toMatchObject({ name: 'Calibri', size: 11, bold: true });
+    expect((sm.getCell('G9').fill as any).fgColor).toMatchObject({ theme: 8 });
+    expect((sm.getCell('G9').fill as any).fgColor.tint).toBeCloseTo(0.8, 3);
+    expect((sm.getCell('K9').fill as any).fgColor).toMatchObject({ theme: 6 });
+    expect(sm.getCell('K9').font.color?.argb).toBe('FF3F3F76');
+    expect(sm.getCell('B20').border?.left?.style).toBe('medium');
+    expect(sm.getCell('I20').border?.right?.style).toBe('medium');
+    expect(sm.getCell('L10').border).toMatchObject({ left: { style: 'medium' }, right: { style: 'medium' }, top: { style: 'medium' }, bottom: { style: 'medium' } });
+    expect(sm.getColumn(1).hidden && sm.getColumn(3).hidden).toBe(true);
+    expect([5, 6, 7].every((n) => sm.getRow(n).hidden)).toBe(true);
+    // uploaded back, the capital is found on the standard sheet's Capital Contributions line
+    sm.getCell('C53').value = 2500000;
+    const { parseReviewDraft: parse } = await import('../src/importers.js');
+    expect(parse(Buffer.from(await wb.xlsx.writeBuffer() as ArrayBuffer)).capital).toBe(2500000);
+    // the default property export keeps the panel as its Summary
+    const plain = await load(await buildReviewWorkbook({ ...a, inputs: { ...a.inputs, capital: 1000000 } }));
+    expect(plain.getWorksheet('Budget Comps')).toBeUndefined();
+    expect(String(plain.getWorksheet('Summary')!.getCell('B8').value)).toBe('Total Rental Income');
+  });
   it('portfolio: a panel per property, a summed Portfolio Comps panel and a Schedule per region with the colour scale', async () => {
     const wb = await load(await buildPortfolioWorkbook([withTrend('aaa', 'Minot ND', 1.02), withTrend('bbb', 'Minot ND', 1.05), withTrend('ccc', 'Williston ND', 1)], 'Test'));
     expect(wb.getWorksheet('AAA Budget Comps')).toBeTruthy();

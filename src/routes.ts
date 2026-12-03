@@ -4239,7 +4239,9 @@ const summaryEmailRoute = h(async (req, res) => {
     // line items in the email to Andy")
     guide: (() => { const g = budgetGuide(lb, lines); return g && Array.isArray((g as any).items) ? { items: (g as any).items, spreadMax: normalizeGuidance(lb.guidance as any).spreadMax } : null; })(),
   }, { imageCid: png ? 'budget-summary@nd-budget-tool' : null, imageWidth: png ? pngW : undefined });
-  const wb = await buildReviewWorkbook(reviewArgs(lb, prop, compName));
+  // the email's workbook leads with the Yardi template's standard Summary (Troy 2026-12-02: "This template only needs to
+  // be in the email export"); the panel follows on Budget Comps
+  const wb = await buildReviewWorkbook({ ...reviewArgs(lb, prop, compName), standardSummary: true });
   await captureExportPoint(lb, req.session.username || '');
   const safe = mail.subject.replace(/[\\/:*?"<>|]+/g, '-');
   const eml = toEml({ to: BUDGET_EMAIL_TO, cc: BUDGET_EMAIL_CC, subject: mail.subject, html: mail.html, text: mail.text,

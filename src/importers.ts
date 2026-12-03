@@ -799,8 +799,12 @@ function parseDraftSite(all: ReturnType<typeof grids>, bSheet: ReturnType<typeof
   if (sSheet) {
     // the Capital Contributions row (template layout: C51; earlier exports: D27): the first number right of its label
     // "Capital Contributed" (the budget-comps panel, C5) or "Capital Contributions" (earlier Summary layouts)
-    const r = sSheet.g.findIndex((row) => /capital contribut/i.test(s(row?.[1])));
-    const row = r >= 0 ? sSheet.g[r] : sSheet.g[26];
+    // read from A1, whatever range the file declares: the standard Summary's declared range can start past its label
+    // column (exceljs wrote C3:L63 for a sheet with labels in B), and the reader drops cells outside it
+    const end = String(sSheet.ws['!ref'] || 'A1').split(':').pop();
+    const g = XLSX.utils.sheet_to_json<any[]>(sSheet.ws, { header: 1, raw: true, defval: null, range: `A1:${end}` }) as Grid;
+    const r = g.findIndex((row) => /capital contribut/i.test(s(row?.[1])));
+    const row = r >= 0 ? g[r] : g[26];
     const v = [2, 3, 4].map((c) => row?.[c]).find((x) => typeof x === 'number' && x > 0);
     if (typeof v === 'number') capital = Math.round(v * 100) / 100;
   }
