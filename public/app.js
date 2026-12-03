@@ -9149,6 +9149,8 @@ async function loadSummary(year) {
   render();
 }
 /* the compare card's rows, in its order. `of` = a subtotal of other rows; `d` = income detail (shown when opened) */
+// the heat map's good direction: these run green when bigger per unit; every other column (expenses, losses) when smaller
+const HEAT_UP_GOOD = new Set(['1', 'ngpr', 'rental', '4', '5', 'oth', 'egi', 'noi', 'noix']);
 const SUM_COLS = [
   { k: '1', h: 'GPR', t: 'Gross Potential Rent', d: true },
   { k: 'loss', h: 'LTL', t: 'Loss to Lease', d: true },
@@ -9286,6 +9288,9 @@ function renderSummary(el) {
      (highest first, again for lowest, a third time back to the usual order); the subtotals stay at the top. */
   if (S.sumHeat == null) S.sumHeat = store('bt-sumheat') === '1';
   if (S.sumSort === undefined) { try { S.sumSort = JSON.parse(store('bt-sumsort') || 'null'); } catch (e) { S.sumSort = null; } }
+  // SORT ACROSS EVERY PROPERTY (Troy 2026-12-03: "sort across every property, not just within a region/portfolio"):
+  // the default while sorted; "By region" keeps the ranking inside each region
+  if (S.sumSortAll == null) S.sumSortAll = store('bt-sumsortall') !== '0';
   const pct = (v, dp = 1) => (v == null || !Number.isFinite(v) ? '—' : `${v > 0 ? '+' : ''}${(v * 100).toFixed(dp)}%`);
   // growth of the SIGNED reference, as on the compare card: a contra line whose loss grows reads +, like its card row
   const gr = (bud, ref) => (ref ? (bud - ref) / ref : null);
@@ -9335,10 +9340,19 @@ function renderSummary(el) {
     if (!avg) return null;
     const pu = Math.abs(v[heatSide]) / units;
     const dev = (pu - avg) / avg;
-    const a = Math.round(Math.min(1, Math.abs(dev) / 0.3) * 38);
+    // GOOD / BAD SCALE (Troy 2026-12-03: "more varied and more vivid", "No green either", "use dark colors and invert the
+    // text color to light"): better than the region (more income / NOI per unit, less expense or loss per unit) runs
+    // light → dark green, worse runs amber → orange → deep red; from 15% off the fill is dark and the text turns white;
+    // within 2% stays plain
+    const good = HEAT_UP_GOOD.has(c.k) ? dev > 0 : dev < 0;
+    const t = Math.min(1, Math.abs(dev) / 0.3);
+    const ramp = good ? ['--heat-g1', '--heat-g2', '--heat-g3'] : ['--heat-b1', '--heat-b2', '--heat-b3'];
+    const seg = t < 0.5 ? 0 : 1, f = Math.round((t < 0.5 ? t / 0.5 : (t - 0.5) / 0.5) * 100);
+    const hue = `color-mix(in oklab, var(${ramp[seg + 1]}) ${f}%, var(${ramp[seg]}))`;
+    const a = Math.abs(dev) < 0.02 ? 0 : Math.min(100, Math.round(45 + t * 180));
     const rg = regionGroup(self.region);
-    return { style: a ? `background: color-mix(in srgb, var(${dev > 0 ? '--heat-hi' : '--heat-lo'}) ${a}%, var(--panel))` : '',
-      tip: ` · heat: ${money(pu)} / unit vs ${money(avg)} for the rest of ${rg} (${dev > 0 ? '+' : ''}${(dev * 100).toFixed(1)}%${heatSide === 'ref' ? ', T12' : ', budget'})` };
+    return { style: a ? `background: color-mix(in srgb, ${hue} ${a}%, var(--panel))` : '', cls: a ? (t >= 0.5 ? 'hot' : 'warm') : '',
+      tip: ` · heat: ${money(pu)} / unit vs ${money(avg)} for the rest of ${rg} (${dev > 0 ? '+' : ''}${(dev * 100).toFixed(1)}%${heatSide === 'ref' ? ', T12' : ', budget'}, ${Math.abs(dev) < 0.02 ? 'in line' : good ? 'better' : 'worse'})` };
   }
   function cmpCells(r, useGuide, self, peers) {
     return cols.map((c, i) => {
@@ -9353,7 +9367,7 @@ function renderSummary(el) {
       const shown = mode === 'pct' ? `${pct(g)}${cu ? `<div class="sumsub">${$u(v.bud, cu)}</div>` : ''}` : mode === 'dlr' ? $u(v.bud - v.ref, cu) : mode === 'bud' ? $u(v.bud, cu) : $u(v.ref, cu);
       const pu = cu ? ` (${unitTxt}: ${$u(v.ref, cu)} → ${$u(v.bud, cu)} on ${xsNum(cu)} units)` : '';
       const tip = `${c.t}: ${r.kind === 'T12' ? 'T12' : 'UW Y1'} ${money(v.ref)} → budget ${money(v.bud)} (Δ ${money(v.bud - v.ref)}, ${pct(g)})${pu}${rg ? ` · guidance: ${rg.text}, ${inn ? 'met' : 'missed'}` : ''}`;
-      return `<td class="${i === 0 ? 'cmp1' : ''} ${c.big ? 'big' : ''} ${c.grp ? 'sgrp' : ''} ${c.in ? 'sin' : ''} ${inn == null ? '' : inn ? 'gin' : 'gout'}"${ht && ht.style ? ` style="${ht.style}"` : ''} title="${esc(tip + (ht ? ht.tip : ''))}">${shown}</td>`;
+      return `<td class="${i === 0 ? 'cmp1' : ''} ${c.big ? 'big' : ''} ${c.grp ? 'sgrp' : ''} ${c.in ? 'sin' : ''} ${inn == null ? '' : inn ? 'gin' : 'gout'} ${ht && ht.cls ? ht.cls : ''}"${ht && ht.style ? ` style="${ht.style}"` : ''} title="${esc(tip + (ht ? ht.tip : ''))}">${shown}</td>`;
     }).join('');
   }
   // special projects: the budget's dollars in every view; the T12's posted SP on hover
@@ -9428,7 +9442,10 @@ function renderSummary(el) {
       return (typeof x === 'string' ? x.localeCompare(y) : x - y) * dir;
     });
   };
-  const bodyRows = regions.map((rg) => {
+  // across every property: the grand total on top, then one ranked list (each row's heat still reads its own region)
+  const regionProps = new Map(regions.map((rg) => [rg, d.properties.filter((p) => regionGroup(p.region) === rg)]));
+  const allRows = () => sorted(d.properties).map((p) => propRow(p, regionProps.get(regionGroup(p.region)))).join('');
+  const bodyRows = sortOn && S.sumSortAll ? allRows() : regions.map((rg) => {
     const props = d.properties.filter((p) => regionGroup(p.region) === rg).sort((a, b) => a.code.localeCompare(b.code));
     const rgKey = `rg:${rg}`;
     const row = (p) => propRow(p, props);
@@ -9459,7 +9476,7 @@ function renderSummary(el) {
   // a sortable header: the arrow shows the column the rows are sorted on
   const sortArrow = (k) => (sortOn && sortOn.k === k ? (sortOn.dir === 'asc' ? ' ▲' : ' ▼') : '');
   const sortAttr = (k) => ` data-sumsort="${esc(k)}"`;
-  const body = (regions.length > 1 ? subRow('All properties', d.properties, 'grand') : '') + bodyRows;
+  const body = (regions.length > 1 || (sortOn && S.sumSortAll) ? subRow('All properties', d.properties, 'grand') : '') + bodyRows;
   const foldKeys = [...regions.map((rg) => `rg:${rg}`), ...SUM_PORTFOLIOS.filter((pf) => d.properties.some((p) => pf.codes.includes(String(p.code).toLowerCase()))).map((pf) => `pf:${pf.name}`)];
   const anyShut = foldKeys.some((k) => S.sumShut.has(k));
   const modeBtn = (m, label, tip) => `<button data-summode="${m}" class="${mode === m ? 'on' : ''}" title="${esc(tip)}">${label}</button>`;
@@ -9475,7 +9492,7 @@ function renderSummary(el) {
           <span class="edseg">${modeBtn('pct', 'Δ %', 'Growth of each subtotal over the T12 (UW Year 1 for acquisitions)')}${modeBtn('dlr', 'Δ $', 'Budget minus the T12 / UW, in dollars')}${modeBtn('bud', 'Budget $', 'The budget subtotal')}${modeBtn('ref', 'T12 $', 'The T12 (UW Year 1 for acquisitions) subtotal')}</span>
           <button class="btn sub sm" id="sum-fold" title="Collapse every region and portfolio to its subtotal, or open them all">${anyShut ? '▾ Expand all' : '▸ Subtotals only'}</button>
           <button class="btn sub sm ${S.sumHeat ? 'on' : ''}" id="sum-heat" title="Tint each property's cells by its $ per unit against the rest of its region: warmer = bigger per unit, cooler = smaller">${S.sumHeat ? '▣ Heat map on' : '▢ Heat map'}</button>
-          ${sortOn ? `<button class="btn sub sm" id="sum-unsort" title="Back to the usual order (portfolios with their properties)">✕ Sort</button>` : ''}
+          ${sortOn ? `<span class="edseg"><button data-sumall="1" class="${S.sumSortAll ? 'on' : ''}" title="Rank every property in one list">All properties</button><button data-sumall="0" class="${S.sumSortAll ? '' : 'on'}" title="Rank the properties inside each region, under its subtotals">By region</button></span><button class="btn sub sm" id="sum-unsort" title="Back to the usual order (portfolios with their properties)">✕ Sort</button>` : ''}
           <button class="btn sub sm" id="sum-detail" title="Show or hide GPR, loss to lease, concessions, vacancy, utility and other income">${S.sumDetail ? '▾ Hide' : '▸ Show'} income detail</button>
           <label class="muted" style="font-size:12px">Budget year</label><select id="sum-year">${[...new Set([d.year, ...d.years])].sort((a, b) => b - a).map((y) => `<option value="${y}" ${y === d.year ? 'selected' : ''}>${y}</option>`).join('')}</select>
           <button class="btn sub sm" id="sum-refresh" title="Reload from the budgets as they stand now">↻ Refresh</button>
@@ -9491,7 +9508,7 @@ function renderSummary(el) {
           <th${sortAttr('cy')} title="NOI over the FY ${fyYear} budget (Jan–Dec ${fyYear}; the guidance: never below it). Hover a cell for the budget it reads · click to sort">NOI vs ${fyYear} bud${sortArrow('cy')}</th><th${sortAttr('coc')} title="Cash on cash · click to sort">CoC${sortArrow('coc')}</th><th class="l"${sortAttr('upd')} title="Click to sort">Updated${sortArrow('upd')}</th></tr>
         ${body}
       </table></div>
-      <p class="muted" style="font-size:11.5px; margin:8px 0 0">Each property's latest ${d.year} budget. The compare columns are the compare card's subtotals with the same math, always against the trailing-12 for annual budgets (the guidance is growth over the T12, whatever a budget's own compare card is set to) and against UW Year 1 for acquisitions. <span class="gin-key">Green</span> = meets the 2027 guidance memo, <span class="gout-key">red</span> = misses it${gTxt ? `: ${esc(gTxt)}` : ''}. Hover a cell for the exact target and why. The colours stay on in every view. Numbers typed in a budget's own target boxes are not used here. Under each growth % is the budget's dollars per unit per year (a subtotal's dollars over its units); hover a cell for the T12 / UW and budget totals. Each portfolio (Minot 4, Williston 2, Basin 2, Bismarck 4, Jamestown 2) and each region opens with a subtotal (above its properties) that adds its properties' dollars, its growth on those sums; click a subtotal to collapse or open it. NOI vs ${fyYear} budget reads each property's FY ${fyYear} budget statement (Jan–Dec). Click a property to open it. Click a header to sort the properties inside each region by it.${S.sumHeat ? ` Heat map: each property's $ per unit (${mode === 'ref' ? 'the T12' : 'the budget'}) against the rest of its region, <span class="heat-hi-key">warmer</span> the bigger, <span class="heat-lo-key">cooler</span> the smaller, full colour at 30% off; hover a cell for both figures.` : ''}</p>`
+      <p class="muted" style="font-size:11.5px; margin:8px 0 0">Each property's latest ${d.year} budget. The compare columns are the compare card's subtotals with the same math, always against the trailing-12 for annual budgets (the guidance is growth over the T12, whatever a budget's own compare card is set to) and against UW Year 1 for acquisitions. <span class="gin-key">Green</span> = meets the 2027 guidance memo, <span class="gout-key">red</span> = misses it${gTxt ? `: ${esc(gTxt)}` : ''}. Hover a cell for the exact target and why. The colours stay on in every view. Numbers typed in a budget's own target boxes are not used here. Under each growth % is the budget's dollars per unit per year (a subtotal's dollars over its units); hover a cell for the T12 / UW and budget totals. Each portfolio (Minot 4, Williston 2, Basin 2, Bismarck 4, Jamestown 2) and each region opens with a subtotal (above its properties) that adds its properties' dollars, its growth on those sums; click a subtotal to collapse or open it. NOI vs ${fyYear} budget reads each property's FY ${fyYear} budget statement (Jan–Dec). Click a property to open it. Click a header to sort every property by it (By region ranks them inside each region).${S.sumHeat ? ` Heat map: each property's $ per unit (${mode === 'ref' ? 'the T12' : 'the budget'}) against the rest of its region, <span class="heat-g-key">green</span> = better than the region (more income / NOI, less expense per unit), <span class="heat-b-key">amber → orange → red</span> = worse, darker the further off (deepest at 30%), plain within 2%; in the heat map the cell text is plain, the guidance stays in the tooltip, the subtotals and the Guidance column; hover a cell for both figures.` : ''}</p>`
       : `<p class="muted">No ${d.year} budgets yet.</p>`}
     </div>`;
   el.querySelector('#sum-year').addEventListener('change', (e) => loadSummary(Number(e.target.value)));
@@ -9500,6 +9517,7 @@ function renderSummary(el) {
   el.querySelector('#sum-heat').addEventListener('click', () => { S.sumHeat = !S.sumHeat; store('bt-sumheat', S.sumHeat ? '1' : '0'); render(); });
   const saveSort = () => { store('bt-sumsort', JSON.stringify(S.sumSort)); render(); };
   const un = el.querySelector('#sum-unsort'); if (un) un.addEventListener('click', () => { S.sumSort = null; saveSort(); });
+  el.querySelectorAll('[data-sumall]').forEach((b) => b.addEventListener('click', () => { S.sumSortAll = b.dataset.sumall === '1'; store('bt-sumsortall', S.sumSortAll ? '1' : '0'); render(); }));
   el.querySelectorAll('th[data-sumsort]').forEach((th) => th.addEventListener('click', () => {
     const k = th.dataset.sumsort, first = k === 'code' ? 'asc' : 'desc', second = first === 'asc' ? 'desc' : 'asc';
     const cur = S.sumSort && S.sumSort.k === k ? S.sumSort.dir : null;

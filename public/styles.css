@@ -838,15 +838,19 @@ table.ctreg tr.draft td { background: color-mix(in srgb, var(--accent) 8%, var(-
 /* Summary: condensed groups (Fixed, Maint) and their broken-out members */
 .sumtbl th.sgrph { cursor: pointer; white-space: nowrap; }
 /* the Summary's heat map and sortable headers (2026-12-03) */
-:root { --heat-hi: #e8590c; --heat-lo: #1c7ed6; }
-[data-theme="dark"] { --heat-hi: #ff8a3d; --heat-lo: #4dabf7; }
+:root { --heat-g1: #8ce99a; --heat-g2: #2f9e44; --heat-g3: #1b5e20; --heat-b1: #ffc94d; --heat-b2: #e8590c; --heat-b3: #a51111; }
 .sumtbl tr.sumsorts th[data-sumsort] { cursor: pointer; }
 .sumtbl tr.sumsorts th[data-sumsort]:hover { color: var(--ink, inherit); text-decoration: underline; }
 .sumtbl .sumgrpbtn { display: inline-block; padding: 0 3px; border-radius: 3px; }
 .sumtbl .sumgrpbtn:hover { background: var(--hover); }
 table.sumtbl.heat tr.click td.gin, table.sumtbl.heat tr.click td.gout { background: transparent; }
-.heat-hi-key { color: var(--heat-hi); font-weight: 700; }
-.heat-lo-key { color: var(--heat-lo); font-weight: 700; }
+/* heat: dark fills carry white text, light fills the page's own ink */
+table.sumtbl.heat td.hot, table.sumtbl.heat td.hot .sumsub { color: #fff !important; }
+table.sumtbl.heat td.hot .sumsub { opacity: .85; }
+table.sumtbl.heat td.warm, table.sumtbl.heat td.warm .sumsub { color: var(--ink) !important; }
+table.sumtbl.heat td.warm .sumsub { opacity: .75; }
+.heat-g-key { background: linear-gradient(90deg, var(--heat-g1), var(--heat-g2), var(--heat-g3)); color: #fff; font-weight: 700; padding: 0 4px; border-radius: 3px; }
+.heat-b-key { background: linear-gradient(90deg, var(--heat-b1), var(--heat-b2), var(--heat-b3)); color: #fff; font-weight: 700; padding: 0 4px; border-radius: 3px; }
 .sumtbl th.sgrph:hover { text-decoration: underline; }
 .sumtbl td.sgrp, .sumtbl th.sgrp { font-weight: 600; }
 .sumtbl td.sin, .sumtbl th.sin { font-size: 11px; opacity: .85; }
