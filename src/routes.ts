@@ -2367,28 +2367,56 @@ async function monthActualsPreview(p: ComparisonActualsParsed, only?: string[] |
    t12ReviewRows between the lines as they are built now and as they would be on the T12 shown. Per GL: Accept = the
    GL's line is built on the T12 shown from now on (inputs.t12GlThrough — still its own formula, not a typed number);
    Flag = held to decide later; Deny = the line stays on the T12 it has. Rows that `follow` (fees, % lines, chains) take
-   no decision: they move with what is accepted. Rebuilding the review (Refresh) keeps flags and denials. */
-async function t12ReviewBuild(id: number, label: string | null, user: string) {
-  const lb = await loadBudget(id);
+   no decision: they move with what is accepted. Rebuilding the review (Refresh) keeps flags and denials.
+   SMALL LINES MOVE BY THEMSELVES (Troy 2026-12-02: "the items under $1K skipped on review should just be moved to New
+   T12 by default"): a line whose year changes by $1,000 or less and whose own T12 moved goes onto the T12 shown straight
+   away (inputs.t12GlThrough, a save point first), unless it was put on the prior T12 by hand (denied in the review, or
+   the row menu / section: inputs.t12GlPrior). Listed under the review as moved; each can go back from its row menu. */
+export async function t12ReviewBuild(id: number, label: string | null, user: string) {
+  let lb = await loadBudget(id);
   if (!lb) return null;
   const prev = lb.budget.inputs?.t12Review;
-  const inputs: any = { ...lb.budget.inputs };
+  let inputs: any = { ...lb.budget.inputs };
   if (!lb.calc) {   // the lines are on the T12 shown: nothing to review
     if (prev) { delete inputs.t12Review; await query('update budgets set inputs=$2, updated_at=now() where id=$1', [id, JSON.stringify(inputs)]); }
     return null;
   }
-  const lbAll = (await loadBudget(id, { calcShown: true }))!;
-  const r = t12ReviewRows(lb.lines, buildLines(lb, lb.budget.inputs, lb.lines).lines, buildLines(lbAll, lbAll.budget.inputs, lbAll.lines).lines, lb.calc.actualCal, lb.actualCal);
+  const keepPrior = new Set<string>([...(prev?.denied || []), ...(inputs.t12GlPrior || [])].map(String));
+  const reviewRows = async (b: LoadedBudget) => {
+    const all = (await loadBudget(id, { calcShown: true }))!;
+    return t12ReviewRows(b.lines, buildLines(b, b.budget.inputs, b.lines).lines, buildLines(all, all.budget.inputs, all.lines).lines, b.calc!.actualCal, b.actualCal);
+  };
+  let r = await reviewRows(lb);
+  const moveSmall = lb.t12Basis?.used ? r.small.filter((x) => !x.follows && !keepPrior.has(x.gl) && !(inputs.t12GlThrough || {})[x.gl]) : [];
+  let smallMoved: { gl: string; change: number }[] = [];
+  if (moveSmall.length) {
+    await captureSnapshot(lb, `Before T12 small lines (${String(label || prev?.label || '').slice(0, 30)})`, user);
+    inputs.t12GlThrough = { ...(inputs.t12GlThrough || {}), ...Object.fromEntries(moveSmall.map((x) => [x.gl, lb!.t12Basis!.used])) };
+    await query('update budgets set inputs=$2, updated_at=now() where id=$1', [id, JSON.stringify(inputs)]);
+    const lb2 = (await loadBudget(id))!;
+    await saveLines(id, buildLines(lb2, lb2.budget.inputs, lb2.lines).lines, true);
+    smallMoved = moveSmall.map((x) => ({ gl: x.gl, change: x.change }));
+    logChange(user, 'T12 small lines to the new T12', { to: lb.t12Basis?.used, gls: smallMoved.map((x) => x.gl) }, id);
+    lb = (await loadBudget(id))!;
+    inputs = { ...lb.budget.inputs };
+    if (!lb.calc) {   // every line is on the T12 shown now
+      if (inputs.t12Review) { delete inputs.t12Review; await query('update budgets set inputs=$2, updated_at=now() where id=$1', [id, JSON.stringify(inputs)]); }
+      return { rows: [], kept: [], small: [], smallMoved };
+    }
+    r = await reviewRows(lb);
+  }
   const denied = new Set<string>((prev?.denied || []).map(String));
   const flagged = new Set<string>(((prev?.rows || []) as any[]).filter((x) => x.status === 'flagged').map((x) => String(x.gl)));
   let rows = r.rows.filter((x) => !denied.has(x.gl)).map((x) => ({ ...x, status: flagged.has(x.gl) ? 'flagged' : 'pending' }));
   if (!rows.some((x) => !x.follows)) rows = [];
   const ref = lb.refs.find((x) => x.key === 'actual');
   const review = { label: label || prev?.label || `T12 to ${lb.t12Basis?.used || ''}`, from: lb.calc.through, fromPeriod: lb.calc.period,
-    to: lb.t12Basis?.used || null, toPeriod: ref?.period || '', at: new Date().toISOString(), by: user, rows, kept: r.kept, small: r.small, min: T12_REVIEW_MIN, denied: [...denied] };
+    to: lb.t12Basis?.used || null, toPeriod: ref?.period || '', at: new Date().toISOString(), by: user, rows, kept: r.kept, small: r.small,
+    smallMoved: [...((prev?.smallMoved || []) as any[]).filter((x) => !smallMoved.some((y) => y.gl === x.gl) && (inputs.t12GlThrough || {})[x.gl]), ...smallMoved],
+    min: T12_REVIEW_MIN, denied: [...denied] };
   if (rows.length) inputs.t12Review = review; else delete inputs.t12Review;
   await query('update budgets set inputs=$2, updated_at=now() where id=$1', [id, JSON.stringify(inputs)]);
-  logChange(user, 'T12 review held', { label: review.label, from: review.from, to: review.to, lines: rows.filter((x) => !x.follows).length, follows: rows.filter((x) => x.follows).length, kept: r.kept.length }, id);
+  logChange(user, 'T12 review held', { label: review.label, from: review.from, to: review.to, lines: rows.filter((x) => !x.follows).length, follows: rows.filter((x) => x.follows).length, kept: r.kept.length, smallMoved: smallMoved.length }, id);
   return review;
 }
 function t12ReviewView(lb: LoadedBudget) {
@@ -2405,8 +2433,10 @@ router.post('/budgets/:id/t12-review/build', h(async (req, res) => {
   const id = Number(req.params.id);
   if (!(await loadBudget(id))) return res.status(404).json({ error: 'Not found' });
   const t = await t12ReviewBuild(id, null, req.session.username || '');
-  const view: any = budgetView((await loadBudget(id))!);
-  view.t12ReviewResult = { built: true, lines: t ? t.rows.filter((r: any) => !r.follows).length : 0 };
+  const lbV = (await loadBudget(id))!;
+  const view: any = budgetView(lbV);
+  view.t12ReviewResult = { built: true, lines: t ? t.rows.filter((r: any) => !r.follows).length : 0,
+    smallMoved: ((t as any)?.smallMoved || []).map((x: any) => ({ ...x, name: lbV.coaMap.get(x.gl)?.name || '' })) };
   res.json(view);
 }));
 // the decisions. body { decisions: { [gl]: 'accept' | 'flag' | 'deny' } }
@@ -2424,6 +2454,8 @@ router.post('/budgets/:id/t12-review', h(async (req, res) => {
   if (acc.length) await captureSnapshot(lb, `Before T12 review (${String(rv.label || '').slice(0, 30)})`, user);
   const inputs: any = { ...lb.budget.inputs };
   if (acc.length && rv.to) inputs.t12GlThrough = { ...(inputs.t12GlThrough || {}), ...Object.fromEntries(acc.map((g) => [g, rv.to])) };
+  // a line denied here stays on the prior T12 for good: remembered past the review (the small-line default leaves it)
+  { const pr = new Set<string>((inputs.t12GlPrior || []).map(String)); for (const g of den) pr.add(g); for (const g of acc) pr.delete(g); if (pr.size) inputs.t12GlPrior = [...pr]; else delete inputs.t12GlPrior; }
   const rest = (rv.rows as any[]).filter((r) => r.follows || (!acc.includes(r.gl) && !den.includes(r.gl)))
     .map((r) => (dec[r.gl] === 'flag' ? { ...r, status: 'flagged' } : r));
   if (rest.some((r) => !r.follows)) inputs.t12Review = { ...rv, rows: rest, denied: [...new Set([...(rv.denied || []), ...den])] };
@@ -2448,38 +2480,55 @@ router.post('/budgets/:id/t12-review', h(async (req, res) => {
 /* ONE GL'S T12 BASIS (Troy 2026-12-02: "I want it on each GL for selection"): while the lines are built on an earlier T12
    than the one shown, each GL picks its own — 'new' = built on the T12 shown (inputs.t12GlThrough, as Accept in the T12
    review), 'prior' = built on the lines' T12 (as Deny: the review leaves it out). Either way back and forth, from the
-   line's row menu. Only the GL picked (and what is figured from it, e.g. the fee — reported) moves. body { gl, basis } */
-router.post('/budgets/:id/t12-gl', h(async (req, res) => {
-  const id = Number(req.params.id);
+   line's row menu. Only the GL picked (and what is figured from it, e.g. the fee — reported) moves. body { gl, basis }.
+   A WHOLE SECTION AT ONCE (Troy 2026-12-02: "I need to be able to quickly apply New T12 to entire sections"): body
+   { gls: [...], basis, section } from the section header; a save point first. A GL put on the prior T12 is remembered
+   (inputs.t12GlPrior) so the review's small-line default leaves it there. */
+export async function setT12Basis(id: number, glsIn: string[], basis: string, section: string | null, user: string):
+  Promise<{ error: string; status: number } | { gls: string[]; changed: string[]; alsoMoved: string[]; lb: LoadedBudget }> {
   const lb = await loadBudget(id);
-  if (!lb) return res.status(404).json({ error: 'Not found' });
-  const gl = String(req.body?.gl || ''), basis = req.body?.basis;
-  if (!lb.calc) return res.status(400).json({ error: 'Every line is already built on the T12 shown' });
-  if (!lb.coaMap.get(gl)) return res.status(400).json({ error: `Unknown GL ${gl}` });
-  if (basis !== 'new' && basis !== 'prior') return res.status(400).json({ error: 'basis must be new or prior' });
-  const user = req.session.username || '';
+  if (!lb) return { error: 'Not found', status: 404 };
+  const gls: string[] = [...new Set(glsIn.map((g) => String(g || '')).filter(Boolean))];
+  if (!lb.calc) return { error: 'Every line is already built on the T12 shown', status: 400 };
+  if (!gls.length) return { error: 'gl or gls required', status: 400 };
+  const bad = gls.find((g) => !lb.coaMap.get(g));
+  if (bad) return { error: `Unknown GL ${bad}`, status: 400 };
+  if (basis !== 'new' && basis !== 'prior') return { error: 'basis must be new or prior', status: 400 };
   const shown = lb.t12Basis?.used || null;
+  if (basis === 'new' && !shown) return { error: 'No T12 shown', status: 400 };
+  if (gls.length > 1) await captureSnapshot(lb, `Before ${section ? `${section.replace(/_/g, ' ')} ` : ''}on the ${basis} T12`, user);
   const inputs: any = { ...lb.budget.inputs };
   const thr: Record<string, string> = { ...(inputs.t12GlThrough || {}) };
-  if (basis === 'new') { if (!shown) return res.status(400).json({ error: 'No T12 shown' }); thr[gl] = shown; } else delete thr[gl];
+  const prior = new Set<string>((inputs.t12GlPrior || []).map(String));
+  for (const g of gls) { if (basis === 'new') { thr[g] = shown!; prior.delete(g); } else { delete thr[g]; prior.add(g); } }
   if (Object.keys(thr).length) inputs.t12GlThrough = thr; else delete inputs.t12GlThrough;
+  if (prior.size) inputs.t12GlPrior = [...prior]; else delete inputs.t12GlPrior;
   const rv = inputs.t12Review;
   if (rv) {
     const denied = new Set<string>((rv.denied || []).map(String));
-    if (basis === 'prior') denied.add(gl); else denied.delete(gl);
-    const rows = ((rv.rows || []) as any[]).filter((r) => r.follows || String(r.gl) !== gl);
-    if (rows.some((r) => !r.follows)) inputs.t12Review = { ...rv, rows, denied: [...denied] }; else delete inputs.t12Review;
+    for (const g of gls) { if (basis === 'prior') denied.add(g); else denied.delete(g); }
+    const rows = ((rv.rows || []) as any[]).filter((r) => r.follows || !gls.includes(String(r.gl)));
+    const smallMoved = ((rv.smallMoved || []) as any[]).filter((x) => basis === 'new' || !gls.includes(String(x.gl)));
+    if (rows.some((r) => !r.follows)) inputs.t12Review = { ...rv, rows, denied: [...denied], smallMoved }; else delete inputs.t12Review;
   }
   await query('update budgets set inputs=$2, updated_at=now() where id=$1', [id, JSON.stringify(inputs)]);
   const lb2 = (await loadBudget(id))!;
   const built = buildLines(lb2, lb2.budget.inputs, lb2.lines).lines;
   const was = new Map(lb.lines.map((l) => [l.gl_code, l.months.map((v) => Number(v) || 0)]));
   const moved = (l: BudgetLine) => l.months.some((v, i) => Math.abs((Number(v) || 0) - ((was.get(l.gl_code) || [])[i] || 0)) >= 0.5);
-  const alsoMoved = built.filter((l) => l.gl_code !== gl && moved(l)).map((l) => l.gl_code);
+  const alsoMoved = built.filter((l) => !gls.includes(l.gl_code) && moved(l)).map((l) => l.gl_code);
+  const changed = built.filter((l) => gls.includes(l.gl_code) && moved(l)).map((l) => l.gl_code);
   await saveLines(id, built, true);
-  logChange(user, `T12 basis for ${gl}`, { gl, basis, to: basis === 'new' ? shown : lb.calc.through, alsoMoved }, id);
+  logChange(user, gls.length > 1 ? `T12 basis for ${section ? section.replace(/_/g, ' ') : `${gls.length} GLs`}` : `T12 basis for ${gls[0]}`, { gl: gls.length === 1 ? gls[0] : undefined, gls: gls.length > 1 ? gls : undefined, basis, to: basis === 'new' ? shown : lb.calc.through, alsoMoved }, id);
+  return { gls, changed, alsoMoved, lb };
+}
+router.post('/budgets/:id/t12-gl', h(async (req, res) => {
+  const id = Number(req.params.id);
+  const r = await setT12Basis(id, Array.isArray(req.body?.gls) ? req.body.gls : [req.body?.gl], req.body?.basis,
+    req.body?.section ? String(req.body.section) : null, req.session.username || '');
+  if ('error' in r) return res.status(r.status).json({ error: r.error });
   const view: any = budgetView((await loadBudget(id))!);
-  view.t12GlResult = { gl, basis, alsoMoved: alsoMoved.map((g) => ({ gl: g, name: lb.coaMap.get(g)?.name || '' })) };
+  view.t12GlResult = { gl: r.gls[0], gls: r.gls, basis: req.body?.basis, changed: r.changed.length, alsoMoved: r.alsoMoved.map((g) => ({ gl: g, name: r.lb.coaMap.get(g)?.name || '' })) };
   res.json(view);
 }));
 // put the review away: the lines stay on the T12 they have (rebuild it from the T12 line in Data sources)

@@ -3419,13 +3419,13 @@ describe('the T12 review lists the lines a newer T12 changes (Troy 2026-12-02)',
     const saved = [L('6170', 100)];
     expect(t12ReviewRows(saved, saved, saved, cal({ 6170: 1 }), cal({ 6170: 2 }))).toEqual({ rows: [], kept: [], small: [] });
   });
-  it('only a line whose year moves by more than $1,000 either way is listed; the rest are counted, not moved', () => {
+  it('only a line whose year moves by more than $1,000 either way is listed; the rest are counted (t12ReviewBuild moves them)', () => {
     const saved = [L('6170', 1000), L('6380', 1000), L('6402', 1000)];
     const withT12 = [L('6170', 1100), L('6380', 1083), L('6402', 900)];   // +1,200 / +996 / -1,200 a year
     const before = cal({ 6170: 10, 6380: 10, 6402: 10 }), after = cal({ 6170: 11, 6380: 11, 6402: 9 });
     const r = t12ReviewRows(saved, saved, withT12, before, after);
     expect(r.rows.map((x) => x.gl)).toEqual(['6170', '6402']);
-    expect(r.small).toEqual([{ gl: '6380', change: 996 }]);
+    expect(r.small).toEqual([{ gl: '6380', change: 996, follows: false }]);
     // the dropdown's T12 months on both T12s
     expect(r.rows[0].t12FromM).toEqual(Array(12).fill(10));
     expect(r.rows[0].t12ToM).toEqual(Array(12).fill(11));

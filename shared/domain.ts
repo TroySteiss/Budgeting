@@ -193,6 +193,8 @@ export interface BudgetInputs {
   /** annual: single GLs whose lines are built on a later T12 end than t12CalcThrough ({ gl: 'YYYY-MM' }), accepted line by
       line in the T12 review */
   t12GlThrough?: Record<string, string> | null;
+  /** annual: GLs put on the prior T12 by hand (row menu, section header): the T12 review's small-line default leaves them */
+  t12GlPrior?: string[] | null;
   /** annual: the T12 review held on the budget — the lines a newer T12 would change, each to accept / flag / deny */
   t12Review?: any;
   /** annual: the first-year management fee — `pct` for the first 12 months of ownership starting
