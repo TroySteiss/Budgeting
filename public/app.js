@@ -8790,7 +8790,7 @@ const xsNum = (v) => (v == null ? '' : Math.round(v).toLocaleString('en-US'));
 const SUM_OPTS = [
   { k: 'cy', t: 'Current-year budget', hint: 'The current-year budget beside the draft, with the draft\'s growth over it' },
   { k: 'delta', t: 'Δ vs T12 ($)', hint: 'The draft minus the trailing-12, in dollars' },
-  { k: 'pu', t: 'Per unit / month', hint: 'The draft per unit per month' },
+  { k: 'pu', t: 'Per unit', hint: 'The draft per unit, for the year' },
   { k: 't4gr', t: 'GR% over T4', hint: 'The draft\'s growth over the four months annualized, every row' },
   { k: 'maint', t: 'Maintenance subtotal', hint: 'In-House + Exterior / CAM + Contract Services + Rehab / Replace as a row, with its growth', row: true },
 ];
@@ -8811,11 +8811,11 @@ function summaryPanelHtml(title, s, opts = {}) {
   const ext = [];
   if (CY) { ext.push({ k: 'cy', h: s.cyLabel || 'CY Budget', cls: 'xs-x xs-cy', cell: (k) => xsAcct(v(CY, k)) }); ext.push({ k: 'cygr', h: 'GR% over CY Bud.', cls: 'xs-x xs-pct xs-cy', gr: true, cell: (k) => xsPct(E ? xsGr(v(E, k), v(CY, k)) : null) }); }
   if (o.delta) ext.push({ k: 'delta', h: 'Δ vs T12', cls: 'xs-x', gr: true, cell: (k) => xsAcct(E && C && v(E, k) != null && v(C, k) != null ? v(E, k) - v(C, k) : null) });
-  if (o.pu) ext.push({ k: 'pu', h: 'Per unit / mo', cls: 'xs-x xs-pct', gr: true, cell: (k) => (E && s.units && v(E, k) != null ? `$${Math.round(v(E, k) / s.units / 12).toLocaleString('en-US')}` : '') });
+  if (o.pu) ext.push({ k: 'pu', h: 'Per unit', cls: 'xs-x xs-pct', gr: true, cell: (k) => (E && s.units && v(E, k) != null ? `${v(E, k) < 0 ? '-' : ''}$${Math.round(Math.abs(v(E, k)) / s.units).toLocaleString('en-US')}` : '') });
   if (o.t4gr) ext.push({ k: 't4gr', h: 'GR% over T4', cls: 'xs-x xs-pct xs-green', gr: true, cell: (k) => xsPct(E && D ? xsGr(v(E, k), v(D, k)) : null) });
   const xh = ext.map((x) => `<td class="${x.cls} xs-h">${esc(x.h)}</td>`).join('');
   const xe = ext.map((x) => `<td class="${x.cls}"></td>`).join('');
-  const xc = (k, noGr) => ext.map((x) => `<td class="${x.cls}">${noGr && x.gr ? '' : x.cell(k)}</td>`).join('');
+  const xc = (k, ro = {}) => ext.map((x) => `<td class="${x.cls}${ro.dbl ? ' xs-dbl' : ''}${ro.dtop ? ' xs-dtop' : ''}">${ro.noF && x.gr ? '' : x.cell(k)}</td>`).join('');
   const xp = (fn) => ext.map((x) => `<td class="${x.cls} xs-r xs-bold">${x.k === 'cy' ? fn(x) : ''}</td>`).join('');
   // right-hand notes: label on one row, the green / blue figure on the next (the workbook's column G)
   const G = {};
@@ -8835,7 +8835,7 @@ function summaryPanelHtml(title, s, opts = {}) {
     <td class="xs-a">${code || ''}</td><td class="xs-b">${label}</td>
     <td class="xs-c ${o.plain ? '' : 'xs-blue'} ${o.dbl ? 'xs-dbl' : ''} ${o.dtop ? 'xs-dtop' : ''}">${xsAcct(v(C, k))}</td>
     <td class="xs-d2 ${o.plain ? '' : o.dBlue ? 'xs-blue' : 'xs-green'} ${o.dbl ? 'xs-dbl' : ''} ${o.dtop ? 'xs-dtop' : ''}">${o.noD ? '' : xsAcct(v(D, k))}</td>
-    <td class="xs-e ${o.dbl ? 'xs-dbl' : ''}">${xsAcct(v(E, k))}</td>${xc(k, o.noF)}
+    <td class="xs-e ${o.dbl ? 'xs-dbl' : ''}">${xsAcct(v(E, k))}</td>${xc(k, o)}
     ${o.noF ? '<td class="xs-f0"></td>' : fpct(k, o.f || '')}${g(r)}</tr>`;
   // a row outside the outline: the gap between the panel and its blocks underneath (workbook rows 35, 40)
   const gap = `<tr class="xs-gap"><td colspan="${7 + ext.length}"></td></tr>`;
