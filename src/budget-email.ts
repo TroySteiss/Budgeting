@@ -4,7 +4,7 @@
    NOI and Special Projects bullets, each growth against the T12 and the T4, and attach the budget workbook.
    Every figure comes off the Summary sheet's columns (summaryColumn: T12, T4 annualized, the budget), so the email and the
    attached workbook agree. What the tool cannot know (cash at year end) is left as a yellow placeholder to fill in. Pure. */
-import type { SummaryCol, GuideItem } from '../shared/annual.js';
+import type { SummaryCol } from '../shared/annual.js';
 
 export interface BudgetEmailInput {
   propName: string; propCode: string; city: string; year: number; units: number; capital: number;
@@ -24,8 +24,6 @@ export interface BudgetEmailInput {
   /** what the tax line is built on, in words, when known */
   taxBasis?: string | null;
   sender: { name: string; title: string; email: string } | null;
-  /** the budget's guidance line items (its Guidance panel) and the expense-over-income ceiling */
-  guide?: { items: GuideItem[]; spreadMax: number } | null;
 }
 
 const pctTxt = (v: number, dp = 1): string => {
@@ -39,10 +37,6 @@ export const noiGrowthExTaxFee = (E: SummaryCol, C: SummaryCol): number | null =
 /** The Summary box "Total Expense Growth net of MGMT and RE Tax": ((E.expense - (E.tax - C.tax + E.fee - C.fee)) - C.expense) / C.expense */
 export const expenseGrowthExTaxFee = (E: SummaryCol, C: SummaryCol): number | null =>
   (C.expense ? (E.expense - (E.tax - C.tax + E.fee - C.fee) - C.expense) / C.expense : null);
-/** Expense growth over income growth NET OF THE MANAGEMENT FEE INCREASE (Troy 2026-11-30): the fee's dollar increase
-    comes out of the budget's expenses, growth measured over the T12's own expenses, less total income growth. */
-export const spreadNetOfFee = (E: SummaryCol, C: SummaryCol): number | null =>
-  (C.expense && C.income ? (E.expense - (E.fee - C.fee) - C.expense) / C.expense - (E.income - C.income) / C.income : null);
 const kTxt = (v: number): string => {
   const a = Math.abs(v);
   if (a < 1000) return `$${Math.round(a)}`;
@@ -128,24 +122,7 @@ export function budgetEmailItems(d: BudgetEmailInput): Item[][] {
     named.length ? `These projects could include: ${named.join(', ')}.` : 'These projects could include: [[projects]].',
   ] }]);
 
-  /* GUIDANCE (Troy 2026-11-30: "touch on all of the guidance line items in the email to Andy"): every item of the
-     budget's Guidance panel, its figure and the guidance; one outside the guidance gets a yellow [[reason]] to fill in.
-     Expense growth over income growth is NET OF THE MANAGEMENT FEE INCREASE here. */
-  const gItems = d.guide?.items || [];
-  if (gItems.length) {
-    const sub: Item[] = gItems.map((g) => {
-      if (g.key === 'spread' && t12) {
-        const v = spreadNetOfFee(bud, t12);
-        if (v != null) {
-          const over = v > (d.guide!.spreadMax ?? 0.005) + 1e-9;
-          return `Expense growth over income growth, net of the management fee increase: ${v > 0 ? '+' : ''}${Math.round(v * 10000)} bps (guidance: at most +${Math.round((d.guide!.spreadMax ?? 0.005) * 10000)} bps)${over ? ' [[reason]]' : ''}.`;
-        }
-      }
-      const miss = g.status === 'check' || g.status === 'bad';
-      return `${g.label}: ${g.value} (guidance: ${g.target})${miss ? ' [[reason]]' : ''}.`;
-    });
-    sections.push([{ text: 'Guidance', sub }]);
-  }
+  // (no Guidance section: Troy 2026-12-03, "remove all guidance section of email export")
   return sections;
 }
 

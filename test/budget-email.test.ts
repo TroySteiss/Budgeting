@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { budgetEmail, budgetEmailItems, toEml, BUDGET_EMAIL_TO, BUDGET_EMAIL_CC, noiGrowthExTaxFee, expenseGrowthExTaxFee, spreadNetOfFee } from '../src/budget-email.js';
+import { budgetEmail, budgetEmailItems, toEml, BUDGET_EMAIL_TO, BUDGET_EMAIL_CC, noiGrowthExTaxFee, expenseGrowthExTaxFee } from '../src/budget-email.js';
 import type { SummaryCol } from '../shared/annual.js';
 
 const col = (o: Partial<SummaryCol>): SummaryCol => {
@@ -47,24 +47,9 @@ describe('budget summary email (Riley\'s template)', () => {
     expect(flat).toContain('6.12% RE tax and management fee adjusted');
     expect(flat).toContain('1.3% taxes and management fee adjusted');
   });
-  it('every guidance item gets a line; the spread is net of the management fee increase; a miss gets a yellow reason', () => {
-    const guide = { spreadMax: 0.005, items: [
-      { key: 'noicy', label: 'NOI vs current (2026) budget', value: '+10.1%', target: 'not lower', status: 'ok' as const },
-      { key: 'spread', label: 'Expense growth over income growth', value: '-91 bps', target: 'at most +50 bps', status: 'ok' as const },
-      { key: 'march', label: 'March rental income vs Oct actual', value: '+1.16%', target: '+1.50% or better', status: 'check' as const },
-      { key: 'ins', label: 'Insurance per unit', value: '$275.00', target: '$275 or less', status: 'ok' as const },
-    ] };
-    // (515,000 - 5,720 fee increase - 500,000) / 500,000 = 1.856%, less income growth 3.909% = -205 bps
-    expect(Math.round(spreadNetOfFee(bud, t12)! * 10000)).toBe(-205);
-    const secs = budgetEmailItems({ ...base, guide });
-    const g = secs[secs.length - 1][0] as { text: string; sub: string[] };
-    expect(g.text).toBe('Guidance');
-    expect(g.sub).toHaveLength(4);
-    expect(g.sub[0]).toBe('NOI vs current (2026) budget: +10.1% (guidance: not lower).');
-    expect(g.sub[1]).toBe('Expense growth over income growth, net of the management fee increase: -205 bps (guidance: at most +50 bps).');
-    expect(g.sub[2]).toBe('March rental income vs Oct actual: +1.16% (guidance: +1.50% or better) [[reason]].');
-    expect(budgetEmail({ ...base, guide }).html).toContain('<span style="background:yellow;mso-highlight:yellow">reason</span>');
-    expect(JSON.stringify(budgetEmailItems(base))).not.toContain('Guidance');   // no guidance on file: no section
+  it('no Guidance section (Troy 2026-12-03: "remove all guidance section of email export")', () => {
+    expect(JSON.stringify(budgetEmailItems(base))).not.toContain('Guidance');
+    expect(budgetEmail(base).html).not.toMatch(/guidance/i);
   });
   it('NOI sits in the top section with the return, its T12 growth in bold; Troy is copied', () => {
     const secs = budgetEmailItems(base);
