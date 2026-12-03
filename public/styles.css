@@ -837,6 +837,16 @@ table.ctreg tr.draft td { background: color-mix(in srgb, var(--accent) 8%, var(-
 
 /* Summary: condensed groups (Fixed, Maint) and their broken-out members */
 .sumtbl th.sgrph { cursor: pointer; white-space: nowrap; }
+/* the Summary's heat map and sortable headers (2026-12-03) */
+:root { --heat-hi: #e8590c; --heat-lo: #1c7ed6; }
+[data-theme="dark"] { --heat-hi: #ff8a3d; --heat-lo: #4dabf7; }
+.sumtbl tr.sumsorts th[data-sumsort] { cursor: pointer; }
+.sumtbl tr.sumsorts th[data-sumsort]:hover { color: var(--ink, inherit); text-decoration: underline; }
+.sumtbl .sumgrpbtn { display: inline-block; padding: 0 3px; border-radius: 3px; }
+.sumtbl .sumgrpbtn:hover { background: var(--hover); }
+table.sumtbl.heat tr.click td.gin, table.sumtbl.heat tr.click td.gout { background: transparent; }
+.heat-hi-key { color: var(--heat-hi); font-weight: 700; }
+.heat-lo-key { color: var(--heat-lo); font-weight: 700; }
 .sumtbl th.sgrph:hover { text-decoration: underline; }
 .sumtbl td.sgrp, .sumtbl th.sgrp { font-weight: 600; }
 .sumtbl td.sin, .sumtbl th.sin { font-size: 11px; opacity: .85; }
