@@ -1603,7 +1603,9 @@ function renderEditor(el) {
       // the file is held for the GL-by-GL review (Troy 2026-11-19): nothing applied yet
       if (ir.review) {
         S.irDec = null;
-        if (!ir.gls && !ir.capital) alert(`Nothing in "${f.name}" differs from what it was exported with (${ir.base}).`);
+        const sl = ir.smallList || [];
+        if (!ir.gls && !ir.capital && !sl.length) alert(`Nothing in "${f.name}" differs from what it was exported with (${ir.base}).`);
+        else if (sl.length) alert(`${sl.length} GL${sl.length === 1 ? '' : 's'} the workbook changed by $1,000 or less went in by default (a save point was taken first):\n${sl.slice(0, 15).map((x) => `${x.gl} ${x.name}: ${x.change > 0 ? '+' : ''}${money(x.change)}${x.note ? ' + note' : ''}`).join('\n')}${sl.length > 15 ? `\n… and ${sl.length - 15} more` : ''}\n\n${ir.gls ? `${ir.gls} GL${ir.gls === 1 ? '' : 's'} changed by more than $1,000 ${ir.gls === 1 ? 'is' : 'are'} held for review.` : 'Nothing over $1,000 to review.'}`);
         render();
         e.target.value = '';
         return;
@@ -3442,8 +3444,8 @@ function openImportDrafts() {
     dlg.querySelector('#impd-n').textContent = `Reading ${fs.length} file${fs.length === 1 ? '' : 's'}…`;
     let r;
     try { r = await send(null, true); } catch (e) { dlg.querySelector('#impd-err').textContent = e.message; dlg.querySelector('#impd-n').textContent = ''; return; }
-    const what = (p) => !p ? '' : !p.gls && !p.capital ? '<span class="muted">nothing differs from the export</span>'
-      : `${p.gls} GL${p.gls === 1 ? '' : 's'} · ${p.cells} month${p.cells === 1 ? '' : 's'}${p.notes ? ` · ${p.notes} note${p.notes === 1 ? '' : 's'}` : ''}${p.capital ? ` · capital ${money(p.capital.from)} → ${money(p.capital.to)}` : ''}
+    const what = (p) => !p ? '' : !p.gls && !p.capital && !p.small ? '<span class="muted">nothing differs from the export</span>'
+      : `${p.gls} GL${p.gls === 1 ? '' : 's'} to review · ${p.cells} month${p.cells === 1 ? '' : 's'}${p.notes ? ` · ${p.notes} note${p.notes === 1 ? '' : 's'}` : ''}${p.capital ? ` · capital ${money(p.capital.from)} → ${money(p.capital.to)}` : ''}${p.small ? ` · ${p.small} GL${p.small === 1 ? '' : 's'} of $1,000 or less go in by default` : ''}
          <div class="muted" style="font-size:11px">compared with ${esc(p.base)}${p.waiting ? ` · ${p.waiting} GL${p.waiting === 1 ? '' : 's'} already waiting there (the same GLs are replaced)` : ''}</div>`;
     const rows = r.items.map((x) => `<tr data-k="${esc(x.key)}">
         <td><input type="checkbox" data-ik="${esc(x.key)}" ${x.error || !x.match ? '' : 'checked'} ${x.error ? 'disabled' : ''}></td>
@@ -3451,7 +3453,7 @@ function openImportDrafts() {
         <td>${x.error ? '' : `<select data-to="${esc(x.key)}"><option value="0">— pick a budget —</option>${x.options.map((o) => `<option value="${o.id}" ${o.id === x.match ? 'selected' : ''}>${esc(o.code)} ${o.year} ${o.type === 'annual' ? 'annual' : 'acquisition'}${o.label ? ` · ${esc(o.label)}` : ''}</option>`).join('')}</select>`}</td>
         <td>${x.error ? `<span class="gout">${esc(x.error)}</span>` : `${x.warn ? `<div class="gout" style="font-size:11.5px">${esc(x.warn)}</div>` : ''}<span data-what="${esc(x.key)}">${what(x.preview)}</span>`}</td></tr>`).join('');
     dlg.innerHTML = `<h2>Import edited Budget Drafts</h2>
-      <p class="muted" style="font-size:12px; margin:0 0 8px">Check which budget each workbook goes to. The ticked ones are held on that budget's import review, where you accept, flag or deny each GL. Nothing changes on a budget before that.</p>
+      <p class="muted" style="font-size:12px; margin:0 0 8px">Check which budget each workbook goes to. The ticked ones are held on that budget's import review, where you accept, flag or deny each GL the workbook changed by more than $1,000; changes of $1,000 or less go in by default (a save point first).</p>
       <div style="max-height:56vh; overflow:auto"><table class="rftbl"><tr><th></th><th>Workbook</th><th>Goes to</th><th>What it changed</th></tr>${rows}${skippedHtml(r)}</table></div>
       ${foot('<button class="btn sub" id="impd-back">Pick other files</button> <button class="btn sub" id="impd-x">Cancel</button> <button class="btn" id="impd-go">Hold for review</button>')}`;
     const keyed = (k) => r.items.find((x) => x.key === k);
@@ -3487,7 +3489,7 @@ function openImportDrafts() {
     const rows = r.items.map((x) => `<tr>
         <td>${where(x)}</td>
         <td>${x.held ? `<b>${esc((x.options.find((o) => o.id === x.budgetId) || {}).code || '')} ${(x.options.find((o) => o.id === x.budgetId) || {}).year || ''}</b>` : ''}</td>
-        <td>${x.error ? `<span class="gout">${esc(x.error)}</span>` : x.held ? (x.held.gls || x.held.capital ? `${x.held.gls} GL${x.held.gls === 1 ? '' : 's'} · ${x.held.cells} month${x.held.cells === 1 ? '' : 's'}${x.held.capital ? ' · capital' : ''} <span class="muted">(${x.held.held} waiting in all)</span>` : '<span class="muted">nothing differs from the export</span>') : '<span class="muted">left out</span>'}</td>
+        <td>${x.error ? `<span class="gout">${esc(x.error)}</span>` : x.held ? (x.held.gls || x.held.capital || x.held.small ? `${x.held.gls} GL${x.held.gls === 1 ? '' : 's'} · ${x.held.cells} month${x.held.cells === 1 ? '' : 's'}${x.held.capital ? ' · capital' : ''} <span class="muted">(${x.held.held} waiting in all)</span>${x.held.small ? `<div class="muted" style="font-size:11px">${x.held.small} GL${x.held.small === 1 ? '' : 's'} of $1,000 or less went in by default</div>` : ''}` : '<span class="muted">nothing differs from the export</span>') : '<span class="muted">left out</span>'}</td>
         <td>${x.held && (x.held.held || x.held.capital) ? `<button class="btn sm" data-openb="${x.budgetId}">Review →</button>` : ''}</td></tr>`).join('');
     dlg.innerHTML = `<h2>Held for review</h2>
       <p class="muted" style="font-size:12px; margin:0 0 8px">${held.length} workbook${held.length === 1 ? '' : 's'} held. Open each budget to accept, flag or deny its GLs (the dashboard shows "GLs to review" on each one until it is done).</p>
@@ -3996,7 +3998,7 @@ function importReviewHtml(bv) {
       ${noteCell}
       <td>${r.t12Year == null ? '<span class="muted">—</span>' : money(r.t12Year)}</td>
       <td>${money(r.modelYear || 0)}</td>
-      <td class="${r.typed && r.typed.length ? 'irchg' : ''}" data-iryr="${esc(r.gl)}"><b>${money(r.fileYear || 0)}</b></td>
+      <td class="${r.typed && r.typed.length ? 'irchg' : ''} ircell" data-iryr="${esc(r.gl)}"><input class="irin irsum" data-irsum="${esc(r.gl)}" inputmode="decimal" value="${money(r.fileYear || 0)}" title="Type a new total for the year, or a % such as 5% (every month up 5%) — spread over the months in the same shape"></td>
       <td class="${d < 0 ? 'neg' : ''}" data-irdelta="${esc(r.gl)}">${d === '' || Math.abs(d) < 1 ? '<span class="muted">—</span>' : money(d)}</td>
       ${months}
       <td>${seg(r.gl)}</td></tr>${drop}`;
@@ -4049,7 +4051,10 @@ function importReviewHtml(bv) {
         ${ir.months.map((m) => `<th>${esc(m)}</th>`).join('')}<th>Decision</th></tr>
       ${grouped}${capRow}
     </table></div>
-    <p class="muted" style="font-size:11.5px; margin:6px 0 0"><span class="irchg-key">Red</span> = changed in the Excel file (vs what it was exported with); hover a month for the model and T12. Accepted months come in as typed cells (bold in the grid); the line keeps its formula elsewhere. A save point is taken before anything is applied. Flagged or undecided GLs stay here, not applied. On a flagged GL, type over any month to adjust it before you accept (<span class="iredit-key">blue</span> = your number; typing the model's number back takes that month out of the change). The shaded rows are the budget's own subtotals over every line, now and with every listed change in: Total income, Total expenses and NOI always, any other subtotal where the import moves it.</p>
+    <p class="muted" style="font-size:11.5px; margin:6px 0 0">Listed: each GL the Excel file changed by more than $${money(ir.min || 1000)} over the year (vs what it was exported with). <span class="irchg-key">Red</span> = a month the file changed; every other month shows the budget as it is now. Hover a month for the model and T12. Type a new total in Revised (Excel), or a % such as 5%, and it spreads over the months in the same shape.${(() => {
+      const sm = ir.smallApplied || [];
+      return sm.length ? ` <b>${sm.length} GL${sm.length === 1 ? '' : 's'} changed by $${money(ir.min || 1000)} or less went in by default</b> (a save point was taken first; each shows the IMPORT chip in the grid). <span class="link" title="${esc(sm.map((x) => `${x.gl} ${x.name}: ${x.change > 0 ? '+' : ''}${money(x.change)}${x.note ? ' + note' : ''}`).join(String.fromCharCode(10)))}">Hover for the list</span>.` : '';
+    })()} Accepted months come in as typed cells (bold in the grid); the line keeps its formula elsewhere. A save point is taken before anything is applied. Flagged or undecided GLs stay here, not applied. On a flagged GL, type over any month to adjust it before you accept (<span class="iredit-key">blue</span> = your number; typing the model's number back takes that month out of the change). The shaded rows are the budget's own subtotals over every line, now and with every listed change in: Total income, Total expenses and NOI always, any other subtotal where the import moves it.</p>
   </div>`;
 }
 function wireImportReview(el, b) {
@@ -4073,7 +4078,7 @@ function wireImportReview(el, b) {
   }));
   el.querySelectorAll('[data-ircap]').forEach((x) => x.addEventListener('click', () => { S.irDec.cap = x.dataset.ircap; render(); }));
   // flagged GLs: a typed month is saved to the held review straight away (saves run one after another)
-  const ins = [...el.querySelectorAll('input.irin')];
+  const ins = [...el.querySelectorAll('input.irin:not(.irsum)')];
   ins.forEach((x, k) => {
     x.addEventListener('focus', () => x.select());
     x.addEventListener('keydown', (e) => {
@@ -4098,13 +4103,31 @@ function wireImportReview(el, b) {
       const td = x.parentElement;
       td.className = `${r.typed.includes(i) ? 'irchg' : 'muted'}${r.edited.includes(i) ? ' iredit' : ''} ircell`;
       const yr = el.querySelector(`[data-iryr="${CSS.escape(gl)}"]`);
-      if (yr) { yr.className = r.typed.length ? 'irchg' : ''; yr.innerHTML = `<b>${money(r.fileYear)}</b>`; }
+      if (yr) { yr.className = `${r.typed.length ? 'irchg' : ''} ircell`; const ti = yr.querySelector('input'); if (ti) ti.value = money(r.fileYear); }
       const dl = el.querySelector(`[data-irdelta="${CSS.escape(gl)}"]`);
       if (dl) { const d = r.fileYear - (r.modelYear || 0); dl.className = d < 0 ? 'neg' : ''; dl.innerHTML = Math.abs(d) < 1 ? '<span class="muted">—</span>' : money(d); }
       { const tc = irTotalsCalc(S.bv, ir); el.querySelectorAll('tr[data-irtot]').forEach((tr) => { const a = (S.state.coa || []).find((x) => x.code === tr.dataset.irtot); if (a) tr.innerHTML = irTotCells(a, tc); }); }
       S.irSaving = (S.irSaving || Promise.resolve()).then(() => PUT(`/budgets/${b.id}/import-review/cell`, { gl, i, value: v }))
         .then((got) => { if (got && got.gl === gl) { r.months = got.months; r.typed = got.typed; r.edited = got.edited; if (got.fileMonths) r.fileMonths = got.fileMonths; else delete r.fileMonths; } })
         .catch((e) => { alert(`Could not save ${gl} ${ir.months[i]}: ${e.message}`); });
+    });
+  });
+  // a GL's total (or a %): spread over its months in the same shape, on the server (Troy 2026-12-03)
+  el.querySelectorAll('input[data-irsum]').forEach((x) => {
+    x.addEventListener('focus', () => x.select());
+    x.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); x.blur(); } if (e.key === 'Escape') { x.value = x.defaultValue; x.blur(); } });
+    x.addEventListener('change', async () => {
+      const gl = x.dataset.irsum, raw = String(x.value).trim();
+      const pm = raw.match(/^([+-]?\d+(?:\.\d+)?)\s*%$/);
+      const body = { gl };
+      if (pm) body.pct = Number(pm[1]) / 100;
+      else {
+        const t = Number(raw.replace(/[$,\s]/g, '').replace(/^\((.*)\)$/, '-$1'));
+        if (raw === '' || !Number.isFinite(t)) { alert(`"${raw}" is not a total or a % (e.g. 12,000 or 5%)`); x.value = x.defaultValue; return; }
+        body.total = t;
+      }
+      try { if (S.irSaving) await S.irSaving; S.bv = await PUT(`/budgets/${b.id}/import-review/row`, body); render(); }
+      catch (e) { alert(`Could not set ${gl}: ${e.message}`); x.value = x.defaultValue; }
     });
   });
   const ap = el.querySelector('#ir-apply');
@@ -4218,7 +4241,7 @@ function t12ReviewHtml(bv) {
       <div><b>T12 review</b> <span class="badge">${own.length} line${own.length === 1 ? '' : 's'}${flagged ? ` · ${flagged} flagged` : ''}</span>
         <span class="muted" style="font-size:11.5px"> · ${esc(tr.label || '')} · lines built on the T12 to ${esc(fromL)}; the budget shows the T12 to ${esc(toL)} · ${tr.by ? `${esc(tr.by)}, ` : ''}${new Date(tr.at).toLocaleString()}</span></div>
       <div class="row" style="gap:6px; align-items:center">
-        <button class="btn sub sm" data-trall="accept">All on new T12</button><button class="btn sub sm" data-trall="flag">Flag all</button><button class="btn sub sm" data-trall="deny">All on prior T12</button>
+        <button class="btn sub sm" id="tr-allnew" title="Put every line on the new T12 — the listed ones, the small ones left on the prior T12, all of it (a save point first). Hard codes, flat fees and corporate rates keep their numbers">All on new T12</button><button class="btn sub sm" data-trall="flag">Flag all</button><button class="btn sub sm" data-trall="deny">All on prior T12</button>
         <button class="btn sub sm" id="tr-openall" title="Open or close every line's dropdown">${S.trOpen.size ? 'Close all ▾' : 'Open all ▸'}</button>
         <button class="btn sub sm" id="tr-refresh" title="Work the lines out again against the budget as it is now (flags and denials kept)">Refresh</button>
         <button class="btn sub sm" id="tr-away" title="Put the review away: every line stays on the T12 it has (bring it back from Data sources → T12 ends)">Put away</button>
@@ -4258,6 +4281,10 @@ function wireT12Review(el, b) {
   { const x = el.querySelector('#tr-refresh'); if (x) x.addEventListener('click', () => go(() => POST(`/budgets/${b.id}/t12-review/build`, {}))); }
   el.querySelectorAll('[data-trtog]').forEach((x) => x.addEventListener('click', () => { const g = x.dataset.trtog; if (S.trOpen.has(g)) S.trOpen.delete(g); else S.trOpen.add(g); render(); }));
   { const x = el.querySelector('#tr-openall'); if (x) x.addEventListener('click', () => { if (S.trOpen.size) S.trOpen.clear(); else for (const r of tr.rows) S.trOpen.add(r.gl); render(); }); }
+  { const x = el.querySelector('#tr-allnew'); if (x) x.addEventListener('click', () => {
+    if (!confirm(`Put EVERY line on the T12 to ${ymLabel(tr.to)}?\n\nListed or not — lines left on the prior T12 included. Hard codes, flat fees and corporate rates keep their numbers. A save point is taken first; the T12 review closes.`)) return;
+    go(() => POST(`/budgets/${b.id}/t12-review/all-new`, {}));
+  }); }
   { const x = el.querySelector('#tr-away'); if (x) x.addEventListener('click', () => { if (confirm('Put the T12 review away? Every line stays on the T12 it has; you can bring it back from Data sources → T12 ends.')) go(() => api(`/budgets/${b.id}/t12-review`, { method: 'DELETE' })); }); }
   { const x = el.querySelector('#tr-apply'); if (x) x.addEventListener('click', () => {
     const d = Object.fromEntries(Object.entries(S.trDec.d).filter(([, v]) => v));

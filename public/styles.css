@@ -666,6 +666,7 @@ table.t12tbl td.tfol { color: var(--muted, #777); font-weight: 600; }
 :root[data-theme="dark"] table.t12tbl td.tchg, :root[data-theme="dark"] .tchg-key, :root[data-theme="dark"] .t12wait { color: #5fd0d0; }
 /* flagged GLs: month boxes (Troy 2026-11-24); blue = a number typed here */
 table.irtbl td.ircell { padding: 1px 2px; }
+table.irtbl input.irin.irsum { width: 92px; font-weight: 700; }
 table.irtbl input.irin { width: 66px; box-sizing: border-box; text-align: right; font: inherit; color: inherit; background: transparent; border: 1px solid var(--line); border-radius: 3px; padding: 2px 4px; }
 table.irtbl input.irin:focus { outline: 2px solid var(--accent); outline-offset: -1px; background: var(--panel); color: var(--ink); }
 table.irtbl td.iredit, table.irtbl td.iredit input.irin, .iredit-key { color: #1f6feb; font-weight: 600; }

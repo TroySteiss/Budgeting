@@ -1655,6 +1655,25 @@ export function draftChangedMonths(file: number[], exported: number[] | undefine
   }
   return out;
 }
+/** A year scaled to a new total in the same shape (Troy 2026-12-03: "change the total of any GL, and apply it by month
+    maintaining the same shape. For ex, 5% example increases all months by 5%"): every open month times one factor —
+    1 + `pct` (0.05 = +5%), or the factor that brings the year to `total`; closed months stay as they are. Open months
+    with nothing in them take the change evenly. Cents; the rounding goes on the largest open month so the year lands
+    on the total. Pure. */
+export function scaleKeepShape(months: number[], closed: Set<number>, to: { total?: number; pct?: number }): number[] {
+  const m = Array.from({ length: 12 }, (_, i) => Number(months[i]) || 0);
+  const open = m.map((_, i) => i).filter((i) => !closed.has(i));
+  if (!open.length) return m;
+  const fixed = m.reduce((a, v, i) => a + (closed.has(i) ? v : 0), 0);
+  const openSum = open.reduce((a, i) => a + m[i], 0);
+  const want = to.pct != null ? openSum * (1 + to.pct) : Number(to.total) - fixed;
+  const out = [...m];
+  if (Math.abs(openSum) < 0.005) open.forEach((i) => { out[i] = r2(want / open.length); });
+  else { const f = want / openSum; open.forEach((i) => { out[i] = r2(m[i] * f); }); }
+  const diff = r2(want - open.reduce((a, i) => a + out[i], 0));
+  if (diff) { const big = open.reduce((b, i) => (Math.abs(out[i]) > Math.abs(out[b]) ? i : b), open[0]); out[big] = r2(out[big] + diff); }
+  return out;
+}
 /** A held review row's months that still change the budget as it stands now (the budget can have moved since it was held). */
 export function stillChanging(typed: number[], file: number[], now: number[] | undefined | null): number[] {
   return typed.filter((i) => Math.abs((Number(file[i]) || 0) - (Number(now?.[i]) || 0)) >= 0.01);

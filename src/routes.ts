@@ -24,7 +24,7 @@ import {
   calendarSlice, monthLabels, applyRounding, zero12, r2, sum, rollup, rotate12, CURVES, WAGE_GLS, type Lease, type SellerUtilRow,
   actualizeFromComparison, applyActuals, injectPreStartActuals, ownershipIndexOf, actualKey, parseActualKey, type ActualizedMonth,
   calYearOf, calMonthOf,
- companionNoiOf, recalcReview, draftChangedMonths, stillChanging,
+ companionNoiOf, recalcReview, draftChangedMonths, stillChanging, scaleKeepShape,
 } from '../shared/domain.js';
 
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 50 * 1024 * 1024 } });
@@ -2530,6 +2530,34 @@ router.post('/budgets/:id/t12-gl', h(async (req, res) => {
   view.t12GlResult = { gl: r.gls[0], gls: r.gls, basis: req.body?.basis, changed: r.changed.length, alsoMoved: r.alsoMoved.map((g) => ({ gl: g, name: r.lb.coaMap.get(g)?.name || '' })) };
   res.json(view);
 }));
+/* EVERY LINE ON THE NEW T12 (Troy 2026-12-03: "setting all to New T12 should SET ALL to new T12, not just flagged items"):
+   the review's All on new T12 puts the whole budget on the T12 shown — the listed lines, the small ones left on the prior
+   T12, everything held back — as the T12 end picker does (t12CalcThrough, t12GlThrough, t12GlPrior and the review let
+   go), a save point first. Hard codes, flat fees and corporate rates keep their numbers as in any rebuild. */
+export async function t12AllNew(id: number, user: string): Promise<{ error: string; status: number } | { to: string | null; moved: string[] }> {
+  const lb = await loadBudget(id);
+  if (!lb) return { error: 'Not found', status: 404 };
+  if (!lb.calc) return { error: 'Every line is already built on the T12 shown', status: 400 };
+  await captureSnapshot(lb, `Before every line on the T12 to ${lb.t12Basis?.used || ''}`, user);
+  const inputs: any = { ...lb.budget.inputs };
+  for (const k of ['t12CalcThrough', 't12GlThrough', 't12GlPrior', 't12Review']) delete inputs[k];
+  await query('update budgets set inputs=$2, updated_at=now() where id=$1', [id, JSON.stringify(inputs)]);
+  const lb2 = (await loadBudget(id))!;
+  const built = buildLines(lb2, lb2.budget.inputs, lb2.lines).lines;
+  const was = new Map(lb.lines.map((l) => [l.gl_code, l.months.map((v) => Number(v) || 0)]));
+  const moved = built.filter((l) => l.months.some((v, i) => Math.abs((Number(v) || 0) - ((was.get(l.gl_code) || [])[i] || 0)) >= 0.5)).map((l) => l.gl_code);
+  await saveLines(id, built, true);
+  logChange(user, 'T12 review: every line on the new T12', { from: lb.calc.through, to: lb.t12Basis?.used, moved }, id);
+  return { to: lb.t12Basis?.used || null, moved };
+}
+router.post('/budgets/:id/t12-review/all-new', h(async (req, res) => {
+  const id = Number(req.params.id);
+  const r = await t12AllNew(id, req.session.username || '');
+  if ('error' in r) return res.status(r.status).json({ error: r.error });
+  const view: any = budgetView((await loadBudget(id))!);
+  view.t12AllResult = { to: r.to, moved: r.moved.length };
+  res.json(view);
+}));
 // put the review away: the lines stay on the T12 they have (rebuild it from the T12 line in Data sources)
 router.delete('/budgets/:id/t12-review', h(async (req, res) => {
   const id = Number(req.params.id);
@@ -4452,8 +4480,30 @@ router.get('/export/portfolio.xlsx', h(async (req, res) => {
    within those boxes for the GL in each month before accepting/applying the changes to the budget"): a month typed in
    the review replaces the file's number for that month (`edited`, the file's own months kept in `fileMonths`). A month
    typed back to what the model has drops out of the change; any other month joins it. Accept applies the edited row. */
-type ImportReviewRow = { gl: string; months: number[]; typed: number[]; note: string | null; status: 'pending' | 'flagged'; file?: string; edited?: number[]; fileMonths?: number[] };
-interface ImportReview { file: string; at: string; by: string; base: string; capital: { from: number; to: number } | null; rows: ImportReviewRow[] }
+/* ONLY WHAT THE WORKBOOK CHANGED, OVER $1,000 (Troy 2026-12-03: "It is adding additional items to the review that WEREN'T
+   changed in the workbook … I want the items the excel file saw changed, so long as those items are over a threshold";
+   threshold $1,000, "Apply by default" for the rest). Each GL's change is the workbook's own: the file minus what it was
+   exported with, over the months that change the budget (`change`). A GL over IMPORT_REVIEW_MIN either way is held for
+   review; the rest go in straight away as an accepted GL would (typed cells, the IMPORT chip, its note — a save point
+   first) and are listed under the review (`smallApplied`). A line the tool figures from other lines (the fee on income, a
+   % of GPR) whose months are still the workbook's own formulas on its own rate moved only because what it reads moved:
+   not a change (followsInWorkbook). The review shows each held GL with the budget's months as they are now, the
+   workbook's number only in the months it changed, so a line changed in the tool since never reads as going back. */
+export const IMPORT_REVIEW_MIN = 1000;
+type ImportReviewRow = { gl: string; months: number[]; typed: number[]; note: string | null; status: 'pending' | 'flagged'; file?: string; edited?: number[]; fileMonths?: number[]; change?: number };
+type ImportSmall = { gl: string; change: number; cells: number; note: boolean; file?: string };
+interface ImportReview { file: string; at: string; by: string; base: string; capital: { from: number; to: number } | null; rows: ImportReviewRow[]; smallApplied?: ImportSmall[] }
+/** A line the tool works out from other lines (the management fee on income, a % of GPR) whose changed months are still
+    the workbook's formulas, on the same rate the line has: moved by the lines it reads, not changed in the workbook. */
+function followsInWorkbook(l: BudgetLine | undefined, gl: string, typed: number[], parsed: ReviewDraft, lb: LoadedBudget): boolean {
+  const d: any = l?.driver || {};
+  if (!l || l.override || (d.method !== 'mgmtPct' && d.method !== 'pctGpr')) return false;
+  if (!typed.every((i) => parsed.glFormula?.[gl]?.[i])) return false;
+  const typedPct = (lb.budget.inputs as any)?.pctGpr?.[gl];
+  const rate = d.method === 'pctGpr' && typedPct != null ? Number(typedPct) : Number(d.pct);
+  const f = parsed.glFactor?.[gl];
+  return f != null && Number.isFinite(rate) && Math.abs(f - rate) < 1e-6;
+}
 
 /** Budget-year month indexes (0-11) closed to actuals. */
 function closedMonthIdx(lb: LoadedBudget): Set<number> {
@@ -4491,7 +4541,9 @@ async function draftChanges(lb: LoadedBudget, parsed: ReviewDraft, filename: str
     if (!a || a.kind !== 'detail') continue;
     const typed = draftChangedMonths(m, base[gl], nowBy.get(gl), actIdx);
     if (!typed.length) continue;
-    out.set(gl, { gl, months: m.map((v) => r2(Number(v) || 0)), typed, note: null, status: 'pending' });
+    if (followsInWorkbook(byGl.get(gl), gl, typed, parsed, lb)) continue;
+    const change = r2(typed.reduce((a2, i) => a2 + (Number(m[i]) || 0) - (Number(base![gl]?.[i]) || 0), 0));
+    out.set(gl, { gl, months: m.map((v) => r2(Number(v) || 0)), typed, note: null, status: 'pending', change });
   }
   /* RMs' NOTES COME BACK (Troy 2026-11-18): a note typed in the Budget sheet's "Notes for Budget Upload" column replaces the
      line's note when it differs from what the file was exported with (its Formulas sheet; an older export: the line's
@@ -4505,7 +4557,7 @@ async function draftChanges(lb: LoadedBudget, parsed: ReviewDraft, filename: str
     const was = parsed.exportedNotes ? String(parsed.exportedNotes[gl] || '').trim() : cur;
     if (txt === was || txt === cur) continue;
     if (!byGl.get(gl) && !txt) continue;
-    const r = out.get(gl) || { gl, months: (parsed.glMonths[gl] || []).map((v) => r2(Number(v) || 0)), typed: [], note: null, status: 'pending' as const };
+    const r = out.get(gl) || { gl, months: (parsed.glMonths[gl] || []).map((v) => r2(Number(v) || 0)), typed: [], note: null, status: 'pending' as const, change: 0 };
     r.note = txt;
     out.set(gl, r);
   }
@@ -4558,7 +4610,7 @@ function liveReviewRows(rows: ImportReviewRow[], lines: BudgetLine[]): ImportRev
     .filter((r) => r.typed.length || r.note != null);
 }
 /** The held import review, GL by GL, for the editor card: the file's months and year, the current model's, the T12's. */
-function importReviewView(lb: LoadedBudget, lines?: BudgetLine[]) {
+export function importReviewView(lb: LoadedBudget, lines?: BudgetLine[]) {
   const ir = lb.budget.inputs?.importReview as ImportReview | undefined;
   if (!ir || (!ir.rows?.length && !ir.capital)) return null;
   const effLines = lines || effectiveLines(lb);
@@ -4571,10 +4623,13 @@ function importReviewView(lb: LoadedBudget, lines?: BudgetLine[]) {
     const a = lb.coaMap.get(r.gl);
     const model = eff.get(r.gl)?.months || zero12();
     const t12 = lb.annual && lb.actualCal?.[r.gl] ? rotate12(lb.actualCal[r.gl], start) : null;
-    return { ...r, name: a?.name || '', section: a?.section || '', order: a?.display_order ?? 0, model, t12,
-      fileYear: yr(r.months), modelYear: yr(model), t12Year: yr(t12), curNote: eff.get(r.gl)?.note || lb.lines.find((l) => l.gl_code === r.gl)?.note || '' };
+    // the workbook's number only where it changed the month; every other month as the budget has it now
+    const months = model.map((v, i) => (r.typed.includes(i) ? Number(r.months[i]) || 0 : Number(v) || 0));
+    return { ...r, months, name: a?.name || '', section: a?.section || '', order: a?.display_order ?? 0, model, t12,
+      fileYear: yr(months), modelYear: yr(model), t12Year: yr(t12), curNote: eff.get(r.gl)?.note || lb.lines.find((l) => l.gl_code === r.gl)?.note || '' };
   }).sort((x, y) => (x.order || 0) - (y.order || 0));
-  return { file: ir.file, at: ir.at, by: ir.by, base: ir.base, capital: ir.capital, rows, months: monthLabels(lb.budget.year, start), closed: [...closedMonthIdx(lb)].sort((a, b) => a - b) };
+  const smallApplied = (ir.smallApplied || []).map((x) => ({ ...x, name: lb.coaMap.get(x.gl)?.name || '' }));
+  return { file: ir.file, at: ir.at, by: ir.by, base: ir.base, capital: ir.capital, rows, smallApplied, min: IMPORT_REVIEW_MIN, months: monthLabels(lb.budget.year, start), closed: [...closedMonthIdx(lb)].sort((a, b) => a - b) };
 }
 
 // step 1: read the file into a held review (nothing applied)
@@ -4593,19 +4648,35 @@ router.post('/budgets/:id/import-draft', upload.single('file'), h(async (req, re
 }));
 /** Hold one site's draft on its budget for the GL-by-GL review (nothing applied). A new file's GLs replace the same GLs
     still held from an earlier import; the others stay held. */
-async function holdDraft(lb: LoadedBudget, parsed: ReviewDraft, filename: string, user: string) {
+export async function holdDraft(lb: LoadedBudget, parsed: ReviewDraft, filename: string, user: string) {
   const d = await draftChanges(lb, parsed, filename);
-  const prev = lb.budget.inputs?.importReview as ImportReview | undefined;
-  const fresh = new Set(d.rows.map((r) => r.gl));
-  const kept = liveReviewRows((prev?.rows || []).filter((r) => !fresh.has(r.gl)), effectiveLines(lb)).map((r) => ({ ...r, file: r.file || prev!.file }));
   const file = filename.slice(0, 120);
+  const big = d.rows.filter((r) => Math.abs(r.change || 0) > IMPORT_REVIEW_MIN);
+  const small = d.rows.filter((r) => Math.abs(r.change || 0) <= IMPORT_REVIEW_MIN);
+  // the workbook's changes of $1,000 or less go in now, as accepted GLs (a save point first)
+  let smallCells = 0;
+  if (small.length) {
+    await captureSnapshot(lb, `before import small changes ${file.slice(0, 30)}`, user);
+    const ap = applyDraftRows(lb, small.map((r) => ({ ...r, file })), { file, by: user });
+    smallCells = ap.cells;
+    await saveLines(lb.budget.id, buildLines(lb, lb.budget.inputs, lb.lines).lines, true);
+    logChange(user, 'import draft workbook: small changes applied', { id: lb.budget.id, file: filename, gls: small.map((r) => r.gl), cells: ap.cells, notes: ap.notes.length });
+  }
+  const lb2 = small.length ? (await loadBudget(lb.budget.id))! : lb;
+  const prev = lb2.budget.inputs?.importReview as ImportReview | undefined;
+  const fresh = new Set(d.rows.map((r) => r.gl));
+  const kept = liveReviewRows((prev?.rows || []).filter((r) => !fresh.has(r.gl)), effectiveLines(lb2)).map((r) => ({ ...r, file: r.file || prev!.file }));
+  const smallApplied: ImportSmall[] = [...small.map((r) => ({ gl: r.gl, change: r.change || 0, cells: r.typed.length, note: r.note != null, file })),
+    ...(prev?.smallApplied || []).filter((x) => !fresh.has(x.gl))];
   const review: ImportReview = { file, at: new Date().toISOString(), by: user, base: d.base,
-    capital: d.capital || prev?.capital || null, rows: [...d.rows.map((r) => ({ ...r, file })), ...kept] };
-  const inputs: BudgetInputs = { ...lb.budget.inputs, importReview: review } as any;
+    capital: d.capital || prev?.capital || null, rows: [...big.map((r) => ({ ...r, file })), ...kept], smallApplied };
+  const inputs: BudgetInputs = { ...lb2.budget.inputs, importReview: review } as any;
+  if (!review.rows.length && !review.capital) delete (inputs as any).importReview;
   await query('update budgets set inputs=$2, updated_at=now() where id=$1', [lb.budget.id, JSON.stringify(inputs)]);
-  const cells = d.rows.reduce((a, r) => a + r.typed.length, 0);
-  logChange(user, 'import draft workbook (review)', { id: lb.budget.id, file: filename, gls: d.rows.length, cells, base: d.base, capital: !!d.capital });
-  return { gls: d.rows.length, cells, notes: d.rows.filter((r) => r.note != null).length, capital: !!d.capital, base: d.base, held: review.rows.length };
+  const cells = big.reduce((a, r) => a + r.typed.length, 0);
+  logChange(user, 'import draft workbook (review)', { id: lb.budget.id, file: filename, gls: big.length, cells, small: small.length, base: d.base, capital: !!d.capital });
+  return { gls: big.length, cells, notes: big.filter((r) => r.note != null).length, capital: !!d.capital, base: d.base, held: review.rows.length,
+    small: small.length, smallCells, smallList: small.map((r) => ({ gl: r.gl, name: lb.coaMap.get(r.gl)?.name || '', change: r.change || 0, note: r.note != null })) };
 }
 
 /* SEVERAL DRAFTS AT ONCE (Troy 2026-11-30: "a way to drop in / import multiple budgets at the same time … like draft
@@ -4666,7 +4737,8 @@ router.post('/import-drafts', upload.array('files', 60), h(async (req, res) => {
         else if (code && String(lb.budget.property_code).toLowerCase() !== code) row.error = `Draft is for ${code.toUpperCase()}, that budget is ${String(lb.budget.property_code).toUpperCase()}`;
         else if (dryRun) {
           const d = await draftChanges(lb, s.draft, bk.file.split('›').pop()!.trim());
-          row.preview = { gls: d.rows.length, cells: d.rows.reduce((a, r) => a + r.typed.length, 0), notes: d.rows.filter((r) => r.note != null).length, capital: d.capital, base: d.base,
+          const big = d.rows.filter((r) => Math.abs(r.change || 0) > IMPORT_REVIEW_MIN);
+          row.preview = { gls: big.length, cells: big.reduce((a, r) => a + r.typed.length, 0), notes: big.filter((r) => r.note != null).length, small: d.rows.length - big.length, capital: d.capital, base: d.base,
             waiting: ((lb.budget.inputs?.importReview as ImportReview | undefined)?.rows || []).length };
         } else {
           row.held = await holdDraft(lb, s.draft, bk.file.split('›').pop()!.trim(), user);
@@ -4693,6 +4765,47 @@ router.get('/budgets/:id/changes', requireAdmin, h(async (req, res) => {
   res.json({ entries: rows.slice(0, limit), more: rows.length > limit });
 }));
 
+/** One month of a held row set in the review: a month typed back to the model's number drops out of the change; one
+    that differs from the file's number is the user's own (edited, the file's months kept in fileMonths). */
+function setReviewMonth(row: ImportReviewRow, i: number, value: number, model: number) {
+  if (!row.fileMonths) row.fileMonths = [...row.months];
+  row.months = [...row.months];
+  row.months[i] = value;
+  const typed = new Set(row.typed);
+  if (Math.abs(value - model) < 0.5) typed.delete(i); else typed.add(i);
+  row.typed = [...typed].sort((a, b) => a - b);
+  const edited = new Set(row.edited || []);
+  if (Math.abs(value - (Number(row.fileMonths[i]) || 0)) < 0.5) edited.delete(i); else edited.add(i);
+  row.edited = [...edited].sort((a, b) => a - b);
+  if (!row.edited.length) delete row.fileMonths;
+}
+/* A GL'S TOTAL IN THE REVIEW (Troy 2026-12-03: "Within a review, allow for me to change the total of any GL, and apply it
+   by month maintaining the same shape. For ex, 5% example increases all months by 5%"). body { gl, total } or { gl, pct }
+   (0.05 = +5%): the row's months as the review shows them (the file's where it changed them, the budget's elsewhere)
+   scaled to the new total in the same shape (scaleKeepShape; closed months stay). Each month then reads as set in the
+   review, and Accept applies them. Returns the budget view. */
+router.put('/budgets/:id/import-review/row', h(async (req, res) => {
+  const lb = await loadBudget(Number(req.params.id));
+  if (!lb) return res.status(404).json({ error: 'Not found' });
+  const ir = lb.budget.inputs?.importReview as ImportReview | undefined;
+  if (!ir) return res.status(400).json({ error: 'No import waiting for review on this budget' });
+  const gl = String(req.body?.gl || '');
+  const row = ir.rows.find((r) => r.gl === gl);
+  if (!row) return res.status(404).json({ error: `GL ${gl} is not in the import review` });
+  const pct = req.body?.pct != null ? Number(req.body.pct) : null;
+  const total = req.body?.total != null ? Number(req.body.total) : null;
+  if (pct == null && total == null) return res.status(400).json({ error: 'total or pct required' });
+  if ((pct != null && !Number.isFinite(pct)) || (total != null && !Number.isFinite(total))) return res.status(400).json({ error: 'total / pct must be a number' });
+  const closed = closedMonthIdx(lb);
+  const model = (effectiveLines(lb).find((l) => l.gl_code === gl)?.months || zero12()).map((v) => Number(v) || 0);
+  const shown = model.map((v, i) => (row.typed.includes(i) ? Number(row.months[i]) || 0 : v));
+  const next = scaleKeepShape(shown, closed, pct != null ? { pct } : { total: total! });
+  for (let i = 0; i < 12; i++) if (!closed.has(i)) setReviewMonth(row, i, next[i], model[i]);
+  const inputs: BudgetInputs = { ...lb.budget.inputs, importReview: ir } as any;
+  await query('update budgets set inputs=$2, updated_at=now() where id=$1', [lb.budget.id, JSON.stringify(inputs)]);
+  logChange(req.session.username || '', 'import review: GL total set', { id: lb.budget.id, gl, total: pct == null ? total : undefined, pct: pct ?? undefined });
+  res.json(budgetView((await loadBudget(lb.budget.id))!));
+}));
 // a month typed by hand into a held row (flagged rows: the review card's month boxes). body { gl, i, value }
 router.put('/budgets/:id/import-review/cell', h(async (req, res) => {
   const lb = await loadBudget(Number(req.params.id));
@@ -4707,17 +4820,7 @@ router.put('/budgets/:id/import-review/cell', h(async (req, res) => {
   if (!Number.isInteger(i) || i < 0 || i > 11) return res.status(400).json({ error: 'month index must be 0-11' });
   if (!Number.isFinite(value)) return res.status(400).json({ error: 'value must be a number' });
   if (closedMonthIdx(lb).has(i)) return res.status(400).json({ error: 'That month is closed to actuals' });
-  if (!row.fileMonths) row.fileMonths = [...row.months];
-  row.months = [...row.months];
-  row.months[i] = value;
-  const model = Number(effectiveLines(lb).find((l) => l.gl_code === gl)?.months[i]) || 0;
-  const typed = new Set(row.typed);
-  if (Math.abs(value - model) < 0.5) typed.delete(i); else typed.add(i);
-  row.typed = [...typed].sort((a, b) => a - b);
-  const edited = new Set(row.edited || []);
-  if (Math.abs(value - (Number(row.fileMonths[i]) || 0)) < 0.5) edited.delete(i); else edited.add(i);
-  row.edited = [...edited].sort((a, b) => a - b);
-  if (!row.edited.length) delete row.fileMonths;
+  setReviewMonth(row, i, value, Number(effectiveLines(lb).find((l) => l.gl_code === gl)?.months[i]) || 0);
   const inputs: BudgetInputs = { ...lb.budget.inputs, importReview: ir } as any;
   await query('update budgets set inputs=$2, updated_at=now() where id=$1', [lb.budget.id, JSON.stringify(inputs)]);
   logChange(req.session.username || '', 'import review: month edited', { id: lb.budget.id, gl, month: i, value });

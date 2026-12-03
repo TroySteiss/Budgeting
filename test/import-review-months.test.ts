@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { draftChangedMonths, stillChanging } from '../shared/domain.js';
+import { draftChangedMonths, stillChanging, scaleKeepShape } from '../shared/domain.js';
 
 const m = (...v: number[]) => [...v, ...Array(12 - v.length).fill(0)];
 
@@ -29,5 +29,25 @@ describe('stillChanging (a review held earlier)', () => {
   it('drops the months the budget now already has', () => {
     expect(stillChanging([0, 3, 6], m(200, 0, 0, 200, 0, 0, 200), m(200, 0, 0, 100, 0, 0, 0))).toEqual([3, 6]);
     expect(stillChanging([0], m(200), m(200))).toEqual([]);
+  });
+});
+
+describe('scaleKeepShape (a GL total set in a review, Troy 2026-12-03)', () => {
+  const shape = [100, 200, 300, 400, 0, 0, 0, 0, 0, 0, 0, 0];
+  it('5% raises every month 5%', () => {
+    expect(scaleKeepShape(shape, new Set(), { pct: 0.05 })).toEqual([105, 210, 315, 420, 0, 0, 0, 0, 0, 0, 0, 0]);
+  });
+  it('a new total keeps the shape and lands on the total to the cent', () => {
+    const out = scaleKeepShape(shape, new Set(), { total: 1234.57 });
+    expect(Math.round(out.reduce((a, v) => a + v, 0) * 100) / 100).toBe(1234.57);
+    expect(out[3] / out[0]).toBeCloseTo(4, 2);
+    expect(out.slice(4).every((v) => v === 0)).toBe(true);
+  });
+  it('closed months stay; the rest take the total', () => {
+    const out = scaleKeepShape([50, 100, 100, 0, 0, 0, 0, 0, 0, 0, 0, 0], new Set([0]), { total: 450 });
+    expect(out.slice(0, 3)).toEqual([50, 200, 200]);
+  });
+  it('an empty year is spread evenly', () => {
+    expect(scaleKeepShape(Array(12).fill(0), new Set(), { total: 1200 })).toEqual(Array(12).fill(100));
   });
 });

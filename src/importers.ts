@@ -728,7 +728,9 @@ export function parseReviewDraft(buf: Buffer): { code: string | null; year: numb
   /** the Budget sheet's "Notes for Budget Upload" (column Z) per GL row, trimmed (Troy 2026-11-18: RMs' notes come back) */
   glNotes: Record<string, string>;
   /** each line's note as exported (the Formulas sheet's column Z); null = an export without it */
-  exportedNotes: Record<string, string> | null } {
+  exportedNotes: Record<string, string> | null;
+  /** the Budget sheet's increase factor / rate (column D) per GL row, null when the cell holds no number */
+  glFactor: Record<string, number | null> } {
   const all = grids(buf);
   const bSheet = draftBudgetSheets(all)[0];
   if (!bSheet) throw new Error('No "Budget" tab found — is this a review-workbook draft?');
@@ -766,6 +768,7 @@ function parseDraftSite(all: ReturnType<typeof grids>, bSheet: ReturnType<typeof
   const glMonths: Record<string, number[]> = {};
   const glFormula: Record<string, boolean[]> = {};
   const glNotes: Record<string, string> = {};
+  const glFactor: Record<string, number | null> = {};
   for (let r = 6; r < g.length; r++) {
     const gl = s(g[r]?.[0]);
     if (!/^\d{4}$/.test(gl)) continue;
@@ -775,6 +778,7 @@ function parseDraftSite(all: ReturnType<typeof grids>, bSheet: ReturnType<typeof
     });
     glFormula[gl] = Array.from({ length: 12 }, (_, i) => cellIsFormula(bSheet.ws, r, 4 + i));
     glNotes[gl] = s(g[r]?.[25]).trim();
+    glFactor[gl] = typeof g[r]?.[3] === 'number' ? (g[r][3] as number) : null;
   }
   // the Formulas sheet beside this Budget sheet (same prefix in an all-sites workbook)
   const prefix = bSheet.name.replace(/budget(\s+worksheet)?\s*$/i, '');
@@ -808,7 +812,7 @@ function parseDraftSite(all: ReturnType<typeof grids>, bSheet: ReturnType<typeof
     const v = [2, 3, 4].map((c) => row?.[c]).find((x) => typeof x === 'number' && x > 0);
     if (typeof v === 'number') capital = Math.round(v * 100) / 100;
   }
-  return { code, year, glMonths, capital, glFormula, exported, glNotes, exportedNotes };
+  return { code, year, glMonths, capital, glFormula, exported, glNotes, exportedNotes, glFactor };
 }
 
 /* ========================= ND PAYROLL MODEL ========================= */
