@@ -405,3 +405,84 @@ describe('several drafts at once (Troy 2026-11-30: "a way to drop in / import mu
     expect(b.exported!['6604'][2]).not.toBe(4321);                  // its own Formulas sheet, not the first site's
   });
 });
+
+describe('GPR and vacancy inputs on the Budget Worksheet (Troy 2026-12-02: "fix them in the export so they take input cells which flow through")', () => {
+  const fyCal: Record<string, Months> = { '4994': cal(Array(12).fill(10200)), '5031': cal(Array(12).fill(-500)), '6402': cal(Array(12).fill(2050)) };
+  const withFy = (std: boolean): ReviewArgs => {
+    const a = args('tst');
+    return { ...a, standardSummary: std, expirations: [1, 2, 0, 3, 1, 1, 2, 4, 0, 1, 1, 2],
+      fyBudget: { label: '2026 budget', period: 'Jan-Dec 2026', ...refColumn(fyCal), nMonths: 12, sameAsRef: false } };
+  };
+  const colA = (c: number) => String.fromCharCode(64 + c);
+  it('a GPR % change and a vacancy % per month drive 4994 and 5031, tie to the tool, and carry to NOI and the Summary', async () => {
+    const a = withFy(true);
+    const wb = await load(await buildReviewWorkbook(a));
+    const bud = wb.getWorksheet('Budget Worksheet')!, sm = wb.getWorksheet('Summary')!;
+    const r = (code: string) => rowOfCode(bud, code);
+    const [rG, rP, rV, rE, rVac] = [r('4994'), r('4993'), r('5030'), r('4992'), r('5031')];
+    const engM = (gl: string) => a.lines.find((l) => l.gl_code === gl)!.months;
+    // the inputs sit on the header rows above GPR and vacancy, in the template's orange Input style
+    expect(String(bud.getCell(rP, 4).value)).toMatch(/GPR % change/);
+    expect(String(bud.getCell(rV, 4).value)).toMatch(/Vacancy %/);
+    expect((bud.getCell(rV, 5).fill as any).fgColor.argb).toBe('FFFFCC99');
+    expect(bud.getCell(rV, 5).font.color?.argb).toBe('FF3F3F76');
+    expect((bud.getCell(rG, 5).fill as any).fgColor.argb).toBe('FFFFCC99');   // January GPR, the base the months grow from
+    for (let i = 1; i < 12; i++) {
+      expect(formulaOf(bud.getCell(rG, 5 + i))).toBe(`${colA(4 + i)}${rG}*(1+${colA(5 + i)}$${rP})`);
+      expect(Number(resultOf(bud.getCell(rG, 5 + i)))).toBeCloseTo(engM('4994')[i], 2);
+    }
+    for (let i = 0; i < 12; i++) {
+      expect(formulaOf(bud.getCell(rVac, 5 + i)).startsWith(`-${colA(5 + i)}$${rV}*(`)).toBe(true);
+      expect(Number(resultOf(bud.getCell(rVac, 5 + i)))).toBeCloseTo(engM('5031')[i], 2);
+    }
+    // lease expirations: a count per month and the year
+    expect(String(bud.getCell(rE, 4).value)).toMatch(/Expirations/);
+    expect(bud.getCell(rE, 8).value).toBe(3);
+    expect(Number(resultOf(bud.getCell(rE, 18)))).toBe(18);
+    // the 2026 Budget column (the FY budget is not the CY reference here), the % over T12 one column right
+    expect(bud.getCell(6, 22).value).toBe('2026 Budget');
+    expect(bud.getCell(6, 23).value).toBe('% over T12');
+    expect(Number(bud.getCell(r('6402'), 22).value)).toBe(2050 * 12);
+    expect(Number(bud.getCell(rG, 22).value)).toBe(10200 * 12);
+    // flow-through: raise April's GPR change and June's vacancy %, then work the book out again
+    const snap = () => ({ gpr: Number(resultOf(bud.getCell(rG, 18))), rent: Number(resultOf(bud.getCell(r('5070'), 18))), g9: Number(resultOf(sm.getCell('G9'))) });
+    const before = snap();
+    bud.getCell(rP, 8).value = Number(bud.getCell(rP, 8).value || 0) + 0.05;
+    bud.getCell(rV, 10).value = Number(bud.getCell(rV, 10).value || 0) + 0.02;
+    fillCachedResults(wb, { recompute: true });
+    const after = snap();
+    expect(after.gpr).toBeGreaterThan(before.gpr + 1000);
+    expect(after.rent).not.toBeCloseTo(before.rent, 0);
+    expect(after.g9).toBeCloseTo(after.rent, 2);                       // the Summary's rental income reads the worksheet
+  });
+  it('the email workbook has no colourful fills or fonts on the Budget Worksheet; the hard-code conditional format stays', async () => {
+    const wb = await load(await buildReviewWorkbook(withFy(true)));
+    const bud = wb.getWorksheet('Budget Worksheet')!;
+    const odd: string[] = [];
+    bud.eachRow({ includeEmpty: true }, (row, rn) => {
+      if (rn < 7) return;
+      row.eachCell((c) => {
+        const fl: any = c.fill;
+        const fill = fl?.type === 'pattern' && fl.pattern !== 'none' ? fl.fgColor?.argb : null;
+        if (fill && fill !== 'FFFFCC99') odd.push(`${c.address} fill ${fill}`);
+        const fc = c.font?.color?.argb;
+        if (fc && fc !== 'FF3F3F76' && fc !== 'FF000000') odd.push(`${c.address} font ${fc}`);
+        if (c.font?.name && c.font.name !== 'Tahoma') odd.push(`${c.address} ${c.font.name}`);
+      });
+    });
+    expect(odd).toEqual([]);
+    expect((bud.getCell(6, 5).fill as any).fgColor).toMatchObject({ theme: 8 });
+    expect(((bud as any).conditionalFormattings as any[]).length).toBeGreaterThan(10);
+    // the property's own export keeps the legend colours, and its inputs read blue
+    const own = (await load(await buildReviewWorkbook(withFy(false)))).getWorksheet('Budget Worksheet')!;
+    expect(own.getCell(rowOfCode(own, '5030'), 5).font.color?.argb).toBe('FF0000FF');
+  });
+  it('the upload ignores the input rows and reads the months unchanged', async () => {
+    const wb = await load(await buildReviewWorkbook(withFy(true)));
+    const p = parseReviewDraft(Buffer.from(await wb.xlsx.writeBuffer() as ArrayBuffer));
+    const detail = new Set(coaList.filter((c) => c.kind === 'detail').map((c) => c.code));
+    const changed = Object.entries(p.glMonths).filter(([gl]) => detail.has(gl)).flatMap(([gl, m]) => m.map((v, i) => ({ gl, i, v, b: p.exported![gl]?.[i] || 0 })).filter((x) => Math.abs(x.v - x.b) >= 0.01));
+    expect(changed).toEqual([]);
+    expect(p.glFormula['4994'][3]).toBe(true);
+  });
+});

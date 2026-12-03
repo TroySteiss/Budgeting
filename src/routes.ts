@@ -4124,7 +4124,12 @@ export function reviewArgs(lb: LoadedBudget, prop: any, compName: string): Revie
     region: String(prop?.market || '').trim() || 'Other',
     noiTrend: lb.noiTrend.map((t) => ({ label: t.label, noi: t.noi })),
     t12Basis: t12BasisText(lb),
-    fyBudget: lb.fyBudget ? { label: lb.fyBudget.label, totals: refColumn(lb.fyBudget.cal).totals, nMonths: lb.fyBudget.nMonths } : null,
+    fyBudget: lb.fyBudget ? { label: lb.fyBudget.label, ...refColumn(lb.fyBudget.cal), nMonths: lb.fyBudget.nMonths, period: lb.fyBudget.period,
+      sameAsRef: (lb.refs.find((r) => r.key === 'budget')?.period ?? null) === lb.fyBudget.period } : null,
+    // the engine's own precedence (generateAnnualLines): typed on the budget, else the UAD leases, else the template's
+    expirations: lb.annual ? ((lb.budget.inputs?.expirations || []).some((v: number) => v) ? lb.budget.inputs.expirations
+      : lb.leases?.length ? expirationsFromLeases(lb.leases, Number(lb.budget.year), { asOf: lb.rollAsOf, startMonth: Number(lb.budget.inputs?.startMonth) || 1 })
+      : lb.template?.leaseExpirations?.some((v: number) => v) ? lb.template.leaseExpirations : null) : null,
     t12End: lb.t12End || null,
     companionNoi: lb.companionNoi,
     // the % over T12 column needs a full year of the property's own history (an acquisition: months since closing)

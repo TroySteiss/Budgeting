@@ -53,7 +53,8 @@ function settleMonthFormulas(wb: ExcelJS.Workbook): { kept: number; values: numb
   for (const [ws, rows] of rowsWithFactor) for (const r of rows) {
     if (keptRows.get(ws)?.has(r)) continue;
     const f = ws.getCell(r, C.factor);
-    f.value = null; f.font = { size: 8 }; f.numFmt = 'General';
+    f.value = null; f.font = { ...(f.font?.name ? { name: f.font.name } : {}), size: 8 }; f.numFmt = 'General';
+    if ((f.fill as any)?.type === 'pattern') f.fill = { type: 'pattern', pattern: 'none' } as any;   // no empty orange box
   }
   return { kept: cands.length - values, values };
 }
@@ -271,7 +272,14 @@ export interface ReviewArgs {
   /** how the trailing-12 was built, printed under the Budget Comps title (spec 1.5) */
   t12Basis?: string;
   /** ANNUAL: the FY budget (the calendar year before the budget's) the Schedule's NOI vs current-year budget reads */
-  fyBudget?: { label: string; totals: Record<string, number>; nMonths: number } | null;
+  fyBudget?: { label: string; totals: Record<string, number>; nMonths: number;
+    /** per GL, for the Budget Worksheet's "2026 Budget" column and the standard Summary's CY budget column */
+    byGl?: Record<string, number>; period?: string;
+    /** the same statement as the CY budget reference (refs 'budget'): no second column */
+    sameAsRef?: boolean } | null;
+  /** ANNUAL: lease expirations per budget month (typed on the budget, else the UAD leases, else the template's), shown on
+      the Budget Worksheet's RENTAL INCOME row as the template does (Troy 2026-12-02: "Add lease expirations in") */
+  expirations?: number[] | null;
   /** ANNUAL: the trailing-12's last month (the T12 sheet's month labels; "last month, flat" lines) */
   t12End?: { month: number; year: number } | null;
   /** the companion NOI cash on cash counts (TPNDC on TPND): typed on the split, else the companion's T12 */
@@ -642,7 +650,26 @@ function addReviewSheets(wb: ExcelJS.Workbook, args: ReviewArgs, prefix: string)
   ws.getCell(4, 3).value = { formula: std ? `${SQ}C${STD_ROW.capital}` : template ? `${SQ}C${PANEL_ROW.capital}` : `${SQ}D${S_CAP_ROW}` } as any;
   ws.getCell(4, 3).font = f8b;
   ws.getCell(4, 3).numFmt = CUR;
-  // row 5: formula-colour legend (mirrors the app's fills)
+  /* THE 2026 BUDGET COLUMN (Troy 2026-12-02: "Add in a 2026 budget column"; the template's Budget Worksheet has T12 Actuals
+     and "2026 Budget" side by side): the calendar-year budget the Summary page compares to. When the CY budget reference in
+     column U is another statement (a fiscal Nov–Oct one), the 2026 budget gets column V and "% over T12" moves to W. */
+  const fyR = template && args.fyBudget?.byGl ? args.fyBudget : null;
+  const FY_COL = fyR && !fyR.sameAsRef ? 22 : 0;
+  const GROWTH_COL = FY_COL ? 23 : C.growth;
+  if (FY_COL) { ws.getColumn(FY_COL).width = 13; ws.getColumn(GROWTH_COL).width = 9.5; }
+  const fyVal = (code: string, kind: string): number | undefined => {
+    if (!fyR) return undefined;
+    const v = kind === 'detail' ? fyR.byGl![code] : fyR.totals[code];
+    return v != null && v !== 0 ? v : undefined;
+  };
+  /* INPUT CELLS (the template's orange Input boxes): the email's workbook uses the template's Input style, the property's own
+     export keeps its blue-font inputs */
+  const inputStyle = (c: ExcelJS.Cell) => {
+    if (std) { c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: STD_INPUT_FILL } }; c.font = { name: 'Tahoma', size: 8, color: { argb: 'FF3F3F76' } }; }
+    else c.font = INPUT_FONT;
+  };
+  // row 5: formula-colour legend (mirrors the app's fills); the email's workbook has no source colours, so no legend
+  if (!std) {
   ws.getCell(5, 2).value = 'Fill = formula source:';
   ws.getCell(5, 2).font = { size: 7.5, italic: true, color: { argb: 'FF808080' } };
   Object.values(DRIVER_FILLS).forEach((d, i) => {
@@ -655,6 +682,7 @@ function addReviewSheets(wb: ExcelJS.Workbook, args: ReviewArgs, prefix: string)
   { const hk = ws.getCell(5, C.m1 + Object.keys(DRIVER_FILLS).length); hk.value = '1,234 = hard-coded'; hk.font = { ...HARD_FONT, size: 7 }; hk.alignment = { horizontal: 'center' }; }
   { const hk = ws.getCell(5, C.m1 + Object.keys(DRIVER_FILLS).length + 1); hk.value = 'red = changed here'; hk.font = { size: 7, bold: true, color: { argb: 'FFFF0000' } }; hk.alignment = { horizontal: 'center' }; }
   { const ik = ws.getCell(5, C.m1 + Object.keys(DRIVER_FILLS).length + 2); ik.value = 'blue = input'; ik.font = { ...INPUT_FONT, size: 7 }; ik.alignment = { horizontal: 'center' }; }
+  }
 
   // r6 column headers
   const heads: [number, string][] = [
@@ -666,7 +694,8 @@ function addReviewSheets(wb: ExcelJS.Workbook, args: ReviewArgs, prefix: string)
     // column Z: the line's own note — yours or an RM's, and it comes back on upload (Troy 2026-11-18: "I dont need notes
     // for budget upload at all, most notes there are stupid")
     // the budget's growth over the T12 (Troy 2026-11-18: "There needs to be a column for growth % over T12 in the export")
-    [C.growth, args.annual ? (args.histMonths != null && args.histMonths < 12 ? `% over T12 (only ${args.histMonths} mo of history)` : '% over T12') : '% over UW'],
+    [GROWTH_COL, args.annual ? (args.histMonths != null && args.histMonths < 12 ? `% over T12 (only ${args.histMonths} mo of history)` : '% over T12') : '% over UW'],
+    ...(FY_COL ? [[FY_COL, fyR!.label.replace(/^(\d{4}) budget$/i, '$1 Budget')] as [number, string]] : []),
     [C.perUnit, 'Total Per Unit'], [C.perUnitMo, 'Per Unit / Month'], [C.note, 'Notes'],
   ];
   for (const [col, text] of heads) {
@@ -800,6 +829,29 @@ function addReviewSheets(wb: ExcelJS.Workbook, args: ReviewArgs, prefix: string)
     }
   };
 
+  /* GPR AND VACANCY ON INPUT CELLS (Troy 2026-12-02: "fix them in the export so they take input cells which flow through.
+     Those %'s in each month should be added and flow through accordingly"), the template's layout: the % change for GPR
+     by month on the NET GROSS POTENTIAL RENT header row (4993), January's GPR an input and each later month the month
+     before × (1 + its %); the vacancy % by month on the RENTAL LOSS header row (5030), each month's vacancy = −% × (GPR +
+     HAP), the base the engine's vacancy % is of. Each % is the one the tool's own months imply, so the sheet opens on the
+     tool's numbers to the cent; change one and GPR, vacancy, the GPR-based lines, income, the fee, NOI and the Summary
+     move with it. Hand-typed months take part too (they are numbers like any other here; the upload compares to the
+     Formulas sheet). The upload never reads these header rows. */
+  const rG4994 = rowOf.get('4994'), rGprPct = rowOf.get('4993'), rVacPct = rowOf.get('5030');
+  const gprM = (byGl.get('4994')?.months || zero12()).map((v) => Number(v) || 0);
+  const vacM = (byGl.get('5031')?.months || zero12()).map((v) => Number(v) || 0);
+  const hapRows = ['4995', '4996'].map((c) => rowOf.get(c)).filter((x): x is number => !!x);
+  const vacBaseM = gprM.map((g, i) => g + ['4995', '4996'].reduce((s2, c) => s2 + (Number(byGl.get(c)?.months[i]) || 0), 0));
+  const inputsOn = template && !!rG4994 && !!rGprPct && !!rVacPct;
+  const gprPct: (number | null)[] = gprM.map((v, i) => (inputsOn && i > 0 && gprM[i - 1] && v ? v / gprM[i - 1] - 1 : null));
+  const vacPct: (number | null)[] = vacM.map((v, i) => (inputsOn && v && vacBaseM[i] ? -v / vacBaseM[i] : null));
+  const inputMonth = (gl: string, i: number): string | null => {
+    const L = colL(C.m1 + i);
+    if (gl === '4994' && gprPct[i] != null) return `${colL(C.m1 + i - 1)}${rG4994}*(1+${L}$${rGprPct})`;
+    if (gl === '5031' && vacPct[i] != null) return `-${L}$${rVacPct}*(${[rG4994!, ...hapRows].map((x) => `${L}${x}`).join('+')})`;
+    return null;
+  };
+
   for (const a of ordered) {
     const r = rowOf.get(a.code)!;
     const row = ws.getRow(r);
@@ -823,11 +875,11 @@ function addReviewSheets(wb: ExcelJS.Workbook, args: ReviewArgs, prefix: string)
         const fc = ws.getCell(r, C.factor);
         // a typed rate is an input (blue); a rate worked out from the T12 is a formula you can type over
         fc.value = plan.factor.formula ? { formula: plan.factor.formula } as any : plan.factor.value;
-        fc.numFmt = plan.factor.fmt; fc.font = plan.factor.formula ? { size: 8 } : INPUT_FONT; fc.alignment = { horizontal: 'right' };
+        fc.numFmt = plan.factor.fmt; if (plan.factor.formula) fc.font = { size: 8 }; else inputStyle(fc); fc.alignment = { horizontal: 'right' };
       }
       (ln?.months || zero12()).forEach((v, i) => {
         const cell = ws.getCell(r, C.m1 + i);
-        const f = v && ln && !payRow && !isHardCell(ln, i) && plan ? plan.month(i) : null;
+        const f = (v && ln && !payRow ? inputMonth(a.code, i) : null) ?? (v && ln && !payRow && !isHardCell(ln, i) && plan ? plan.month(i) : null);
         if (payRow) cell.value = { formula: `${PQ}${payColL(i)}${payRow}`, result: v || 0 } as any;
         else if (f) { cell.value = { formula: f, result: v } as any; cands.push({ ws, row: r, col: C.m1 + i, engine: v }); }
         else if (v) cell.value = v;
@@ -837,6 +889,8 @@ function addReviewSheets(wb: ExcelJS.Workbook, args: ReviewArgs, prefix: string)
         if (!payRow && !isHardCell(ln, i) && reviewRowsAt(ln, i)) (cell as any).note = reviewNote(ln, i);
         if (payRow) cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: DRIVER_FILLS.pay.fill } };
         else if (hasVals) cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: dFill } };
+        // January's GPR is the input the later months grow from
+        if (a.code === '4994' && i === 0 && v && gprPct.some((p) => p != null)) inputStyle(cell);
       });
       if (ln?.note) {
         ws.getCell(r, C.note).value = ln.note;
@@ -855,11 +909,13 @@ function addReviewSheets(wb: ExcelJS.Workbook, args: ReviewArgs, prefix: string)
         cc.value = rb; cc.numFmt = ACCT; cc.font = f8;
         cc.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: COMPFILL } };
       }
+      const rf = FY_COL ? fyVal(a.code, 'detail') : undefined;
+      if (rf != null) { const fc2 = ws.getCell(r, FY_COL); fc2.value = rf; fc2.numFmt = ACCT; fc2.font = f8; fc2.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: COMPFILL } }; }
       // zero detail rows are HIDDEN (not removed) — headers, totals and
       // section breaks all stay put; unhide in Excel to see the full chart
       const anyData = hasVals || !!ln?.note || uwCol[a.code] != null && uwCol[a.code] !== 0
         || !!(args.compWeights && args.compUnits && args.compWeights[a.code])
-        || refVal(refA, a.code, 'detail') != null || rb != null;
+        || refVal(refA, a.code, 'detail') != null || rb != null || rf != null;
       if (!anyData) ws.getRow(r).hidden = true;
     } else {
       // total row: month formulas
@@ -910,7 +966,7 @@ function addReviewSheets(wb: ExcelJS.Workbook, args: ReviewArgs, prefix: string)
     // % over the T12 (UW on an acquisition's Year-1 budget): (budget − T12) ÷ |T12|, blank where there is no T12 or the
     // T12 is not a full year of the property's own history (the review's YoY rule)
     if (!(args.annual && args.histMonths != null && args.histMonths < 12)) {
-      const gc = ws.getCell(r, C.growth);
+      const gc = ws.getCell(r, GROWTH_COL);
       gc.value = { formula: `IF(T${r}=0,"",(R${r}-T${r})/ABS(T${r}))` } as any;
       gc.numFmt = '0.0%;[Red]-0.0%;""'; gc.font = a.kind === 'total' ? f8b : f8;
       if (GRAND_TOTALS.has(a.code)) gc.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: GRAND } };
@@ -941,7 +997,34 @@ function addReviewSheets(wb: ExcelJS.Workbook, args: ReviewArgs, prefix: string)
           cc.value = rb; cc.numFmt = ACCT; cc.font = f8b;
           cc.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: COMPFILL } };
         }
+        const rf = FY_COL ? fyVal(a.code, 'total') : undefined;
+        if (rf != null) { const fc2 = ws.getCell(r, FY_COL); fc2.value = rf; fc2.numFmt = ACCT; fc2.font = f8b; fc2.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: COMPFILL } }; }
       }
+    }
+  }
+
+  /* the template's input rows (see GPR AND VACANCY ON INPUT CELLS above), on the section header rows they sit on there.
+     Column C (where the template labels them) is hidden here, so the label sits in D. */
+  if (inputsOn) {
+    const label = (r: number, t: string) => { const c = ws.getCell(r, C.factor); c.value = t; c.font = { size: 8, italic: true, bold: true }; c.alignment = { horizontal: 'right' }; };
+    // NUMBER OF LEASE EXPIRATIONS (the RENTAL INCOME header row): already worked out by the tool, shown for reference
+    const rExp = rowOf.get('4992');
+    const exp = (args.expirations || []).map((v) => Number(v) || 0);
+    if (rExp && exp.some((v) => v)) {
+      label(rExp, 'Expirations →');
+      exp.slice(0, 12).forEach((v, i) => { const c = ws.getCell(rExp, C.m1 + i); c.value = v; c.numFmt = '#,##0'; c.font = f8; c.alignment = { horizontal: 'right' }; });
+      const t = ws.getCell(rExp, C.annual); t.value = { formula: `SUM(${colL(C.m1)}${rExp}:${colL(C.m1 + 11)}${rExp})` } as any; t.numFmt = '#,##0'; t.font = f8;
+    }
+    if (gprPct.some((p) => p != null)) {
+      label(rGprPct!, 'GPR % change →');
+      gprPct.forEach((p, i) => { if (p == null) return; const c = ws.getCell(rGprPct!, C.m1 + i); c.value = p; c.numFmt = '0.00%'; inputStyle(c); c.alignment = { horizontal: 'right' }; });
+    }
+    if (vacPct.some((p) => p != null)) {
+      label(rVacPct!, 'Vacancy % →');
+      vacPct.forEach((p, i) => { if (p == null) return; const c = ws.getCell(rVacPct!, C.m1 + i); c.value = p; c.numFmt = '0.00%'; inputStyle(c); c.alignment = { horizontal: 'right' }; });
+      // the year's vacancy as a % of the year's GPR + HAP (worked out, not an input)
+      const r5031 = rowOf.get('5031');
+      if (r5031) { const t = ws.getCell(rVacPct!, C.annual); t.value = { formula: `IFERROR(-R${r5031}/(${[rG4994!, ...hapRows].map((x) => `R${x}`).join('+')}),"")` } as any; t.numFmt = '0.00%'; t.font = { size: 8, italic: true }; }
     }
   }
 
@@ -1252,7 +1335,8 @@ function addReviewSheets(wb: ExcelJS.Workbook, args: ReviewArgs, prefix: string)
   if (std) fillStandardSummary(wsS, {
     BQ, RQ: `'${rawName.replace(/'/g, "''")}'!`, annL: colLetter(C.annual), m1: C.m1, rowOf, units, year: Number(args.year),
     title: `${args.propertyName || args.propertyCode.toUpperCase()} FY ${args.year} Budget Analysis`,
-    refs, t4Label: args.summaryLabels?.t4 || '', capital: Number(inputs.capital) || 0, principalRows, tpl: args.template || null,
+    refs, fy: args.fyBudget?.byGl ? { key: 'fy', label: args.fyBudget.label, period: args.fyBudget.period || '', byGl: args.fyBudget.byGl, totals: args.fyBudget.totals, nMonths: args.fyBudget.nMonths } : null,
+    t4Label: args.summaryLabels?.t4 || '', capital: Number(inputs.capital) || 0, principalRows, tpl: args.template || null,
     rawRow: (vals) => { const r = rrw; rawRow(vals); return r; }, rawHead: (t) => { rrw++; rawRow([t], true); },
   });
   const wsPanel = wsX || wsComps || (template ? wsS : null);
@@ -1408,9 +1492,32 @@ function addReviewSheets(wb: ExcelJS.Workbook, args: ReviewArgs, prefix: string)
       });
     }
   }
+  /* THE EMAIL'S BUDGET WORKSHEET IN THE TEMPLATE'S LOOK (Troy 2026-12-02: "all of the formula colors still carry over. They
+     need to match. No colorful highlighting ... You can keep hard code conditional formatting"): no formula-source fills,
+     no coloured fonts (hard-coded / review / grey codes), Tahoma from the header row down as in the template, the header
+     row in the template's Aqua accent 5 +60%, and the inputs in the template's orange Input style. The conditional format
+     that turns a changed cell bold red is untouched. */
+  if (std) {
+    const HEADER_FILL: any = { type: 'pattern', pattern: 'solid', fgColor: { theme: 8, tint: 0.5999938962981048 }, bgColor: { indexed: 64 } };
+    // every month wide enough for a $500,000 GPR month: no #### for the approver
+    for (let i = 0; i < 12; i++) { const col = ws.getColumn(C.m1 + i); if ((col.width || 0) < 10.43) col.width = 10.43; }
+    ws.eachRow({ includeEmpty: true }, (row, rn) => {
+      row.eachCell({ includeEmpty: true }, (cell) => {
+        const isInput = (cell.fill as any)?.fgColor?.argb === STD_INPUT_FILL;
+        if (rn === 6) { cell.fill = HEADER_FILL; cell.font = { name: 'Tahoma', size: 8, bold: true }; return; }
+        if (isInput) return;
+        if ((cell.fill as any)?.type === 'pattern') cell.fill = { type: 'pattern', pattern: 'none' } as any;
+        if (rn < 6) return;   // the title and the KPI strip keep their sizes
+        const f: any = cell.font || {};
+        const colored = f.color?.argb === HARD_FONT.color.argb || f.color?.argb === REVIEW_FONT.color.argb;
+        cell.font = { name: 'Tahoma', size: f.size || 8, bold: colored ? false : !!f.bold, italic: !!f.italic };
+      });
+    });
+  }
   return payInfo;
 }
-const colLetter = (n: number): string => { let s = ''; while (n > 0) { s = String.fromCharCode(65 + ((n - 1) % 26)) + s; n = Math.floor((n - 1) / 26); } return s; };
+const STD_INPUT_FILL = 'FFFFCC99';   // the template's Input style: orange fill, navy text
+const colLetter =(n: number): string => { let s = ''; while (n > 0) { s = String.fromCharCode(65 + ((n - 1) % 26)) + s; n = Math.floor((n - 1) / 26); } return s; };
 
 /* ================= the standard Summary (the summary email's workbook only) =================
    The 2027 Yardi budget template's own "Summary" sheet, row for row (the copy checked: GCMO 2027 Budget Template.xlsm):
@@ -1432,11 +1539,13 @@ const MIMG_TOTAL_CHANGE = '5.41% & 5.88%';
 interface StdSummaryCtx {
   BQ: string; RQ: string; annL: string; m1: number; rowOf: Map<string, number>; units: number; year: number; title: string;
   refs: RefCol[]; t4Label: string; capital: number; principalRows: number[]; tpl: any;
+  /** the calendar-year (FY) budget: the template's "2026 Budget" column; else the CY budget reference */
+  fy?: RefCol | null;
   rawRow: (vals: any[]) => number; rawHead: (title: string) => void;
 }
 function fillStandardSummary(ws: ExcelJS.Worksheet, x: StdSummaryCtx): void {
   const { BQ, RQ, annL, rowOf } = x;
-  const t4 = x.refs.find((r) => r.key === 'ann4') || null, t12 = x.refs.find((r) => r.key === 'actual') || null, cy = x.refs.find((r) => r.key === 'budget') || null;
+  const t4 = x.refs.find((r) => r.key === 'ann4') || null, t12 = x.refs.find((r) => r.key === 'actual') || null, cy = x.fy || x.refs.find((r) => r.key === 'budget') || null;
   const cols: [string, RefCol | null][] = [['D', t4], ['E', t12], ['F', cy]];
   /* the template's formatting, read cell by cell off the GCMO 2027 Summary (Troy 2026-12-02: "The formatting is the bigger
      thing. Make sure colors match"): Arial 10 body, Calibri labels, the budget column shaded Aqua accent 5 lighter 80%, the
