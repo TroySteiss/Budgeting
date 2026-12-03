@@ -2834,7 +2834,7 @@ router.put('/budgets/:id/lines/:gl', h(async (req, res) => {
   const gl = String(req.params.gl);
   const lb = await loadBudget(id);
   if (!lb) return res.status(404).json({ error: 'Not found' });
-  const { months, note, override, driver } = req.body || {};
+  const { months, note, override, driver, importFill } = req.body || {};
   const existing = lb.lines.find((l) => l.gl_code === gl);
   if (!existing) return res.status(404).json({ error: `No line for GL ${gl}` });
   // the change log: the lines as they were (this route writes lines one by one, not through saveLines)
@@ -2890,9 +2890,12 @@ router.put('/budgets/:id/lines/:gl', h(async (req, res) => {
     // A smoothed line is still formula-driven (the formula's months, smoothed): none of its cells are typed until one is.
     const smoothed = !!(prev as any).smooth || (prev as any).method === 'smooth';
     if (!wasOverride || Array.isArray(prev.hard) || smoothed) (existing.driver as any).hard = [...new Set<number>([...(wasOverride && Array.isArray(prev.hard) ? prev.hard : []), ...changed])].sort((a, b) => a - b);
-    // a month typed over by hand is no longer the import's number
+    // a month typed over by hand is no longer the import's number; the IMPORT → ALL MO chip (importFill: the last imported
+    // month repeated across the GL, Troy 2026-12-03) is still the import's number, so its months join the import's
     const imp = (existing.driver as any).imported;
-    if (imp && Array.isArray(imp.months)) {
+    if (importFill === true && imp && Array.isArray(imp.months)) {
+      (existing.driver as any).imported = { ...imp, months: [...new Set<number>([...imp.months, ...changed.filter((i) => !actIdx.has(i))])].sort((a, b) => a - b) };
+    } else if (imp && Array.isArray(imp.months)) {
       const left = imp.months.filter((i: number) => !changed.includes(i));
       if (left.length) (existing.driver as any).imported = { ...imp, months: left }; else delete (existing.driver as any).imported;
     }

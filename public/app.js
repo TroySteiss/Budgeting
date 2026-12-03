@@ -123,6 +123,11 @@ function drvMeta(l) {
   if (l && l.override && l.driver && l.driver.imported && (l.driver.imported.months || []).length) {
     const im = l.driver.imported, lab = S.bv.monthLabels || MONTHS;
     extra.push({ cls: 'drv-imp', tag: `IMPORT·${im.months.length} MO`, label: `Set by an accepted import: ${im.months.map((i) => lab[i] || MONTHS[i]).join(', ')} from ${im.file || 'a workbook'}${im.by ? `, accepted by ${im.by}` : ''}${im.at ? ` on ${new Date(im.at).toLocaleDateString()}` : ''}. Type over a month to make it your own number; 🔓 puts the line back on its formula.` });
+    // THE IMPORT ACROSS THE GL (Troy 2026-12-03: "an import line may need adjustment. I need a chip that only shows for
+    // items with an import which allows me to show those values for the entire GL" → "Repeat last imported month"): every
+    // open month takes the last imported month's value; months locked to posted actuals stay. Hidden once they all match.
+    const fill = importFillOf(l);
+    if (fill) extra.push({ cls: 'drv-imp', tag: 'IMPORT → ALL MO', impfill: l.gl_code, label: `Click to set every month of this GL to $${money(fill.value)}, the last imported month (${lab[fill.last] || MONTHS[fill.last]}); ${fill.n} month${fill.n === 1 ? '' : 's'} change${fill.n === 1 ? 's' : ''}${fill.closed ? ', months locked to posted actuals stay' : ''}. Undo puts it back.` });
   }
   // the recurring-journal split (TPND → TPNDC)
   if (l && l.driver && l.driver.allocOut) { const a = l.driver.allocOut; extra.push({ cls: 'drv-corp', tag: `−${Math.round(a.pct * 10000) / 100}%`, label: `${Math.round(a.pct * 10000) / 100}% of this line moves to ${String(a.to).toUpperCase()} by recurring journal: $${money(a.gross)} gross, $${money(a.out)} to ${String(a.to).toUpperCase()} (Assumptions → journal split)` }); }
@@ -147,7 +152,21 @@ function chipStyle(cls) {
   return (_chipStyleCache[cls] = st);
 }
 const shapeOpt = (k, text, extra = '') => { const c = SHAPE_CHIP[k]; return `<option value="${k}" ${extra} ${c ? `style="${chipStyle(c[0])}"` : ''}>${c ? `${c[1]} · ` : ''}${text}</option>`; };
-const drvExtraHtml = (dm) => (dm.extra || []).map((x) => (x.t12tog
+/** The last imported month's value and how many open months differ from it (null = nothing to fill, or no import). */
+function importFillOf(l) {
+  const im = l && l.override && l.driver && l.driver.imported;
+  if (!im || !(im.months || []).length) return null;
+  const closed = new Set(((S.bv || {}).actualMonths || []).filter((a) => a.index >= 0).map((a) => a.index));
+  const open = im.months.filter((i) => !closed.has(i));
+  if (!open.length) return null;
+  const last = Math.max(...open);
+  const value = Math.round((Number(l.months[last]) || 0) * 100) / 100;
+  const n = l.months.filter((v, i) => !closed.has(i) && Math.abs((Number(v) || 0) - value) >= 0.005).length;
+  return n ? { last, value, n, closed: closed.size, months: l.months.map((v, i) => (closed.has(i) ? v : value)) } : null;
+}
+const drvExtraHtml = (dm) => (dm.extra || []).map((x) => (x.impfill
+  ? `<button class="drv drv-has ${x.cls}" data-impfill="${esc(x.impfill)}" style="margin-left:3px" title="${esc(x.label)}">${x.tag}</button>`
+  : x.t12tog
   ? `<button class="drv drv-has ${x.cls}" data-t12tog="${esc(x.t12tog)}" style="margin-left:3px" title="${esc(x.label)}">${x.tag}<span class="drv-more" aria-hidden="true">⇄</span></button>`
   : x.paysrc
   ? `<button class="drv drv-has ${x.cls}" data-paysrc="${esc(x.paysrc)}" style="margin-left:3px" title="${esc(x.label)} — click to move this line or every payroll line between UW and the Payroll tab">${x.tag}<span class="drv-more" aria-hidden="true">▾</span></button>`
@@ -1922,6 +1941,13 @@ function renderEditor(el) {
   el.querySelectorAll('button[data-timing]').forEach((btn) => btn.addEventListener('click', (e) => { e.stopPropagation(); openTimingChip(b, btn.dataset.timing, btn); }));
   el.querySelectorAll('button[data-fitgl]').forEach((btn) => btn.addEventListener('click', (e) => { e.stopPropagation(); openFitChip(b, btn.dataset.fitgl, btn); }));
   el.querySelectorAll('button[data-paysrc]').forEach((btn) => btn.addEventListener('click', (e) => { e.stopPropagation(); openPaySrcChip(b, btn.dataset.paysrc, btn); }));
+  el.querySelectorAll('button[data-impfill]').forEach((btn) => btn.addEventListener('click', async (e) => {
+    e.stopPropagation();
+    const gl = btn.dataset.impfill;
+    const fill = importFillOf((S.bv.lines || []).find((x) => x.gl_code === gl));
+    if (!fill) return;
+    try { pushUndo(); S.bv = await PUT(`/budgets/${b.id}/lines/${gl}`, { months: fill.months, importFill: true }); render(); } catch (err) { alert(err.message); }
+  }));
   el.querySelectorAll('button[data-t12tog]').forEach((btn) => btn.addEventListener('click', (e) => { e.stopPropagation(); const gl = btn.dataset.t12tog; setGlT12Basis(b, gl, ((S.bv.budget.inputs || {}).t12GlThrough || {})[gl] ? 'prior' : 'new'); }));
   el.querySelectorAll('button[data-multi]').forEach((btn) => btn.addEventListener('click', (e) => { e.stopPropagation(); openMultiParams(b, btn.dataset.multi, btn); }));
   // per-GL history: click the account name to unfold / fold its reference rows
