@@ -8943,7 +8943,9 @@ function summaryPanelPng(title, s) {
 /* More → Budget summary email: the Summary panel drawn as a picture rides with the request, the .eml comes back */
 async function downloadSummaryEmail(b) {
   try {
-    const sum = S.bv && S.bv.summary;
+    // the picture is the Summary on the T12 the budget was built on, as the workbook it rides with
+    const built = await fetch(rUrl(`/api/budgets/${b.id}/summary-as-built`), { headers: { 'X-Region': S.region } }).then((x) => (x.ok ? x.json() : null)).catch(() => null);
+    const sum = (built && built.summary) || (S.bv && S.bv.summary);
     const pic = sum ? summaryPanelPng(String(b.property_code).toUpperCase(), sum) : null;
     const r = await fetch(rUrl(`/api/budgets/${b.id}/summary-email.eml`), { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Region': S.region }, body: JSON.stringify(pic ? { png: pic.png, width: 880 } : {}) });
     if (!r.ok) { const j = await r.json().catch(() => ({})); throw new Error(j.error || r.statusText); }

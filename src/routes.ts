@@ -1007,7 +1007,7 @@ const refOf = (lb: LoadedBudget): UwSnapshotData | null => (lb.annual ? lb.ref :
     budget as it would load once that month is in; nothing is saved). `opts.latest`: every T12 pin ignored (the whole
     basis on the latest posted month). `opts.calcShown`: the lines' own basis (t12CalcThrough / t12GlThrough) ignored —
     the lines built on the T12 the budget shows (the T12 review's "with every line accepted"). */
-export async function loadBudget(id: number, opts: { extraActual?: StmtData | null; latest?: boolean; calcShown?: boolean } = {}): Promise<LoadedBudget | null> {
+export async function loadBudget(id: number, opts: { extraActual?: StmtData | null; latest?: boolean; calcShown?: boolean; t12At?: string } = {}): Promise<LoadedBudget | null> {
   const XA = opts.extraActual || null;
   const budget = (await query('select * from budgets where id=$1', [id])).rows[0];
   if (!budget) return null;
@@ -1259,7 +1259,8 @@ export async function loadBudget(id: number, opts: { extraActual?: StmtData | nu
     // carries empty Nov–Dec, and those come from last year's statement
     const t12Latest = stmtActual ? await composeT12(budget.property_code, budget.py_stmt_id, stmtActual, budget.inputs?.startupExclude, 0, null, XA) : null;
     // the budget's chosen T12 end (inputs.t12Through, Troy 2026-12-02); unset = the latest posted month
-    const thr = opts.latest ? null : monthKey(budget.inputs?.t12Through);   // opts.latest: as if following the latest (the review's dry run)
+    // opts.t12At: the T12 end the lines were built on, for what goes out (loadAsBuilt)
+    const thr = opts.latest ? null : monthKey(opts.t12At || budget.inputs?.t12Through);   // opts.latest: as if following the latest (the review's dry run)
     const latestKey = t12Latest && t12Latest.lastYear ? t12Latest.lastYear * 12 + t12Latest.lastMonth - 1 : null;
     const pinned = thr != null && latestKey != null && thr < latestKey;
     const t12 = pinned && stmtActual ? (await composeT12(budget.property_code, budget.py_stmt_id, stmtActual, budget.inputs?.startupExclude, 0, thr, XA)) || t12Latest : t12Latest;
@@ -4108,6 +4109,17 @@ function t12BasisText(lb: LoadedBudget): string {
   if (/seller/i.test(actualLabel)) return `T12 = ${runs(live)} posted + seller actuals (${runs(excluded)} from the seller T12)`;
   return `T12 = ${runs(live)} × 12/${live.length} (${runs(excluded)} excluded)`;
 }
+/* WHAT GOES OUT IS ON THE T12 THE BUDGET WAS BUILT ON (Troy 2026-12-02, on the CLND 2027 summary email showing "T12
+   Actuals (Dec 2025-Nov 2026)": "Everything in this budget was done and formulated off of October financials"). When the
+   lines are built on an earlier T12 than the one the budget shows (Import, no recalculation: inputs.t12CalcThrough), the
+   workbooks and the summary email read that T12: its column, T4, CY budget, labels and the formulas off it. The app
+   keeps showing the latest T12 beside it (the grid's two Δ% columns). A GL moved onto the later T12 in the T12 review
+   shows the earlier T12 here too. */
+export async function loadAsBuilt(id: number): Promise<LoadedBudget | null> {
+  const lb = await loadBudget(id);
+  const built = lb?.annual ? lb.calc?.through : null, shown = lb?.t12Basis?.used || null;
+  return built && shown && built < shown ? loadBudget(id, { t12At: built }) : lb;
+}
 export function reviewArgs(lb: LoadedBudget, prop: any, compName: string): ReviewArgs {
   return {
     propertyCode: lb.budget.property_code, propertyName: prop?.name || lb.budget.property_code,
@@ -4180,7 +4192,7 @@ router.get('/budgets/:id/export.csv', h(async (req, res) => {
 }));
 
 router.get('/budgets/:id/export.xlsx', h(async (req, res) => {
-  const lb = await loadBudget(Number(req.params.id));
+  const lb = await loadAsBuilt(Number(req.params.id));
   if (!lb) return res.status(404).json({ error: 'Not found' });
   const prop = (await query('select * from properties where code=$1', [lb.budget.property_code])).rows[0];
   let compName = '';
@@ -4202,7 +4214,7 @@ const EMAIL_SENDERS: { re: RegExp; name: string; title: string; email: string }[
 ];
 // POST carries the Summary table drawn by the browser (a PNG data URL, `png`), placed under the text; GET has no picture
 const summaryEmailRoute = h(async (req, res) => {
-  const lb = await loadBudget(Number(req.params.id));
+  const lb = await loadAsBuilt(Number(req.params.id));
   if (!lb) return res.status(404).json({ error: 'Not found' });
   const prop = (await query('select * from properties where code=$1', [lb.budget.property_code])).rows[0] || {};
   let compName = '';
@@ -4257,6 +4269,12 @@ const summaryEmailRoute = h(async (req, res) => {
   res.setHeader('Content-Disposition', `attachment; filename="${safe}.eml"`);
   res.send(eml);
 });
+// the Summary panel on the T12 the budget was built on: the picture the summary email carries
+router.get('/budgets/:id/summary-as-built', h(async (req, res) => {
+  const lb = await loadAsBuilt(Number(req.params.id));
+  if (!lb) return res.status(404).json({ error: 'Not found' });
+  res.json({ summary: summaryOf(lb, effectiveLines(lb)) });
+}));
 router.get('/budgets/:id/summary-email.eml', summaryEmailRoute);
 router.post('/budgets/:id/summary-email.eml', summaryEmailRoute);
 
@@ -4287,7 +4305,7 @@ router.get('/export/drafts.zip', h(async (req, res) => {
   const zip = new JSZip();
   let n = 0;
   for (const id of ids) {
-    const lb = await loadBudget(id);
+    const lb = await loadAsBuilt(id);
     if (!lb) continue;
     const prop = (await query('select * from properties where code=$1', [lb.budget.property_code])).rows[0];
     let compName = '';
@@ -4318,7 +4336,7 @@ router.get('/export/bundle.zip', h(async (req, res) => {
   const { default: JSZip } = await import('jszip');
   const zip = new JSZip();
   for (const id of ids) {
-    const lb = await loadBudget(id);
+    const lb = await loadAsBuilt(id);
     if (!lb) continue;
     const code = lb.budget.property_code.toUpperCase();
     const start = lb.budget.inputs?.startMonth || 1;
@@ -4373,7 +4391,7 @@ router.get('/export/portfolio.xlsx', h(async (req, res) => {
   const label = pf.length === 1 ? pf[0] : year ? `${year} Budgets` : 'Selected Budgets';
   const sites: ReviewArgs[] = [];
   for (const r of rows) {
-    const lb = (await loadBudget(r.id))!;
+    const lb = (await loadAsBuilt(r.id))!;
     const prop = (await query('select * from properties where code=$1', [lb.budget.property_code])).rows[0];
     let compName = '';
     if (lb.budget.comp_set_id) compName = (await query('select name from comp_sets where id=$1', [lb.budget.comp_set_id])).rows[0]?.name || '';
