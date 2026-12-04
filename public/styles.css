@@ -843,6 +843,8 @@ table.ctreg tr.draft td { background: color-mix(in srgb, var(--accent) 8%, var(-
 .sumtbl tr.sumsorts th[data-sumsort]:hover { color: var(--ink, inherit); text-decoration: underline; }
 .sumtbl .sumgrpbtn { display: inline-block; padding: 0 3px; border-radius: 3px; }
 .sumtbl .sumgrpbtn:hover { background: var(--hover); }
+.sumtbl .sumunits { cursor: pointer; font-weight: 400; }
+.sumtbl .sumunits:hover { text-decoration: underline; }
 table.sumtbl.heat tr.click td.gin, table.sumtbl.heat tr.click td.gout { background: transparent; }
 /* heat: dark fills carry white text, light fills the page's own ink */
 table.sumtbl.heat td.hot, table.sumtbl.heat td.hot .sumsub { color: #fff !important; }

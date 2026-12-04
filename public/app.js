@@ -9313,8 +9313,8 @@ function summaryScreenEml(root, d) {
     const region = (typeof REGIONS_UI !== 'undefined' && REGIONS_UI[S.region]) || 'North Dakota';
     const today = new Date();
     const dateTxt = today.toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' });
-    const sortTh = S.sumSort && S.sumSort.k ? tbl.querySelector(`th[data-sumsort="${S.sumSort.k}"]`) : null;
-    const sortTxt = sortTh ? ` Sorted by ${txt(sortTh).replace(/[▲▼▸▾]/g, '').trim()}, ${S.sumSort.dir === 'asc' ? 'lowest' : 'highest'} first${S.sumSortAll ? ', across every property' : ', within each region'}.` : '';
+    const sortTh = S.sumSort && S.sumSort.k ? tbl.querySelector(S.sumSort.k === 'units' ? '[data-sumunits]' : `th[data-sumsort="${S.sumSort.k}"]`) : null;
+    const sortTxt = sortTh ? ` Sorted by ${S.sumSort.k === 'units' ? 'unit count' : S.sumSort.k === 'code' ? 'property' : txt(sortTh).replace(/[▲▼▸▾]/g, '').trim()},${S.sumSort.dir === 'asc' ? 'lowest' : 'highest'} first${S.sumSortAll ? ', across every property' : ', within each region'}.` : '';
     const heatTxt = S.sumHeat ? ' Shading: each property against the rest of its region, green = better per unit (more income / NOI, less expense), amber to red = worse, darker the further off.' : '';
     const p = (t) => `<p style="font-family:Arial,sans-serif; font-size:13px; color:#1d232b; margin:0 0 8px">${t}</p>`;
     const body = `<html><head><meta charset="utf-8"></head><body>
@@ -9398,31 +9398,47 @@ function renderSummary(el) {
     };
   }
   const heatSide = mode === 'ref' ? 'ref' : 'bud';
-  // the rest of the region: its dollars over its units, or (a GPR-share column) its dollars over its GPR
-  const peerPu = (c, self, peers) => {
+  /* HEAT AND SORT READ ONE FIGURE (Troy 2026-12-03: "Why doesn't shading match the sort order?? Shading and the sort are
+     both supposed to be tied to the per unit. It should not be all over the place in terms of colors when sorted"):
+     `heatFig` is a property's figure for a column, its $ / unit / year (its share of GPR for LTL / concessions /
+     vacancy), and both the sort and the shading read it. The shading measures it against ONE benchmark per column, the
+     group the rows are ranked in (every property when sorted across all, else the region), self included, so a higher
+     figure always shades further the same way and a sorted column runs as one gradient. */
+  const heatFig = (c, p) => {
+    if (!p || !p.cmp || !p.cmp.hasRef) return null;
+    if (c.gp) return gprShare(p.cmp.cat, c, heatSide);
+    const v = c.get ? c.get(p) : sumVal(p.cmp.cat, c);
+    return v && p.units ? Math.abs(v[heatSide]) / p.units : null;
+  };
+  const heatAll = !!(S.sumSort && S.sumSort.k && S.sumSortAll);
+  const benchMemo = new Map();
+  // the group's figure: its dollars over its units (over its GPR on a share column)
+  const groupFig = (c, list, key) => {
+    const mk = `${c.k}|${key}`;
+    if (benchMemo.has(mk)) return benchMemo.get(mk);
     let dol = 0, u = 0;
-    for (const q of peers || []) {
-      if (q === self || !q.cmp || !q.cmp.hasRef || !q.units) continue;
+    for (const q of list || []) {
+      if (!q.cmp || !q.cmp.hasRef || !q.units) continue;
       const vq = c.get ? c.get(q) : sumVal(q.cmp.cat, c);
       if (!vq) continue;
       const base = c.gp ? (q.cmp.cat['1'] || {})[heatSide] : q.units;
       if (!base) continue;
       dol += Math.abs(vq[heatSide]); u += base;
     }
-    return u ? dol / u : null;
+    const out = u ? dol / u : null;
+    benchMemo.set(mk, out);
+    return out;
   };
   const gpP = (x, dp = 2) => (x == null || !Number.isFinite(x) ? '—' : `${(x * 100).toFixed(dp)}%`);
   function heatOf(c, v, units, self, peers) {
     if (!S.sumHeat || !self || !units) return null;
     // EVERY TILE SHADED (Troy 2026-12-03: "The heat map is supposed to be tied to the per unit number. Everything should
-    // be shaded"): no plain band; a line the rest of the region doesn't carry compares with every other property, and
-    // one the others carry at $0 reads as fully off
-    let avg = peerPu(c, self, peers), scope = `the rest of ${regionGroup(self.region)}`;
-    if (avg == null) { avg = peerPu(c, self, d.properties); scope = 'the other properties'; }
-    if (avg == null) return null;
-    const pu = c.gp ? gprShare(self.cmp.cat, c, heatSide) : Math.abs(v[heatSide]) / units;
-    if (pu == null) return null;
-    const dev = avg ? (pu - avg) / avg : (pu > 0 ? 1 : 0);
+    // be shaded"): no plain band
+    const scope = heatAll ? `all ${d.properties.length} properties` : regionGroup(self.region);
+    const avg = groupFig(c, heatAll ? d.properties : peers, heatAll ? '*' : scope);
+    const pu = heatFig(c, self);
+    if (avg == null || pu == null) return null;
+    const dev = avg ? (pu - avg) / avg : 0;
     // GOOD / BAD SCALE (Troy 2026-12-03: "more varied and more vivid", "No green either", "use dark colors and invert the
     // text color to light"): better than the region (more income / NOI per unit, less expense or loss per unit) runs
     // light → dark green, worse runs amber → orange → deep red; from 15% off the fill is dark and the text turns white
@@ -9510,19 +9526,16 @@ function renderSummary(el) {
   const sortVal = (p, key) => {
     const r = rowData([p]), c0 = p.cmp || {};
     if (key === 'code') return String(p.code);
+    if (key === 'units') return p.units || null;   // the unit count (Troy 2026-12-03: "Add in a sort by unit count as well")
     if (key === 'upd') return p.updatedAt ? Date.parse(p.updatedAt) : null;
     if (key === 'guide') return r.cat && r.cat.noi ? gr(r.cat.noi.bud, r.cat.noi.ref) : null;
-    if (key === 'sp') return c0.sp == null ? null : perU(heatSide === 'ref' ? (c0.spRef || 0) : c0.sp, r.units);
+    if (key === 'sp') return c0.sp == null ? null : heatFig(SP_HEAT, p);
     if (key === 'cy') return r.overCy;
     if (key === 'coc') return c0.coc != null && c0.capital ? c0.coc : null;
+    // the heat map's own figure, `heatFig` (Troy 2026-12-03: "It is sorting by %, not the $ amount"; "And thus why that
+    // is what it should sort by"), in every view
     const col = SUM_COLS.find((x) => x.k === key);
-    const v = col ? sumVal(r.cat, col) : null;
-    if (!v) return null;
-    // the heat map's own figure (Troy 2026-12-03: "It is sorting by %, not the $ amount"; "The heat map is supposed to be
-    // tied to the per unit number ... And thus why that is what it should sort by"): the $ / unit / year (the budget's,
-    // the T12's in the T12 $ view), the share of GPR for LTL / concessions / vacancy, in every view
-    if (col.gp) return gprShare(r.cat, col, heatSide);
-    return perU(v[heatSide], r.ctx.units);
+    return col ? heatFig(col, p) : null;
   };
   const sortOn = S.sumSort && S.sumSort.k ? S.sumSort : null;
   const sorted = (list) => {
@@ -9595,7 +9608,7 @@ function renderSummary(el) {
       </div>
       ${d.properties.length ? `<div class="sumwrap"><table class="sumtbl${S.sumHeat ? ' heat' : ''}">
         <tr class="grp"><th class="l stick"></th><th></th><th class="cmp1 c" colspan="${cols.length}">Compare to T12 <span style="text-transform:none; font-weight:400">(acquisitions: UW Year 1) · ${modeName}${mode === 'pct' ? `, ${unitTxt} under each %` : `, ${unitTxt}`}</span></th><th colspan="4"></th></tr>
-        <tr class="sumsorts"><th class="l stick"${sortAttr('code')} title="Sort by property">Property${sortArrow('code')}</th><th class="l"${sortAttr('guide')} title="Exec-team guidance: growth over the T12 · click to sort on NOI growth">Guidance${sortArrow('guide')}</th>
+        <tr class="sumsorts"><th class="l stick"${sortAttr('code')} title="Sort by property">Property${sortArrow('code')} <span class="sumunits" data-sumunits title="Sort by unit count">· Units${sortArrow('units')}</span></th><th class="l"${sortAttr('guide')} title="Exec-team guidance: growth over the T12 · click to sort on NOI growth">Guidance${sortArrow('guide')}</th>
           ${cols.map((c, i) => c.grp
             ? `<th class="${i === 0 ? 'cmp1' : ''} sgrp sgrph"${sortAttr(c.k)} title="${esc(c.t)} · click to sort · ${S.sumOpen.has(c.grp) ? '▾ condenses' : '▸ breaks out'} the group"><span class="sumgrpbtn" data-sumgrp="${c.grp}">${S.sumOpen.has(c.grp) ? '▾' : '▸'}</span> ${esc(c.h)}${sortArrow(c.k)}</th>`
             : `<th class="${i === 0 ? 'cmp1' : ''} ${c.in ? 'sin' : ''}"${sortAttr(c.k)} title="${esc(c.t)}${c.gp ? ' as a share of GPR' : ''} · click to sort">${esc(c.h)}${sortArrow(c.k)}${c.gp ? '<div class="sumsub">% of GPR</div>' : ''}</th>`).join('')}
@@ -9603,7 +9616,7 @@ function renderSummary(el) {
           <th${sortAttr('cy')} title="NOI over the FY ${fyYear} budget (Jan–Dec ${fyYear}; the guidance: never below it). Hover a cell for the budget it reads · click to sort">NOI vs ${fyYear} bud${sortArrow('cy')}</th><th${sortAttr('coc')} title="Cash on cash · click to sort">CoC${sortArrow('coc')}</th><th class="l"${sortAttr('upd')} title="Click to sort">Updated${sortArrow('upd')}</th></tr>
         ${body}
       </table></div>
-      <p class="muted" style="font-size:11.5px; margin:8px 0 0">Each property's latest ${d.year} budget. The compare columns are the compare card's subtotals with the same math, always against the trailing-12 for annual budgets (the guidance is growth over the T12, whatever a budget's own compare card is set to) and against UW Year 1 for acquisitions. <span class="gin-key">Green</span> = meets the 2027 guidance memo, <span class="gout-key">red</span> = misses it${gTxt ? `: ${esc(gTxt)}` : ''}. Hover a cell for the exact target and why. The colours stay on in every view. Numbers typed in a budget's own target boxes are not used here. Under each growth % is the budget's dollars per unit per year (a subtotal's dollars over its units); hover a cell for the T12 / UW and budget totals.${S.sumDetail ? ' In the income detail, loss to lease, concessions and vacancy read as a share of GPR: the budget’s, with the T12 / UW share under it (Δ $: the change in points); the heat map and the sort compare that share.' : ''} Each portfolio (Minot 4, Williston 2, Basin 2, Bismarck 4, Jamestown 2) and each region opens with a subtotal (above its properties) that adds its properties' dollars, its growth on those sums; click a subtotal to collapse or open it. NOI vs ${fyYear} budget reads each property's FY ${fyYear} budget statement (Jan–Dec). Click a property to open it. Click a header to sort every property by the figure the heat map reads: its $ / unit / year (the budget’s; the T12’s in the T12 $ view), % of GPR for loss to lease, concessions and vacancy; By region ranks them inside each region.${S.sumHeat ? ` Heat map: each property's $ per unit (${mode === 'ref' ? 'the T12' : 'the budget'}) against the rest of its region, <span class="heat-g-key">green</span> = better than the region (more income / NOI, less expense per unit), <span class="heat-b-key">amber → orange → red</span> = worse, darker the further off (deepest at 30%), every property tile shaded; in the heat map the cell text is plain, the guidance stays in the tooltip, the subtotals and the Guidance column; hover a cell for both figures.` : ''}</p>`
+      <p class="muted" style="font-size:11.5px; margin:8px 0 0">Each property's latest ${d.year} budget. The compare columns are the compare card's subtotals with the same math, always against the trailing-12 for annual budgets (the guidance is growth over the T12, whatever a budget's own compare card is set to) and against UW Year 1 for acquisitions. <span class="gin-key">Green</span> = meets the 2027 guidance memo, <span class="gout-key">red</span> = misses it${gTxt ? `: ${esc(gTxt)}` : ''}. Hover a cell for the exact target and why. The colours stay on in every view. Numbers typed in a budget's own target boxes are not used here. Under each growth % is the budget's dollars per unit per year (a subtotal's dollars over its units); hover a cell for the T12 / UW and budget totals.${S.sumDetail ? ' In the income detail, loss to lease, concessions and vacancy read as a share of GPR: the budget’s, with the T12 / UW share under it (Δ $: the change in points); the heat map and the sort compare that share.' : ''} Each portfolio (Minot 4, Williston 2, Basin 2, Bismarck 4, Jamestown 2) and each region opens with a subtotal (above its properties) that adds its properties' dollars, its growth on those sums; click a subtotal to collapse or open it. NOI vs ${fyYear} budget reads each property's FY ${fyYear} budget statement (Jan–Dec). Click a property to open it. Click a header to sort every property by the figure the heat map reads: its $ / unit / year (the budget’s; the T12’s in the T12 $ view), % of GPR for loss to lease, concessions and vacancy; By region ranks them inside each region.${S.sumHeat ? ` Heat map: each property's $ per unit (${mode === 'ref' ? 'the T12' : 'the budget'}; % of GPR for loss to lease, concessions and vacancy) against ${S.sumSort && S.sumSort.k && S.sumSortAll ? 'all the properties together (sorted across every property)' : 'its region together'}, the same figure the sort reads, <span class="heat-g-key">green</span> = better than that benchmark (more income / NOI, less expense per unit), <span class="heat-b-key">amber → orange → red</span> = worse, darker the further off (deepest at 30%), every property tile shaded; in the heat map the cell text is plain, the guidance stays in the tooltip, the subtotals and the Guidance column; hover a cell for both figures.` : ''}</p>`
       : `<p class="muted">No ${d.year} budgets yet.</p>`}
     </div>`;
   el.querySelector('#sum-year').addEventListener('change', (e) => loadSummary(Number(e.target.value)));
@@ -9622,6 +9635,12 @@ function renderSummary(el) {
   const saveSort = () => { store('bt-sumsort', JSON.stringify(S.sumSort)); render(); };
   const un = el.querySelector('#sum-unsort'); if (un) un.addEventListener('click', () => { S.sumSort = null; saveSort(); });
   el.querySelectorAll('[data-sumall]').forEach((b) => b.addEventListener('click', () => { S.sumSortAll = b.dataset.sumall === '1'; store('bt-sumsortall', S.sumSortAll ? '1' : '0'); render(); }));
+  { const us = el.querySelector('[data-sumunits]'); if (us) us.addEventListener('click', (ev) => {
+    ev.stopPropagation();   // the Property header around it sorts by code
+    const cur = S.sumSort && S.sumSort.k === 'units' ? S.sumSort.dir : null;
+    S.sumSort = !cur ? { k: 'units', dir: 'desc' } : cur === 'desc' ? { k: 'units', dir: 'asc' } : null;
+    saveSort();
+  }); }
   el.querySelectorAll('th[data-sumsort]').forEach((th) => th.addEventListener('click', () => {
     const k = th.dataset.sumsort, first = k === 'code' ? 'asc' : 'desc', second = first === 'asc' ? 'desc' : 'asc';
     const cur = S.sumSort && S.sumSort.k === k ? S.sumSort.dir : null;
