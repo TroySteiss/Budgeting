@@ -3773,7 +3773,8 @@ function openNotesPaste(opts = {}) {
   // existing note". So: read the text, write every note that lands on an empty line (or only refreshes the
   // "Line $X vs items $Y" check), and stop only for the lines that already carry a different note.
   let text = opts.text || '', fileName = opts.fileName || '', prev = null, err = '', busy = false, timer = null, wrote = null;
-  const ticked = new Set();                                   // "budgetId:gl" of the replacements Troy picks
+  const choice = new Map();                                   // "budgetId:gl" → 'replace' | 'combine' (unset = keep)
+  const NP_ACTS = [['keep', 'Keep'], ['replace', 'Replace'], ['combine', 'Combine']];
   const keyOf = (g, r) => `${g.budgetId}:${r.gl}`;
   const all = () => ((prev && prev.groups) || []).flatMap((g) => g.rows.map((r) => ({ g, r })));
   const fresh = () => all().filter(({ g, r }) => g.budgetId != null && !r.error && !r.same && !r.replaces);
@@ -3781,6 +3782,10 @@ function openNotesPaste(opts = {}) {
   const noBudget = () => ((prev && prev.groups) || []).filter((g) => g.budgetId == null).map((g) => String(g.property).toUpperCase());
   const notFound = () => all().filter(({ g, r }) => g.budgetId != null && r.error);
   const props = (list) => new Set(list.map(({ g }) => g.budgetId)).size;
+  const repLabel = () => {
+    const nr = [...choice.values()].filter((v) => v === 'replace').length, nc = choice.size - nr;
+    return choice.size ? `Save ${[nr ? `${nr} replaced` : '', nc ? `${nc} combined` : ''].filter(Boolean).join(', ')}` : 'Save';
+  };
   const paint = () => {
     const f = fresh(), c = clashes(), nb = noBudget(), nf = notFound();
     const same = all().filter(({ r }) => r.same).length;
@@ -3792,14 +3797,19 @@ function openNotesPaste(opts = {}) {
       ${err ? `<div class="err">${esc(err)}</div>` : ''}
       ${prev && !review ? `<p style="font-size:12.5px; margin:8px 0 0">${f.length ? `<b>${f.length} note${f.length === 1 ? '' : 's'}</b> to write${props(f) > 1 ? ` on ${props(f)} budgets` : ''}.` : 'No new notes to write.'}${c.length ? ` <b>${c.length}</b> would replace an existing note: you'll see ${c.length === 1 ? 'it' : 'them'} next.` : ''}${same ? ` <span class="muted">${same} already ${same === 1 ? 'has' : 'have'} this note.</span>` : ''}</p>
         ${nb.length || nf.length || (prev.skipped || []).length ? `<p class="muted" style="font-size:11.5px; margin:4px 0 0">Not written: ${[nb.length ? `no ${yearOf()} budget for ${nb.join(', ')}` : '', nf.length ? `${nf.length} GL${nf.length === 1 ? '' : 's'} not on the budget (${nf.slice(0, 8).map(({ g, r }) => `${String(g.property).toUpperCase()} ${r.gl}`).join(', ')}${nf.length > 8 ? '…' : ''})` : '', (prev.skipped || []).length ? `<span title="${esc(prev.skipped.join(String.fromCharCode(10)))}">${prev.skipped.length} row${prev.skipped.length === 1 ? '' : 's'} with no GL or note (hover)</span>` : ''].filter(Boolean).join(' · ')}.</p>` : ''}` : ''}
-      ${review ? `<p style="font-size:12.5px; margin:0 0 6px">${wrote ? `${wrote} note${wrote === 1 ? '' : 's'} written. ` : ''}<b>${c.length} line${c.length === 1 ? '' : 's'} already ${c.length === 1 ? 'has a' : 'have a'} different note.</b> Tick the ones to replace; the rest keep their note.</p>
+      ${review ? `<p style="font-size:12.5px; margin:0 0 6px">${wrote ? `${wrote} note${wrote === 1 ? '' : 's'} written. ` : ''}<b>${c.length} line${c.length === 1 ? '' : 's'} already ${c.length === 1 ? 'has a' : 'have a'} different note.</b> For each, keep the note it has, replace it, or combine both (the note now, then the new one).</p>
+        <div class="row" style="gap:6px; align-items:center; margin:0 0 6px; font-size:12px"><span class="muted">All:</span>${NP_ACTS.map(([a, l]) => `<button class="btn sub sm" data-npall="${a}">${l} all</button>`).join('')}</div>
         <div style="max-height:52vh; overflow:auto"><table class="list np-tbl">
-        <tr><th><input type="checkbox" id="np-all" ${ticked.size === c.length ? 'checked' : ''} title="Tick or untick all"></th>${props(c) > 1 || c.some(({ g }) => !g.here) ? '<th class="l">Site</th>' : ''}<th class="l">GL</th><th class="l">Account</th><th class="l">Note now</th><th class="l">New note</th></tr>
-        ${c.map(({ g, r }) => `<tr><td><input type="checkbox" data-np="${keyOf(g, r)}" ${ticked.has(keyOf(g, r)) ? 'checked' : ''}></td>${props(c) > 1 || c.some(({ g: x }) => !x.here) ? `<td>${esc(String(g.property).toUpperCase())}</td>` : ''}<td>${esc(r.gl)}</td><td class="l">${esc(r.account || '')}</td><td class="l np-note">${esc(r.was)}</td><td class="l np-note">${esc(r.next)}</td></tr>`).join('')}
+        <tr><th class="l">Keep / replace / combine</th>${props(c) > 1 || c.some(({ g }) => !g.here) ? '<th class="l">Site</th>' : ''}<th class="l">GL</th><th class="l">Account</th><th class="l">Note now</th><th class="l">Note it gets</th></tr>
+        ${c.map(({ g, r }) => {
+          const k = keyOf(g, r), a = choice.get(k) || 'keep';
+          const gets = a === 'replace' ? r.next : a === 'combine' ? (r.combined || r.next) : r.was;
+          return `<tr><td style="white-space:nowrap"><span class="np-seg">${NP_ACTS.map(([v, l]) => `<button class="${a === v ? 'on' : ''}" data-npc="${k}" data-v="${v}">${l}</button>`).join('')}</span></td>${props(c) > 1 || c.some(({ g: x }) => !x.here) ? `<td>${esc(String(g.property).toUpperCase())}</td>` : ''}<td>${esc(r.gl)}</td><td class="l">${esc(r.account || '')}</td><td class="l np-note">${esc(r.was)}</td><td class="l np-note${a === 'keep' ? ' muted' : ''}">${esc(gets)}</td></tr>`;
+        }).join('')}
         </table></div>` : ''}
       <div class="row" style="justify-content:flex-end; margin-top:10px; gap:6px">
         <button class="btn sub" id="np-x">${review ? 'Keep the rest' : 'Close'}</button>
-        ${review ? `<button class="btn" id="np-rep" ${ticked.size && !busy ? '' : 'disabled'}>Replace ${ticked.size}</button>`
+        ${review ? `<button class="btn" id="np-rep" ${choice.size && !busy ? '' : 'disabled'}>${busy ? 'Writing…' : repLabel()}</button>`
           : `<button class="btn" id="np-go" ${prev && (f.length || c.length) && !busy ? '' : 'disabled'}>${busy ? 'Writing…' : f.length ? `Write ${f.length} note${f.length === 1 ? '' : 's'}` : 'Review replacements'}</button>`}</div>`;
     const ta = dlg.querySelector('#np-text');
     if (ta) ta.addEventListener('input', () => { text = ta.value; fileName = ''; clearTimeout(timer); timer = setTimeout(load, 350); });
@@ -3810,12 +3820,16 @@ function openNotesPaste(opts = {}) {
       text = await file.text(); fileName = file.name;
       load();
     });
-    dlg.querySelectorAll('[data-np]').forEach((cb) => cb.addEventListener('change', () => {
-      if (cb.checked) ticked.add(cb.dataset.np); else ticked.delete(cb.dataset.np);
-      paint();
+    const keepScroll = (fn) => { const sc = (dlg.querySelector('.np-tbl') || {}).parentElement; const top = sc ? sc.scrollTop : 0; fn(); const s2 = (dlg.querySelector('.np-tbl') || {}).parentElement; if (s2) s2.scrollTop = top; };
+    dlg.querySelectorAll('[data-npc]').forEach((bt) => bt.addEventListener('click', () => {
+      if (bt.dataset.v === 'keep') choice.delete(bt.dataset.npc); else choice.set(bt.dataset.npc, bt.dataset.v);
+      keepScroll(paint);
     }));
-    const al = dlg.querySelector('#np-all');
-    if (al) al.addEventListener('change', () => { ticked.clear(); if (al.checked) for (const { g, r } of c) ticked.add(keyOf(g, r)); paint(); });
+    dlg.querySelectorAll('[data-npall]').forEach((bt) => bt.addEventListener('click', () => {
+      choice.clear();
+      if (bt.dataset.npall !== 'keep') for (const { g, r } of c) choice.set(keyOf(g, r), bt.dataset.npall);
+      keepScroll(paint);
+    }));
     dlg.querySelector('#np-x').addEventListener('click', () => { dlg.close(); if (wrote) done(wrote, 0); });
     const go = dlg.querySelector('#np-go'); if (go) go.addEventListener('click', writeFresh);
     const rp = dlg.querySelector('#np-rep'); if (rp) rp.addEventListener('click', replace);
@@ -3827,13 +3841,13 @@ function openNotesPaste(opts = {}) {
     if (at) { const t2 = dlg.querySelector('#np-text'); if (t2) { t2.focus(); t2.setSelectionRange(at[0], at[1]); } }
   };
   async function load() {
-    err = ''; wrote = null; ticked.clear();
+    err = ''; wrote = null; choice.clear();
     if (!text.trim()) { prev = null; keepCaret(paint); return; }
     try { prev = await POST(url, { text, ...extra }); } catch (e) { err = e.message || String(e); prev = null; }
     keepCaret(paint);
   }
-  const write = async (picks) => {
-    const r = await POST(url, { text, ...extra, apply: true, picks });
+  const write = async (picks, combine = []) => {
+    const r = await POST(url, { text, ...extra, apply: true, picks, combine });
     const w = r.notesWritten || [];
     delete r.notesWritten;
     if (b) S.bv = r;
@@ -3841,7 +3855,7 @@ function openNotesPaste(opts = {}) {
   };
   function done(n, replaced) {
     render();
-    toastMsg(`${n} note${n === 1 ? '' : 's'} written${replaced ? ` (${replaced} replaced)` : ''}. No amount changed; each budget has a save point "Before pasting line notes".`);
+    toastMsg(`${n} note${n === 1 ? '' : 's'} written${replaced ? ` (${replaced} replaced or combined)` : ''}. No amount changed; each budget has a save point "Before pasting line notes".`);
   }
   async function writeFresh() {
     const f = fresh(), c = clashes();
@@ -3858,8 +3872,8 @@ function openNotesPaste(opts = {}) {
   async function replace() {
     busy = true; paint();
     try {
-      const n = ticked.size;
-      await write([...ticked]);
+      const n = choice.size;
+      await write([...choice.keys()], [...choice].filter(([, v]) => v === 'combine').map(([k]) => k));
       dlg.close(); done((wrote || 0) + n, n);
     } catch (e) { busy = false; err = e.message || String(e); paint(); }
   }

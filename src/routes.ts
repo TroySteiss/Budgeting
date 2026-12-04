@@ -25,7 +25,7 @@ import {
   calendarSlice, monthLabels, applyRounding, zero12, r2, sum, rollup, rotate12, CURVES, WAGE_GLS, type Lease, type SellerUtilRow,
   actualizeFromComparison, applyActuals, injectPreStartActuals, ownershipIndexOf, actualKey, parseActualKey, type ActualizedMonth,
   calYearOf, calMonthOf,
- companionNoiOf, recalcReview, draftChangedMonths, stillChanging, scaleKeepShape, hapOutOfGpr, clearedImportMonths, importShapeOf, parseNoteBreakdown, noteWithCheck, stripNoteCheck,
+ companionNoiOf, recalcReview, draftChangedMonths, stillChanging, scaleKeepShape, hapOutOfGpr, clearedImportMonths, importShapeOf, parseNoteBreakdown, noteWithCheck, stripNoteCheck, combineNotes,
 } from '../shared/domain.js';
 
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 50 * 1024 * 1024 } });
@@ -3047,14 +3047,17 @@ async function lineNotesRun(req: Request, text: string, anchor: LoadedBudget | n
       const next = noteWithCheck(r.note, total, r.amount).slice(0, 2000);
       // replaces: the line already has a different note (not just a refreshed "Line $X vs items $Y"): Troy reviews those
       const replaces = !!(ln.note || '').trim() && stripNoteCheck(ln.note).trim() !== stripNoteCheck(next).trim();
-      return { ...r, account: ac.name, total, was: ln.note || '', next, same: next === (ln.note || ''), replaces };
+      return { ...r, account: ac.name, total, was: ln.note || '', next, same: next === (ln.note || ''), replaces,
+        ...(replaces ? { combined: combineNotes(ln.note || '', next).slice(0, 2000) } : {}) };
     }) as any[] };
   }).sort((x, y) => (x.here === y.here ? x.property.localeCompare(y.property) : x.here ? -1 : 1));
   if (req.body?.apply !== true) return { status: 200, body: { groups, skipped, year } };
-  // `picks`: "budgetId:gl" for each row to write
+  // `picks`: "budgetId:gl" for each row to write; `combine`: those (of the replacing rows) that keep both notes
   const pick = new Set((Array.isArray(req.body?.picks) ? req.body.picks : []).map(String));
+  const both = new Set((Array.isArray(req.body?.combine) ? req.body.combine : []).map(String));
   const plan = groups.filter((g) => g.budgetId != null)
-    .map((g) => ({ g, go: g.rows.filter((r: any) => !r.error && !r.same && pick.has(`${g.budgetId}:${r.gl}`)) as { gl: string; next: string }[] }))
+    .map((g) => ({ g, go: g.rows.filter((r: any) => !r.error && !r.same && pick.has(`${g.budgetId}:${r.gl}`))
+      .map((r: any) => ({ gl: r.gl as string, next: (r.combined && both.has(`${g.budgetId}:${r.gl}`) ? r.combined : r.next) as string })) }))
     .filter((x) => x.go.length);
   if (!plan.length) return { status: 400, body: { error: 'No note to write: nothing picked changes a note' } };
   const user = req.session.username || '';

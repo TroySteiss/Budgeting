@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { parseNoteBreakdown, noteWithCheck, stripNoteCheck } from '../shared/domain.js';
+import { parseNoteBreakdown, noteWithCheck, stripNoteCheck, combineNotes } from '../shared/domain.js';
 
 const PASTE = `GL\tLine\tAmount\tWhat's in it
 7324\tSP Doors/Windows\t$100,000\tElectronic locks (carried over, see note 3)
@@ -72,5 +72,21 @@ ecnd,7385,SP Common Area Upgrades,52000.0,"Second Playground $20,000; Convert ga
   });
   it('the same GL at two properties stays two rows', () => {
     expect(parseNoteBreakdown('clnd\t7325\t5000\tAllowance\ntpnd\t7325\t5000\tAllowance').rows.length).toBe(2);
+  });
+});
+
+describe('combineNotes', () => {
+  it('the old note, then the new one, the new check last', () => {
+    expect(combineNotes('outdoor pool furniture', 'Underground sweeper · Line $10,000 vs items $15,000'))
+      .toBe('outdoor pool furniture · Underground sweeper · Line $10,000 vs items $15,000');
+    expect(combineNotes('striping $8k', 'Asphalt minimum top-up $10K')).toBe('striping $8k · Asphalt minimum top-up $10K');
+  });
+  it('an old check is dropped; combining twice does not double the text', () => {
+    const once = combineNotes('3 AC replacements · Line $1 vs items $2', 'Boiler allowance · Line $30,000 vs items $15,000');
+    expect(once).toBe('3 AC replacements · Boiler allowance · Line $30,000 vs items $15,000');
+    expect(combineNotes(once, 'Boiler allowance · Line $30,000 vs items $15,000')).toBe(once);
+  });
+  it('no old note: the new one', () => {
+    expect(combineNotes('', 'Asphalt')).toBe('Asphalt');
   });
 });

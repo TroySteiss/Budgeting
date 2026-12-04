@@ -1837,6 +1837,15 @@ export function parseNoteBreakdown(text: string, names: Record<string, string> =
     by a dollar or more (Troy 2026-12-04). A check already on the note is replaced, so pasting again does not stack. */
 const NOTE_CHECK = /\s*·\s*Line -?\$[\d,]+ vs items -?\$[\d,]+\s*$/;
 export const stripNoteCheck = (note: string): string => String(note || '').replace(NOTE_CHECK, '');
+/** Both notes (Troy 2026-12-04: "Make it so that I can combine the notes too"): the line's note, then the new one, with
+    the new "Line $X vs items $Y" check (if any) last. A note already holding the new text is not doubled. */
+export function combineNotes(was: string, next: string): string {
+  const a = stripNoteCheck(was).trim(), nb = stripNoteCheck(next), b = nb.trim();
+  const check = next.slice(nb.length);
+  if (!a) return next;
+  if (!b || a.toLowerCase().includes(b.toLowerCase())) return `${a}${check}`;
+  return `${a} · ${b}${check}`;
+}
 export function noteWithCheck(note: string, lineTotal: number, items: number | null): string {
   const base = stripNoteCheck(note).trim();
   if (items == null || Math.abs(Math.round(lineTotal) - Math.round(items)) < 1) return base;
