@@ -1809,6 +1809,19 @@ function compareOf(lb: LoadedBudget, lines: BudgetLine[]) {
       } else cat.vac = { ...c3, whole: true } as any;
     }
   }
+  /* RENT FIRST TO LAST MONTH (Riley 2026-12-04: "rent growth expectations per unit from January to December (I.e we need
+     to raise rents by $30/unit at X site)"): the in-place rent the budget carries in its first and its last month, net
+     GPR (GPR + HAP, category 1, after loss to lease): `ref` = the first month, `bud` = the last. The Summary reads
+     (last − first) ÷ units, the $ / unit / month the rents rise over the year. `rentMkt`: the same on market GPR alone. */
+  {
+    const ng = new Array(12).fill(0), mk = new Array(12).fill(0);
+    for (const l of lines) {
+      const pc = lb.coaMap.get(l.gl_code)?.pcode;
+      if (pc !== '1' && pc !== 'loss') continue;
+      for (let i = 0; i < 12; i++) { const v = Number(l.months[i]) || 0; ng[i] += v; if (pc === '1') mk[i] += v; }
+    }
+    if (ng[0] || ng[11]) { cat.rent = { ref: r2(ng[0]), bud: r2(ng[11]) }; cat.rentMkt = { ref: r2(mk[0]), bud: r2(mk[11]) }; }
+  }
   const k = kpis(new Map(lines.map((l) => [l.gl_code, l.months])), Number(lb.budget.inputs?.capital) || 0, lb.companionNoi?.amount || 0);
   const gr = uwOn && lb.y1Plan ? uwGuide(lb, lines) : lb.annual && lb.actualCal ? guidanceCheck({ lines, coaList: lb.coa, t12: lb.actualCal, cyBudget: lb.fyBudget?.rawCal ?? lb.budgetCal, lastMonth: lb.lastMonth || 10,
     startMonth: Number(lb.budget.inputs?.startMonth) || 1, units, capital: Number(lb.budget.inputs?.capital) || 0, guidance: lb.guidance, insurancePerUnit: uwInsuranceRate(lb) }) : null;
@@ -3750,9 +3763,13 @@ router.get('/summary', h(async (req, res) => {
       if (mark) return { status: 'na', text: 'marked n/a', marked: { ...mark, was: res.status, wasText: res.text } } as any;
       return res;
     });
+    const so = summaryOf(lb, lines), cmp = compareOf(lb, lines);
+    // TOTAL INCOME OVER THE T4 (Riley 2026-12-04: "add total income growth over T4 for the heat map"): the budget's total
+    // income over the last four months annualized, both off the Summary's own rows (5070 + 5190)
+    if (so.t4) cmp.cat.egi4 = { ref: so.t4.income, bud: so.bud.income };
     out.push({ id: r.id, code: r.property_code, name: r.name, region: String(r.market || '').trim() || 'Other', type: r.budget_type, status: r.status, updatedAt: r.updated_at,
-               stale: lb.budget.calc_version !== ENGINE_VERSION, ...summaryOf(lb, lines), units: Number(lb.budget.inputs?.units) || Number(r.units) || 0,
-               cmp: compareOf(lb, lines), review: reviewRes });
+               stale: lb.budget.calc_version !== ENGINE_VERSION, ...so, units: Number(lb.budget.inputs?.units) || Number(r.units) || 0,
+               cmp, review: reviewRes });
   }
   const years = (await query('select distinct year from budgets order by year desc')).rows.map((x: any) => Number(x.year));
   res.json({ year, years, properties: out, guidance: await loadGuidance(), reviewRules: review.rules, reviewDefault: review.isDefault });

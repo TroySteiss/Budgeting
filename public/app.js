@@ -9671,7 +9671,7 @@ async function loadSummary(year) {
 }
 /* the compare card's rows, in its order. `of` = a subtotal of other rows; `d` = income detail (shown when opened) */
 // the heat map's good direction: these run green when bigger per unit; every other column (expenses, losses) when smaller
-const HEAT_UP_GOOD = new Set(['1', 'ngpr', 'rental', '4', '5', 'oth', 'egi', 'noi', 'noix']);
+const HEAT_UP_GOOD = new Set(['1', 'ngpr', 'rental', '4', '5', 'oth', 'egi', 'egi4', 'noi', 'noix']);
 const SUM_COLS = [
   { k: '1', h: 'GPR', t: 'Gross Potential Rent', d: true },
   // LTL, concessions, vacancy read as a share of GPR (Troy 2026-12-03: "show as % of GPR for LTL, Conc, Vacancy. For those,
@@ -9684,10 +9684,20 @@ const SUM_COLS = [
   { k: 'vac', h: 'Vacancy', t: 'Vacancy (5031)', d: true, gp: true },
   { k: 'dq', h: 'Delinq / loss', t: 'Delinquency, prior-period collections & other loss (the rest of the rental loss)', d: true, gp: true },
   { k: 'rental', h: 'Rental inc', t: 'Total Rental Income', of: ['1', 'loss', '2', 'vac', 'dq'] },
+  /* RENT RAISE OVER THE YEAR (Riley 2026-12-04: "rent growth expectations per unit from January to December (I.e we need
+     to raise rents by $30/unit at X site)"): the server's cat.rent, net GPR (in-place rent with HAP, after loss to lease)
+     in the budget's first month (ref) and last (bud). `fig: 'step'`: the cell, heat and sort read (last − first) ÷ units,
+     $ / unit / month, the same in every view. A bigger raise shades warm: more the site has to push rents to hit it.
+     `span`: the gap to the group that takes full colour. */
+  { k: 'rent', h: 'Rent raise', sub: '$/unit/mo Jan→Dec', t: 'Rent raise over the year: net GPR (in-place rent with HAP, after loss to lease) per unit per month, the last budget month over the first', fig: 'step', span: 20 },
   { k: '4', h: 'Util inc', t: 'Utility Income', d: true },
   { k: '5', h: 'Other inc', t: 'Other Income', d: true },
   { k: 'oth', h: 'Other + util', t: 'Total Other + Utility Income', of: ['4', '5'] },
   { k: 'egi', h: 'Total inc', t: 'Total Income (EGI)', big: true },
+  // TOTAL INCOME OVER THE T4 (Riley 2026-12-04: "add total income growth over T4 for the heat map"): the server's
+  // cat.egi4, the budget's total income over the last four months annualized. `fig: 'growth'`: heat and sort read the
+  // growth itself (a per-unit figure would only repeat Total inc), full colour 3 points off the group
+  { k: 'egi4', h: 'Inc vs T4', t: 'Total income growth over the T4 (the last four months, annualized)', refName: 'T4', fig: 'growth', span: 0.03 },
   /* condensed groups (Troy 2026-11-18: "Condense sections ... with an option to break out, such as for MGMT fee,
      Insurance, and RE tax into fixed admin w option to expand into those categories. Same w Maint line items"):
      a group column (`grp` = its own key) always shows; its members (`in`) show when the group is opened */
@@ -9710,6 +9720,13 @@ const SUM_COLS = [
   // No guidance colour of its own.
   { k: 'noix', h: 'NOI x-Fix', t: 'NOI growth excluding RE Tax & MGMT FEE: the budget NOI with those two lines held at the T12, over the T12 NOI (the property summary box of the same name)', big: true },
 ];
+/** a `fig` column's own figure from its { ref, bud }: the growth, or the step per unit (last month over first) */
+function figOf(c, v, units) {
+  if (!v) return null;
+  if (c.fig === 'growth') return v.ref ? (v.bud - v.ref) / Math.abs(v.ref) : null;
+  if (c.fig === 'step') return units ? (v.bud - v.ref) / units : null;
+  return null;
+}
 /** a contra line's share of GPR on one side ('ref' | 'bud'): its size over GPR; null without GPR */
 function gprShare(cat, c, side) {
   const v = sumVal(cat, c), g = cat && cat['1'];
@@ -9930,6 +9947,7 @@ function renderSummary(el) {
      figure always shades further the same way and a sorted column runs as one gradient. */
   const heatFig = (c, p) => {
     if (!p || !p.cmp || !p.cmp.hasRef) return null;
+    if (c.fig) return figOf(c, sumVal(p.cmp.cat, c), p.units);
     if (c.gp) return gprShare(p.cmp.cat, c, heatSide);
     const v = c.get ? c.get(p) : sumVal(p.cmp.cat, c);
     return v && p.units ? Math.abs(v[heatSide]) / p.units : null;
@@ -9941,19 +9959,22 @@ function renderSummary(el) {
     const mk = `${c.k}|${key}`;
     if (benchMemo.has(mk)) return benchMemo.get(mk);
     let dol = 0, u = 0;
+    const fs = { ref: 0, bud: 0 };
     for (const q of list || []) {
       if (!q.cmp || !q.cmp.hasRef || !q.units) continue;
       const vq = c.get ? c.get(q) : sumVal(q.cmp.cat, c);
       if (!vq) continue;
+      if (c.fig) { fs.ref += vq.ref; fs.bud += vq.bud; u += q.units; continue; }
       const base = c.gp ? (q.cmp.cat['1'] || {})[heatSide] : q.units;
       if (!base) continue;
       dol += Math.abs(vq[heatSide]); u += base;
     }
-    const out = u ? dol / u : null;
+    const out = c.fig ? figOf(c, fs, u) : u ? dol / u : null;
     benchMemo.set(mk, out);
     return out;
   };
   const gpP = (x, dp = 2) => (x == null || !Number.isFinite(x) ? '—' : `${(x * 100).toFixed(dp)}%`);
+  const sgn$ = (x) => (x == null || !Number.isFinite(x) ? '—' : `${x < -0.5 ? '−' : x >= 0.5 ? '+' : ''}$${money(Math.abs(x))}`);
   function heatOf(c, v, units, self, peers) {
     if (!S.sumHeat || !self || !units) return null;
     // EVERY TILE SHADED (Troy 2026-12-03: "The heat map is supposed to be tied to the per unit number. Everything should
@@ -9962,7 +9983,8 @@ function renderSummary(el) {
     const avg = groupFig(c, heatAll ? d.properties : peers, heatAll ? '*' : scope);
     const pu = heatFig(c, self);
     if (avg == null || pu == null) return null;
-    const dev = avg ? (pu - avg) / avg : 0;
+    // a `span` column measures the gap itself (points of growth, $ of raise): `span` off the group is full colour
+    const dev = c.span ? ((pu - avg) / c.span) * 0.3 : avg ? (pu - avg) / avg : 0;
     // GOOD / BAD SCALE (Troy 2026-12-03: "more varied and more vivid", "No green either", "use dark colors and invert the
     // text color to light"): better than the region (more income / NOI per unit, less expense or loss per unit) runs
     // light → dark green, worse runs amber → orange → deep red; from 15% off the fill is dark and the text turns white
@@ -9973,7 +9995,7 @@ function renderSummary(el) {
     const hue = `color-mix(in oklab, var(${ramp[seg + 1]}) ${f}%, var(${ramp[seg]}))`;
     const a = Math.min(100, Math.round(45 + t * 180));
     return { style: `background: color-mix(in srgb, ${hue} ${a}%, var(--panel))`, cls: t >= 0.5 ? 'hot' : 'warm',
-      tip: ` · heat: ${c.gp ? `${gpP(pu)} of GPR vs ${gpP(avg)}` : `${money(pu)} / unit vs ${money(avg)}`} for ${scope} (${dev > 0 ? '+' : ''}${(dev * 100).toFixed(1)}%${heatSide === 'ref' ? ', T12' : ', budget'}, ${good ? 'better' : 'worse'})` };
+      tip: ` · heat: ${c.fig === 'growth' ? `${pct(pu)} vs ${pct(avg)}` : c.fig === 'step' ? `${sgn$(pu)} / unit / mo vs ${sgn$(avg)}` : c.gp ? `${gpP(pu)} of GPR vs ${gpP(avg)}` : `${money(pu)} / unit vs ${money(avg)}`} for ${scope} (${c.fig === 'growth' ? `${pu - avg > 0 ? '+' : ''}${((pu - avg) * 100).toFixed(1)} pts` : c.fig === 'step' ? `${sgn$(pu - avg)}` : `${dev > 0 ? '+' : ''}${(dev * 100).toFixed(1)}%${heatSide === 'ref' ? ', T12' : ', budget'}`}, ${c.fig === 'step' ? (good ? 'less to raise' : 'more to raise') : good ? 'better' : 'worse'})` };
   }
   function cmpCells(r, useGuide, self, peers) {
     return cols.map((c, i) => {
@@ -9985,14 +10007,22 @@ function renderSummary(el) {
       const inn = rg ? rg.ok : null;
       const cu = r.ctx.units;
       // the growth %, with the budget's $ per unit per year under it
+      if (c.fig === 'step') {
+        // the rent raise: $ / unit / month, last budget month over the first, in every view; the months' rents under it
+        const sm = (self && self.cmp && self.cmp.startMonth) || 1;
+        const m0 = MONTHS[sm - 1], m1 = MONTHS[(sm + 10) % 12];
+        const st = figOf(c, v, cu), mk = r.cat.rentMkt;
+        const tip = `${c.t}: ${m0} ${cu ? `$${money(v.ref / cu)}` : '—'} → ${m1} ${cu ? `$${money(v.bud / cu)}` : '—'} / unit / mo, ${sgn$(st)} (${pct(gr(v.bud, v.ref))}) on ${xsNum(cu)} units${mk && cu ? ` · market GPR ${m0} $${money(mk.ref / cu)} → ${m1} $${money(mk.bud / cu)} (${sgn$((mk.bud - mk.ref) / cu)})` : ''}`;
+        return `<td class="${i === 0 ? 'cmp1' : ''} ${ht && ht.cls ? ht.cls : ''}"${ht && ht.style ? ` style="${ht.style}"` : ''} title="${esc(tip + (ht ? ht.tip : ''))}">${sgn$(st)}${cu ? `<div class="sumsub">$${money(v.ref / cu)} → $${money(v.bud / cu)}</div>` : ''}</td>`;
+      }
       const sb = c.gp ? gprShare(r.cat, c, 'bud') : null, sr = c.gp ? gprShare(r.cat, c, 'ref') : null;
-      const refName = r.kind === 'T12' ? 'T12' : 'UW';
+      const refName = c.refName || (r.kind === 'T12' ? 'T12' : 'UW');
       const shown = c.gp
         // a share of GPR: the budget's, the reference's under it; Δ $ = the change in points
         ? (mode === 'pct' ? `${gpP(sb)}<div class="sumsub">${refName} ${gpP(sr)}</div>` : mode === 'dlr' ? (sb == null || sr == null ? '—' : `${sb - sr > 0 ? '+' : ''}${((sb - sr) * 100).toFixed(2)} pts`) : mode === 'bud' ? gpP(sb) : gpP(sr))
-        : mode === 'pct' ? `${pct(g)}${cu ? `<div class="sumsub">${$u(v.bud, cu)}</div>` : ''}` : mode === 'dlr' ? $u(v.bud - v.ref, cu) : mode === 'bud' ? $u(v.bud, cu) : $u(v.ref, cu);
+        : mode === 'pct' ? `${pct(g)}${cu ? `<div class="sumsub">${c.refName ? `${c.refName} ${$u(v.ref, cu)}` : $u(v.bud, cu)}</div>` : ''}` : mode === 'dlr' ? $u(v.bud - v.ref, cu) : mode === 'bud' ? $u(v.bud, cu) : $u(v.ref, cu);
       const pu = (cu ? ` (${unitTxt}: ${$u(v.ref, cu)} → ${$u(v.bud, cu)} on ${xsNum(cu)} units)` : '') + (c.gp ? ` · % of GPR: ${refName} ${gpP(sr)} → budget ${gpP(sb)}` : '');
-      const tip = `${c.t}: ${r.kind === 'T12' ? 'T12' : 'UW Y1'} ${money(v.ref)} → budget ${money(v.bud)} (Δ ${money(v.bud - v.ref)}, ${pct(g)})${pu}${rg ? ` · guidance: ${rg.text}, ${inn ? 'met' : 'missed'}` : ''}`;
+      const tip = `${c.t}: ${c.refName || (r.kind === 'T12' ? 'T12' : 'UW Y1')} ${money(v.ref)} → budget ${money(v.bud)} (Δ ${money(v.bud - v.ref)}, ${pct(g)})${pu}${rg ? ` · guidance: ${rg.text}, ${inn ? 'met' : 'missed'}` : ''}`;
       return `<td class="${i === 0 ? 'cmp1' : ''} ${c.big ? 'big' : ''} ${c.grp ? 'sgrp' : ''} ${c.in ? 'sin' : ''} ${inn == null ? '' : inn ? 'gin' : 'gout'} ${ht && ht.cls ? ht.cls : ''}"${ht && ht.style ? ` style="${ht.style}"` : ''} title="${esc(tip + (ht ? ht.tip : ''))}">${shown}</td>`;
     }).join('');
   }
@@ -10135,12 +10165,12 @@ function renderSummary(el) {
         <tr class="sumsorts"><th class="l stick"${sortAttr('code')} title="Sort by property">Property${sortArrow('code')} <span class="sumunits" data-sumunits title="Sort by unit count">· Units${sortArrow('units')}</span></th><th class="l"${sortAttr('guide')} title="Exec-team guidance: growth over the T12 · click to sort on NOI growth">Guidance${sortArrow('guide')}</th>
           ${cols.map((c, i) => c.grp
             ? `<th class="${i === 0 ? 'cmp1' : ''} sgrp sgrph"${sortAttr(c.k)} title="${esc(c.t)} · click to sort · ${S.sumOpen.has(c.grp) ? '▾ condenses' : '▸ breaks out'} the group"><span class="sumgrpbtn" data-sumgrp="${c.grp}">${S.sumOpen.has(c.grp) ? '▾' : '▸'}</span> ${esc(c.h)}${sortArrow(c.k)}</th>`
-            : `<th class="${i === 0 ? 'cmp1' : ''} ${c.in ? 'sin' : ''}"${sortAttr(c.k)} title="${esc(c.t)}${c.gp ? ' as a share of GPR' : ''} · click to sort">${esc(c.h)}${sortArrow(c.k)}${c.gp ? '<div class="sumsub">% of GPR</div>' : ''}</th>`).join('')}
+            : `<th class="${i === 0 ? 'cmp1' : ''} ${c.in ? 'sin' : ''}"${sortAttr(c.k)} title="${esc(c.t)}${c.gp ? ' as a share of GPR' : ''} · click to sort">${esc(c.h)}${sortArrow(c.k)}${c.gp ? '<div class="sumsub">% of GPR</div>' : c.sub ? `<div class="sumsub">${esc(c.sub)}</div>` : ''}</th>`).join('')}
           <th${sortAttr('sp')} title="Special projects budgeted (7321-7499), $ per unit per year; hover for the totals and the T12's posted SP · click to sort">SP ${'$'}${sortArrow('sp')}</th>
           <th${sortAttr('cy')} title="NOI over the FY ${fyYear} budget (Jan–Dec ${fyYear}; the guidance: never below it). Hover a cell for the budget it reads · click to sort">NOI vs ${fyYear} bud${sortArrow('cy')}</th><th${sortAttr('coc')} title="Cash on cash · click to sort">CoC${sortArrow('coc')}</th><th class="l"${sortAttr('upd')} title="Click to sort">Updated${sortArrow('upd')}</th></tr>
         ${body}
       </table></div>
-      <p class="muted" style="font-size:11.5px; margin:8px 0 0">Each property's latest ${d.year} budget. The compare columns are the compare card's subtotals with the same math, always against the trailing-12 for annual budgets (the guidance is growth over the T12, whatever a budget's own compare card is set to) and against UW Year 1 for acquisitions. <span class="gin-key">Green</span> = meets the 2027 guidance memo, <span class="gout-key">red</span> = misses it${gTxt ? `: ${esc(gTxt)}` : ''}. Hover a cell for the exact target and why. The colours stay on in every view. Numbers typed in a budget's own target boxes are not used here. Under each growth % is the budget's dollars per unit per year (a subtotal's dollars over its units); hover a cell for the T12 / UW and budget totals.${S.sumDetail ? ' In the income detail, loss to lease, concessions and vacancy read as a share of GPR: the budget’s, with the T12 / UW share under it (Δ $: the change in points); the heat map and the sort compare that share.' : ''} Each portfolio (Minot 4, Williston 2, Basin 2, Bismarck 4, Jamestown 2) and each region opens with a subtotal (above its properties) that adds its properties' dollars, its growth on those sums; click a subtotal to collapse or open it. NOI vs ${fyYear} budget reads each property's FY ${fyYear} budget statement (Jan–Dec). Click a property to open it. Click a header to sort every property by the figure the heat map reads: its $ / unit / year (the budget’s; the T12’s in the T12 $ view), % of GPR for loss to lease, concessions and vacancy; By region ranks them inside each region.${S.sumHeat ? ` Heat map: each property's $ per unit (${mode === 'ref' ? 'the T12' : 'the budget'}; % of GPR for loss to lease, concessions and vacancy) against ${S.sumSort && S.sumSort.k && S.sumSortAll ? 'all the properties together (sorted across every property)' : 'its region together'}, the same figure the sort reads, <span class="heat-g-key">green</span> = better than that benchmark (more income / NOI, less expense per unit), <span class="heat-b-key">amber → orange → red</span> = worse, darker the further off (deepest at 30%), every property tile shaded; in the heat map the cell text is plain, the guidance stays in the tooltip, the subtotals and the Guidance column; hover a cell for both figures.` : ''}</p>`
+      <p class="muted" style="font-size:11.5px; margin:8px 0 0">Each property's latest ${d.year} budget. The compare columns are the compare card's subtotals with the same math, always against the trailing-12 for annual budgets (the guidance is growth over the T12, whatever a budget's own compare card is set to) and against UW Year 1 for acquisitions. <span class="gin-key">Green</span> = meets the 2027 guidance memo, <span class="gout-key">red</span> = misses it${gTxt ? `: ${esc(gTxt)}` : ''}. Hover a cell for the exact target and why. The colours stay on in every view. Inc vs T4 = total income over the last four months annualized. Rent raise = net GPR (in-place rent with HAP, after loss to lease) per unit per month, December over January, the same in every view; the heat map reads the growth and the raise themselves, a bigger raise shading warm. Numbers typed in a budget's own target boxes are not used here. Under each growth % is the budget's dollars per unit per year (a subtotal's dollars over its units); hover a cell for the T12 / UW and budget totals.${S.sumDetail ? ' In the income detail, loss to lease, concessions and vacancy read as a share of GPR: the budget’s, with the T12 / UW share under it (Δ $: the change in points); the heat map and the sort compare that share.' : ''} Each portfolio (Minot 4, Williston 2, Basin 2, Bismarck 4, Jamestown 2) and each region opens with a subtotal (above its properties) that adds its properties' dollars, its growth on those sums; click a subtotal to collapse or open it. NOI vs ${fyYear} budget reads each property's FY ${fyYear} budget statement (Jan–Dec). Click a property to open it. Click a header to sort every property by the figure the heat map reads: its $ / unit / year (the budget’s; the T12’s in the T12 $ view), % of GPR for loss to lease, concessions and vacancy; By region ranks them inside each region.${S.sumHeat ? ` Heat map: each property's $ per unit (${mode === 'ref' ? 'the T12' : 'the budget'}; % of GPR for loss to lease, concessions and vacancy) against ${S.sumSort && S.sumSort.k && S.sumSortAll ? 'all the properties together (sorted across every property)' : 'its region together'}, the same figure the sort reads, <span class="heat-g-key">green</span> = better than that benchmark (more income / NOI, less expense per unit), <span class="heat-b-key">amber → orange → red</span> = worse, darker the further off (deepest at 30%), every property tile shaded; in the heat map the cell text is plain, the guidance stays in the tooltip, the subtotals and the Guidance column; hover a cell for both figures.` : ''}</p>`
       : `<p class="muted">No ${d.year} budgets yet.</p>`}
     </div>`;
   el.querySelector('#sum-year').addEventListener('change', (e) => loadSummary(Number(e.target.value)));
