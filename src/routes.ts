@@ -1795,6 +1795,19 @@ function compareOf(lb: LoadedBudget, lines: BudgetLine[]) {
     const dFixed = refGl ? NOI_XFIX_GLS.reduce((a, g) => a + budGl(g) - (Number(refGl[g]) || 0), 0)
       : ['7', '8'].reduce((a, p) => a + (cat[p] ? cat[p].bud - cat[p].ref : 0), 0);
     cat.noix = { ref: cat.noi.ref, bud: cat.noi.bud + dFixed };
+    /* VACANCY ON ITS OWN (Riley 2026-12-04: "make sure the heat map ties out with the budget worksheet ... ECND vacancy
+       below is 3.86% but the worksheet is 3.98%"; Troy: "breakout vacancy into its own column"). Category 3 is vacancy
+       AND delinquency, prior-period collections and other loss; the worksheet's vacancy % is 5031 alone over GPR + HAP
+       (category 1). `vac` = 5031, `dq` = the rest of category 3, each on both sides. A reference without GL detail (an
+       acquisition budget's UW) cannot be split: `vac` then carries the whole category, marked `whole`. */
+    const c3 = cat['3'];
+    if (c3) {
+      if (refGl) {
+        const vac = { ref: Number(refGl['5031']) || 0, bud: budGl('5031') };
+        cat.vac = vac;
+        cat.dq = { ref: c3.ref - vac.ref, bud: c3.bud - vac.bud };
+      } else cat.vac = { ...c3, whole: true } as any;
+    }
   }
   const k = kpis(new Map(lines.map((l) => [l.gl_code, l.months])), Number(lb.budget.inputs?.capital) || 0, lb.companionNoi?.amount || 0);
   const gr = uwOn && lb.y1Plan ? uwGuide(lb, lines) : lb.annual && lb.actualCal ? guidanceCheck({ lines, coaList: lb.coa, t12: lb.actualCal, cyBudget: lb.fyBudget?.rawCal ?? lb.budgetCal, lastMonth: lb.lastMonth || 10,

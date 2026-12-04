@@ -9647,8 +9647,11 @@ const SUM_COLS = [
   { k: 'loss', h: 'LTL', t: 'Loss to Lease', d: true, gp: true },
   { k: 'ngpr', h: 'Net GPR', t: 'Net Gross Potential Rent', of: ['1', 'loss'], d: true },
   { k: '2', h: 'Conc.', t: 'Concessions', d: true, gp: true },
-  { k: '3', h: 'Vac / loss', t: 'Vacancy, Delinq & Other Loss', d: true, gp: true },
-  { k: 'rental', h: 'Rental inc', t: 'Total Rental Income', of: ['1', 'loss', '2', '3'] },
+  // vacancy on its own (Riley / Troy 2026-12-04: tie to the Budget Worksheet's vacancy %, 5031 over GPR + HAP); the rest of
+  // the rental loss (delinquency, prior-period collections, admin / other loss) beside it. The server's cat.vac / cat.dq
+  { k: 'vac', h: 'Vacancy', t: 'Vacancy (5031)', d: true, gp: true },
+  { k: 'dq', h: 'Delinq / loss', t: 'Delinquency, prior-period collections & other loss (the rest of the rental loss)', d: true, gp: true },
+  { k: 'rental', h: 'Rental inc', t: 'Total Rental Income', of: ['1', 'loss', '2', 'vac', 'dq'] },
   { k: '4', h: 'Util inc', t: 'Utility Income', d: true },
   { k: '5', h: 'Other inc', t: 'Other Income', d: true },
   { k: 'oth', h: 'Other + util', t: 'Total Other + Utility Income', of: ['4', '5'] },
@@ -9720,7 +9723,7 @@ function sumGuide(G, key, v, r) {
     case 'rental': return floor(G.incomePct, 'rental income over the October T12');
     case 'egi': return floor(G.incomePct, 'total income over the October T12');
     case '1': case 'ngpr': case '4': case '5': case 'oth': return floor(G.incomePct, 'derived from the income target');
-    case 'loss': case '2': case '3': {
+    case 'loss': case '2': case 'vac': case 'dq': {
       const gp = cat['1'];
       if (!gp || !gp.ref || !gp.bud) return null;
       const sr = Math.abs(v.ref) / gp.ref, sb = Math.abs(v.bud) / gp.bud;
