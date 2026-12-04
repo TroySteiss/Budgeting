@@ -1201,8 +1201,8 @@ function renderUploads(el) {
       <h2>Add data</h2>
       <div class="drop" id="drop" tabindex="0">
         <div><b>Drop files here</b> or <span class="link">choose files</span></div>
-        <div class="muted" style="font-size:11.5px; margin-top:4px">Yardi budget templates · UADs (Unit Availability Details) · Monarch statements · payroll model · UW books · comp sets — the type is recognized from the file. Several templates or statements at once is fine.</div>
-        <input type="file" id="up-file" accept=".xlsx,.xls,.xlsm" multiple style="display:none">
+        <div class="muted" style="font-size:11.5px; margin-top:4px">Yardi budget templates · UADs (Unit Availability Details) · Monarch statements · payroll model · UW books · comp sets · SP notes by GL (CSV: property, gl, …, note) — the type is recognized from the file. Several templates or statements at once is fine.</div>
+        <input type="file" id="up-file" accept=".xlsx,.xls,.xlsm,.csv" multiple style="display:none">
       </div>
       ${files.length ? `<div class="row" style="margin-top:10px; align-items:center">
         <span>${files.length === 1 ? esc(files[0].name) : `${files.length} files`}</span>
@@ -1250,6 +1250,19 @@ function renderUploads(el) {
   };
   async function takeFiles(fs) {
     if (!fs.length) return;
+    /* LINE NOTES BY GL (Troy 2026-12-04: "make sure this sheet can just be dropped into one place as a CSV"): a CSV whose
+       header names property, gl and note writes each row's note on that property's annual budget of the file's year
+       (in its name, e.g. "2027 SP notes by GL - ND.csv"; else the latest year). Notes only; a line that already has a
+       different note is shown before it is replaced. */
+    if (fs.length === 1 && /\.(csv|tsv|txt)$/i.test(fs[0].name)) {
+      const text = await fs[0].text();
+      const head = (text.replace(/^\uFEFF/, '').split(/\r?\n/)[0] || '').toLowerCase();
+      if (/\bproperty\b/.test(head) && /\bgl\b/.test(head) && /\bnote/.test(head)) {
+        const m = fs[0].name.match(/20\d\d/);
+        openNotesPaste({ global: true, text, fileName: fs[0].name, year: m ? Number(m[0]) : null });
+        return;
+      }
+    }
     u.files = fs; u.parsed = null; u.err = ''; u.msg = ''; u.busy = true; render();
     try {
       const fd = new FormData();
@@ -3746,16 +3759,20 @@ async function openRecalcReview(b) {
    writes every note on a line with no note (or whose note differs only by the "Line $X vs items $Y" check, added when
    the line's year differs from the amount); lines that already carry a different note are listed after, and only the
    ones ticked are replaced. Only notes are written: no amount, formula or lock moves. ---- */
-function openNotesPaste() {
-  const b = S.bv && S.bv.budget;
-  if (!b) return;
+function openNotesPaste(opts = {}) {
+  // opts.global: dropped on the Data page (no budget open): every row goes to its property's annual budget of opts.year
+  const b = opts.global ? null : S.bv && S.bv.budget;
+  if (!b && !opts.global) return;
+  const url = b ? `/budgets/${b.id}/notes` : '/notes';
+  const extra = b ? {} : { year: opts.year || null };
+  const yearOf = () => (b ? b.year : (prev && prev.year) || opts.year || '');
   let dlg = document.getElementById('notes-dlg');
   if (!dlg) { dlg = document.createElement('dialog'); dlg.id = 'notes-dlg'; dlg.className = 'assump'; document.body.appendChild(dlg); }
   dlg.style.width = 'min(1100px, 96vw)'; dlg.style.maxWidth = 'none';
   // Troy 2026-12-04: "don't need it previewed - it should just be notes. Only review should be if it is overriding an
   // existing note". So: read the text, write every note that lands on an empty line (or only refreshes the
   // "Line $X vs items $Y" check), and stop only for the lines that already carry a different note.
-  let text = '', fileName = '', prev = null, err = '', busy = false, timer = null, wrote = null;
+  let text = opts.text || '', fileName = opts.fileName || '', prev = null, err = '', busy = false, timer = null, wrote = null;
   const ticked = new Set();                                   // "budgetId:gl" of the replacements Troy picks
   const keyOf = (g, r) => `${g.budgetId}:${r.gl}`;
   const all = () => ((prev && prev.groups) || []).flatMap((g) => g.rows.map((r) => ({ g, r })));
@@ -3768,13 +3785,13 @@ function openNotesPaste() {
     const f = fresh(), c = clashes(), nb = noBudget(), nf = notFound();
     const same = all().filter(({ r }) => r.same).length;
     const review = wrote != null && c.length;
-    dlg.innerHTML = `<h2>Line notes · ${esc(String(b.property_code).toUpperCase())} ${b.year}</h2>
-      ${review ? '' : `<p class="muted" style="font-size:12px; margin:0 0 6px">One row per GL: the GL, then the line's name, the amount and what's in it (Excel, a table, a CSV, or <code>7341  Patio deck replacements</code>). A property code before the GL (<code>clnd,7324,…</code>) sends the row to that property's ${b.year} budget, so one file covers every site. Notes only: no amount changes. When a line's year differs from the amount, its note adds "Line $X vs items $Y". A line that already has a different note is shown to you before it is replaced.</p>
+    dlg.innerHTML = `<h2>Line notes · ${b ? `${esc(String(b.property_code).toUpperCase())} ${b.year}` : `${yearOf()} budgets, every site`}</h2>
+      ${review ? '' : `<p class="muted" style="font-size:12px; margin:0 0 6px">One row per GL: the GL, then the line's name, the amount and what's in it (Excel, a table, a CSV, or <code>7341  Patio deck replacements</code>). A property code before the GL (<code>clnd,7324,…</code>) sends the row to that property's ${yearOf()} budget, so one file covers every site. Notes only: no amount changes. When a line's year differs from the amount, its note adds "Line $X vs items $Y". A line that already has a different note is shown to you before it is replaced.</p>
       <div class="row" style="gap:8px; align-items:center; margin-bottom:4px"><label class="btn sub sm" style="cursor:pointer">Choose a file…<input type="file" id="np-file" accept=".csv,.tsv,.txt" hidden></label>${fileName ? `<span class="muted" style="font-size:12px">${esc(fileName)}</span>` : '<span class="muted" style="font-size:12px">or paste below</span>'}</div>
       <textarea id="np-text" rows="6" style="width:100%; font:12px/1.35 ui-monospace, Consolas, monospace" placeholder="7341&#9;SP Wood Replacement&#9;$50,000&#9;Patio deck replacements">${esc(text)}</textarea>`}
       ${err ? `<div class="err">${esc(err)}</div>` : ''}
       ${prev && !review ? `<p style="font-size:12.5px; margin:8px 0 0">${f.length ? `<b>${f.length} note${f.length === 1 ? '' : 's'}</b> to write${props(f) > 1 ? ` on ${props(f)} budgets` : ''}.` : 'No new notes to write.'}${c.length ? ` <b>${c.length}</b> would replace an existing note: you'll see ${c.length === 1 ? 'it' : 'them'} next.` : ''}${same ? ` <span class="muted">${same} already ${same === 1 ? 'has' : 'have'} this note.</span>` : ''}</p>
-        ${nb.length || nf.length || (prev.skipped || []).length ? `<p class="muted" style="font-size:11.5px; margin:4px 0 0">Not written: ${[nb.length ? `no ${b.year} budget for ${nb.join(', ')}` : '', nf.length ? `${nf.length} GL${nf.length === 1 ? '' : 's'} not on the budget (${nf.slice(0, 8).map(({ g, r }) => `${String(g.property).toUpperCase()} ${r.gl}`).join(', ')}${nf.length > 8 ? '…' : ''})` : '', (prev.skipped || []).length ? `<span title="${esc(prev.skipped.join(String.fromCharCode(10)))}">${prev.skipped.length} row${prev.skipped.length === 1 ? '' : 's'} with no GL or note (hover)</span>` : ''].filter(Boolean).join(' · ')}.</p>` : ''}` : ''}
+        ${nb.length || nf.length || (prev.skipped || []).length ? `<p class="muted" style="font-size:11.5px; margin:4px 0 0">Not written: ${[nb.length ? `no ${yearOf()} budget for ${nb.join(', ')}` : '', nf.length ? `${nf.length} GL${nf.length === 1 ? '' : 's'} not on the budget (${nf.slice(0, 8).map(({ g, r }) => `${String(g.property).toUpperCase()} ${r.gl}`).join(', ')}${nf.length > 8 ? '…' : ''})` : '', (prev.skipped || []).length ? `<span title="${esc(prev.skipped.join(String.fromCharCode(10)))}">${prev.skipped.length} row${prev.skipped.length === 1 ? '' : 's'} with no GL or note (hover)</span>` : ''].filter(Boolean).join(' · ')}.</p>` : ''}` : ''}
       ${review ? `<p style="font-size:12.5px; margin:0 0 6px">${wrote ? `${wrote} note${wrote === 1 ? '' : 's'} written. ` : ''}<b>${c.length} line${c.length === 1 ? '' : 's'} already ${c.length === 1 ? 'has a' : 'have a'} different note.</b> Tick the ones to replace; the rest keep their note.</p>
         <div style="max-height:52vh; overflow:auto"><table class="list np-tbl">
         <tr><th><input type="checkbox" id="np-all" ${ticked.size === c.length ? 'checked' : ''} title="Tick or untick all"></th>${props(c) > 1 || c.some(({ g }) => !g.here) ? '<th class="l">Site</th>' : ''}<th class="l">GL</th><th class="l">Account</th><th class="l">Note now</th><th class="l">New note</th></tr>
@@ -3812,14 +3829,14 @@ function openNotesPaste() {
   async function load() {
     err = ''; wrote = null; ticked.clear();
     if (!text.trim()) { prev = null; keepCaret(paint); return; }
-    try { prev = await POST(`/budgets/${b.id}/notes`, { text }); } catch (e) { err = e.message || String(e); prev = null; }
+    try { prev = await POST(url, { text, ...extra }); } catch (e) { err = e.message || String(e); prev = null; }
     keepCaret(paint);
   }
   const write = async (picks) => {
-    const r = await POST(`/budgets/${b.id}/notes`, { text, apply: true, picks });
+    const r = await POST(url, { text, ...extra, apply: true, picks });
     const w = r.notesWritten || [];
     delete r.notesWritten;
-    S.bv = r;
+    if (b) S.bv = r;
     return w;
   };
   function done(n, replaced) {
@@ -3848,6 +3865,7 @@ function openNotesPaste() {
   }
   paint();
   dlg.showModal();
+  if (text) load();                                           // a dropped file reads straight away
   const ta = dlg.querySelector('#np-text'); if (ta) ta.focus();
 }
 

@@ -3011,36 +3011,36 @@ router.put('/budgets/:id', h(async (req, res) => {
    code goes to that property's budget of this year and type). With `apply: true` only the ticked rows (`picks`,
    "budgetId:gl") are written, and only budget_lines.note: no month, formula or lock moves; each budget written gets a
    save point first. */
-router.post('/budgets/:id/notes', h(async (req, res) => {
-  const id = Number(req.params.id);
-  const lb = await loadBudget(id);
-  if (!lb) return res.status(404).json({ error: 'Not found' });
-  const text = String(req.body?.text || '');
-  if (text.length > 500000) return res.status(400).json({ error: 'That paste is too long' });
+/* one paste or file of notes: read it, find each property's budget (`anchor`'s own rows and rows with no property go to
+   the anchor; another property's rows to its budget of `year` and `type`, the latest edited), and either describe what
+   each row would do or write the picked rows' notes. Shared by a budget's ⤓ Paste and the Data page's drop. */
+async function lineNotesRun(req: Request, text: string, anchor: LoadedBudget | null, year: number, type: string):
+  Promise<{ status: number; body: any; written?: { property: string; budgetId: number; n: number }[] }> {
+  if (text.length > 500000) return { status: 400, body: { error: 'That paste is too long' } };
   const names: Record<string, string> = {};
-  for (const [code, a] of lb.coaMap) names[code] = a.name;
+  if (anchor) for (const [code, a] of anchor.coaMap) names[code] = a.name;
+  else for (const r of (await query('select code, name from gl_accounts')).rows) names[r.code] = r.name;
   const { rows, skipped } = parseNoteBreakdown(text, names);
-  // each property's budget: this one for its own rows and rows with no property; another property's rows go to its
-  // budget of the same year and type (the latest edited) — the ND notes file covers every site in one go
-  const here = String(lb.budget.property_code).toLowerCase();
+  const here = anchor ? String(anchor.budget.property_code).toLowerCase() : '';
   const props = [...new Set(rows.map((r) => r.property || here))];
-  const others = props.filter((p) => p !== here);
-  const budgetOf = new Map<string, number>([[here, id]]);
+  const others = props.filter((p) => p && p !== here);
+  const budgetOf = new Map<string, number>(anchor ? [[here, anchor.budget.id]] : []);
   if (others.length) {
     const found = (await query('select id, property_code from budgets where lower(property_code) = any($1) and year=$2 and budget_type=$3 order by updated_at desc',
-      [others, lb.budget.year, lb.budget.budget_type])).rows;
+      [others, year, type])).rows;
     for (const f of found) { const k = String(f.property_code).toLowerCase(); if (!budgetOf.has(k)) budgetOf.set(k, Number(f.id)); }
   }
-  const loaded = new Map<number, LoadedBudget>([[id, lb]]);
+  const loaded = new Map<number, LoadedBudget>(anchor ? [[anchor.budget.id, anchor]] : []);
   for (const bid of new Set(budgetOf.values())) if (!loaded.has(bid)) { const x = await loadBudget(bid); if (x) loaded.set(bid, x); }
   const groups = props.map((p) => {
     const bid = budgetOf.get(p);
     const b = bid != null ? loaded.get(bid) : undefined;
     const prow = rows.filter((r) => (r.property || here) === p);
-    if (!b) return { property: p, budgetId: null as number | null, here: false, label: '', rows: prow.map((r) => ({ ...r, account: names[r.gl] || '', error: `No ${lb.budget.year} ${lb.budget.budget_type === 'annual' ? 'annual ' : ''}budget for ${p.toUpperCase()}` })) as any[] };
+    if (!b) return { property: p, budgetId: null as number | null, here: false, label: '', rows: prow.map((r) => ({ ...r, account: names[r.gl] || '',
+      error: p ? `No ${year} ${type === 'annual' ? 'annual ' : ''}budget for ${p.toUpperCase()}` : 'No property column: drop it on a budget\'s Note column instead' })) as any[] };
     const shown = new Map(effectiveLines(b).map((l) => [l.gl_code, l]));
     const own = new Map(b.lines.map((l) => [l.gl_code, l]));
-    return { property: p, budgetId: b.budget.id as number | null, here: b.budget.id === id, label: b.budget.label || '', rows: prow.map((r) => {
+    return { property: p, budgetId: b.budget.id as number | null, here: !!anchor && b.budget.id === anchor.budget.id, label: b.budget.label || '', rows: prow.map((r) => {
       const ac = b.coaMap.get(r.gl), ln = own.get(r.gl);
       if (!ac || !ln) return { ...r, account: ac ? ac.name : '', error: ac ? 'This budget has no line for the GL' : 'Not a GL in the chart of accounts' };
       const total = r2(sum((shown.get(r.gl) || ln).months));
@@ -3050,13 +3050,13 @@ router.post('/budgets/:id/notes', h(async (req, res) => {
       return { ...r, account: ac.name, total, was: ln.note || '', next, same: next === (ln.note || ''), replaces };
     }) as any[] };
   }).sort((x, y) => (x.here === y.here ? x.property.localeCompare(y.property) : x.here ? -1 : 1));
-  if (req.body?.apply !== true) return res.json({ groups, skipped });
-  // `picks`: "budgetId:gl" for each ticked row
+  if (req.body?.apply !== true) return { status: 200, body: { groups, skipped, year } };
+  // `picks`: "budgetId:gl" for each row to write
   const pick = new Set((Array.isArray(req.body?.picks) ? req.body.picks : []).map(String));
   const plan = groups.filter((g) => g.budgetId != null)
     .map((g) => ({ g, go: g.rows.filter((r: any) => !r.error && !r.same && pick.has(`${g.budgetId}:${r.gl}`)) as { gl: string; next: string }[] }))
     .filter((x) => x.go.length);
-  if (!plan.length) return res.status(400).json({ error: 'No note to write: tick at least one row that changes' });
+  if (!plan.length) return { status: 400, body: { error: 'No note to write: nothing picked changes a note' } };
   const user = req.session.username || '';
   for (const { g, go } of plan) {
     const b = loaded.get(g.budgetId!)!;
@@ -3068,9 +3068,27 @@ router.post('/budgets/:id/notes', h(async (req, res) => {
     });
     noteLineDiffs(g.budgetId!, diffLines(before, b.lines.map((l) => ({ ...l, note: nextOf.has(l.gl_code) ? nextOf.get(l.gl_code)! : l.note }))));
   }
-  const written = plan.map((x) => ({ property: x.g.property, budgetId: x.g.budgetId, n: x.go.length }));
-  logChange(user, 'paste line notes', { id, written }, written.map((w) => w.budgetId!));
-  res.json({ ...budgetView((await loadBudget(id))!), notesWritten: written });
+  const written = plan.map((x) => ({ property: x.g.property, budgetId: x.g.budgetId!, n: x.go.length }));
+  logChange(user, 'paste line notes', { id: anchor ? anchor.budget.id : null, year, written }, written.map((w) => w.budgetId));
+  return { status: 200, body: null, written };
+}
+router.post('/budgets/:id/notes', h(async (req, res) => {
+  const id = Number(req.params.id);
+  const lb = await loadBudget(id);
+  if (!lb) return res.status(404).json({ error: 'Not found' });
+  const r = await lineNotesRun(req, String(req.body?.text || ''), lb, Number(lb.budget.year), lb.budget.budget_type);
+  if (!r.written) return res.status(r.status).json(r.body);
+  res.json({ ...budgetView((await loadBudget(id))!), notesWritten: r.written });
+}));
+/* the same from the Data page (Troy 2026-12-04: "make sure this sheet can just be dropped into one place as a CSV"): no
+   budget open, so every row needs its property; they go to that property's annual budget of `year` (the file name's
+   year, else the latest year with annual budgets). */
+router.post('/notes', h(async (req, res) => {
+  let year = Number(req.body?.year) || 0;
+  if (!year) year = Number((await query(`select max(year) as y from budgets where budget_type='annual'`)).rows[0]?.y) || new Date().getFullYear();
+  const r = await lineNotesRun(req, String(req.body?.text || ''), null, year, 'annual');
+  if (!r.written) return res.status(r.status).json(r.body);
+  res.json({ notesWritten: r.written, year });
 }));
 
 router.put('/budgets/:id/lines/:gl', h(async (req, res) => {
