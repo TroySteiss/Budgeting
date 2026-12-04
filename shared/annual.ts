@@ -247,6 +247,28 @@ export function t12ReviewRows(saved: BudgetLine[], without: BudgetLine[], withT1
   return { rows, kept, small };
 }
 
+/* EACH GL'S T12 AND A NEW BASE WITHOUT A RECALC (Troy 2026-12-04: "I have complete budgets based on Nov financials ... the
+   change we made recently which intended to allow for someone to change the labels is wrong by default, and correcting it
+   forces an entire recalc that is changing finalized budgets"; "default should be Nov T12, not October. October will be
+   one offs"). The lines are built on a base T12 end (`calc`, inputs.t12CalcThrough; none = the T12 shown, `used`) with
+   single GLs on another end (`thr`, inputs.t12GlThrough). A GL's end is its own pick, else the base, never past the T12
+   shown. rebaseT12 stores the same per-GL ends against another base: every GL keeps the end it is on (so nothing a
+   rebuild makes moves), only the GLs off the new base are listed. Ends are 'YYYY-MM'. Pure. */
+export type T12Picks = { calc?: string | null; thr?: Record<string, string> | null };
+export function t12EndOf(gl: string, s: T12Picks, used: string): string {
+  const e = (s.thr || {})[gl] || s.calc || used;
+  return e < used ? e : used;
+}
+export function rebaseT12(gls: string[], s: T12Picks, oldUsed: string, newUsed: string, base: string | null): { t12CalcThrough: string | null; t12GlThrough: Record<string, string> | null } {
+  const nb = base && base < newUsed ? base : newUsed;
+  const thr: Record<string, string> = {};
+  for (const gl of new Set(gls)) {
+    const e = t12EndOf(gl, s, oldUsed);
+    const e2 = e < newUsed ? e : newUsed;
+    if (e2 !== nb) thr[gl] = e2;
+  }
+  return { t12CalcThrough: nb < newUsed ? nb : null, t12GlThrough: Object.keys(thr).length ? thr : null };
+}
 /** `through` (year*12 + month-1): columns after it are left out, so the window ends at the latest posted month on or
     before it — the budget's chosen T12 basis (Troy 2026-12-02: "regress back to Nov '25 … so that we can toggle where it
     is advantageous"). */

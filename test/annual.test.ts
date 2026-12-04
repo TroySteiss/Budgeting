@@ -3437,3 +3437,29 @@ describe('the T12 review lists the lines a newer T12 changes (Troy 2026-12-02)',
     expect(monthKeepReason(L('6170', 1) as any)).toBeNull();
   });
 });
+
+describe('rebaseT12 (a new base T12 without moving any line)', () => {
+  it('lines on Oct with most GLs moved to Nov: Nov becomes the base, the Oct GLs are one-offs', async () => {
+    const { rebaseT12, t12EndOf } = await import('../shared/annual.js');
+    const s = { calc: '2026-10', thr: { '6602': '2026-11', '6604': '2026-11' } };
+    expect(t12EndOf('6602', s, '2026-11')).toBe('2026-11');
+    expect(t12EndOf('5033', s, '2026-11')).toBe('2026-10');
+    expect(rebaseT12(['6602', '6604', '5033'], s, '2026-11', '2026-11', null)).toEqual({ t12CalcThrough: null, t12GlThrough: { '5033': '2026-10' } });
+  });
+  it('every GL on Nov: nothing left to list', async () => {
+    const { rebaseT12 } = await import('../shared/annual.js');
+    expect(rebaseT12(['6602'], { calc: '2026-10', thr: { '6602': '2026-11' } }, '2026-11', '2026-11', null)).toEqual({ t12CalcThrough: null, t12GlThrough: null });
+  });
+  it('back to an Oct base keeps the Nov GLs on Nov', async () => {
+    const { rebaseT12 } = await import('../shared/annual.js');
+    expect(rebaseT12(['6602', '5033'], { thr: { '5033': '2026-10' } }, '2026-11', '2026-11', '2026-10')).toEqual({ t12CalcThrough: '2026-10', t12GlThrough: { '6602': '2026-11' } });
+  });
+  it('a month imported: the lines stay on the end they had, as one-offs on the new base', async () => {
+    const { rebaseT12 } = await import('../shared/annual.js');
+    expect(rebaseT12(['6602', '5033'], { thr: { '5033': '2026-10' } }, '2026-11', '2026-12', null)).toEqual({ t12CalcThrough: null, t12GlThrough: { '6602': '2026-11', '5033': '2026-10' } });
+  });
+  it('compared to an earlier T12: no GL is past it', async () => {
+    const { rebaseT12 } = await import('../shared/annual.js');
+    expect(rebaseT12(['6602', '5033'], { thr: { '5033': '2026-10' } }, '2026-11', '2026-10', null)).toEqual({ t12CalcThrough: null, t12GlThrough: null });
+  });
+});

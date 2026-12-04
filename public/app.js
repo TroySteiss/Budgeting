@@ -91,9 +91,12 @@ function drvMeta(l) {
   /* the chip is the switch (Troy 2026-12-02: "If the review is applied, just toggle the newly added chip to change the
      basis"): NEW T12 on a line moved to the newer T12; PRIOR T12 on a line still on the older one whose own T12 moved by
      more than $1,000 between the two (the review's threshold). Click flips it. */
-  { const tb = S.bv && S.bv.t12Basis; const gl = l && l.gl_code; const on = gl && tb && tb.calc ? ((S.bv.budget.inputs || {}).t12GlThrough || {})[gl] : null;
+  { const tb = S.bv && S.bv.t12Basis; const gl = l && l.gl_code;
+    // NEW T12 only while the base is behind the T12 shown (Values on earlier); with the T12 shown as the base (the
+    // default, Troy 2026-12-04) a line on it is plain and the lines left on the older T12 carry PRIOR T12
+    const on = gl && tb && tb.calc && tb.base && !t12OnPrior(gl) ? ((S.bv.budget.inputs || {}).t12GlThrough || {})[gl] : null;
     if (on) extra.push({ cls: 'drv-t12', tag: 'NEW T12', t12tog: gl, label: `Figured from the T12 to ${ymLabel(on)}; the rest of the budget is on the T12 to ${ymLabel(tb.calc)}. Click to put it back on the prior T12.` });
-    else if (gl && tb && tb.calc && tb.priorByGl && Math.abs((tb.priorByGl[gl] || 0) - rowT12(gl)) > 1000) {
+    else if (gl && tb && tb.calc && t12OnPrior(gl) && tb.priorByGl && Math.abs((tb.priorByGl[gl] || 0) - rowT12(gl)) > 1000) {
       extra.push({ cls: 'drv-base', tag: 'PRIOR T12', t12tog: gl, label: `Figured from the T12 to ${ymLabel(tb.calc)} ($${money(tb.priorByGl[gl] || 0)}); the T12 shown, to ${ymLabel(tb.used)}, has $${money(rowT12(gl))}. Click to figure it from the new T12.` });
     } }
   if (l && l.driver && l.driver.shapeFrom) extra.push({ cls: 'drv-base', tag: `SHAPE·${String(l.driver.shapeFrom).toUpperCase()}`, label: l.driver.shapeMissing ? `The months this property does not have (${l.driver.shapeMissing.map((i) => (S.bv.monthLabels || MONTHS)[i]).join(', ')}) follow the ${String(l.driver.shapeFrom).toUpperCase()} curve at this property's own level (its own months stay as its formula made them). Row menu → Monthly shape from another property…, or More → Seasonality from another property…` : `Months on the ${String(l.driver.shapeFrom).toUpperCase()} curve; the year total is this line's own formula (row menu → Monthly shape from another property…)` });
@@ -200,6 +203,8 @@ function importFillOf(l) {
   const n = l.months.filter((v, i) => !closed.has(i) && Math.abs((Number(v) || 0) - value) >= 0.005).length;
   return n ? { last, value, n, closed: closed.size, months: l.months.map((v, i) => (closed.has(i) ? v : value)) } : null;
 }
+/** is this GL's line on the older T12 still in play (bv.t12Basis.onPrior, worked out on the server)? */
+const t12OnPrior = (gl) => { const tb = (S.bv && S.bv.t12Basis) || {}; return !!tb.calc && (tb.onPrior || []).includes(gl); };
 const drvExtraHtml = (dm) => (dm.extra || []).map((x) => (x.impfill
   ? `<button class="drv drv-has ${x.cls}" data-impfill="${esc(x.impfill)}" style="margin-left:3px" title="${esc(x.label)}">${x.tag}</button>`
   : x.t12tog
@@ -1572,11 +1577,11 @@ function renderEditor(el) {
        (inputs.t12CalcThrough), never later than Compared to. Saved on the budget, so the email and every export follow. */
     const tb = bv.annual ? (bv.t12Basis || null) : null;
     const tEnds = tb && (tb.ends || []).length ? tb.ends : null;
-    const cmpYm = tb ? tb.used : null, valYm = tb ? (tb.calc || tb.used) : null;
+    const cmpYm = tb ? tb.used : null, valYm = tb ? (tb.base || tb.used) : null;
     const t12Opt = (e, cur, maxYm) => `<option value="${esc(e.ym)}" ${e.ym === cur ? 'selected' : ''} ${maxYm && e.ym > maxYm ? 'disabled' : ''}>${esc(MONTHS[Number(e.ym.slice(5)) - 1])} ${esc(e.ym.slice(2, 4))} T12${e.latest ? ' (latest)' : ''}</option>`;
     popMenu(e.currentTarget, `
       ${tEnds ? `<div class="rm-head">T12</div>
-      <label data-keep style="display:flex; gap:6px; align-items:center; justify-content:space-between" title="The T12 the lines are built on: every formula reads it. Never later than Compared to.">Values on <select data-t12vals style="font-size:12px">${tEnds.map((x) => t12Opt(x, valYm, cmpYm)).join('')}</select></label>
+      <label data-keep style="display:flex; gap:6px; align-items:center; justify-content:space-between" title="The default T12 the lines are built on. Changing it recalculates nothing: each line stays on the T12 it is on, and a line on another one is a one-off (Calculated on, in its row menu). Labels, the email and the exports read Compared to.">Values on <select data-t12vals style="font-size:12px">${tEnds.map((x) => t12Opt(x, valYm, cmpYm)).join('')}</select></label>
       <label data-keep style="display:flex; gap:6px; align-items:center; justify-content:space-between" title="The T12 the budget is compared to: the T12 column, every label, growth % and the summary email.">Compared to <select data-t12cmp style="font-size:12px">${tEnds.map((x) => t12Opt(x, cmpYm, null)).join('')}</select></label>` : ''}
       <div class="rm-head"${tEnds ? ' style="margin-top:4px"' : ''}>Export</div>
       <button data-x="all" title="The ${b.year} Yardi CSV${start > 1 ? `, the ${b.year + 1} Yardi CSV` : ''} and the Budget Draft workbook in one go — the budget is captured as a save point"><b>⬇ All exports</b></button>
@@ -1591,14 +1596,14 @@ function renderEditor(el) {
       const vSel = menu.querySelector('[data-t12vals]'), cSel = menu.querySelector('[data-t12cmp]');
       if (cSel) cSel.addEventListener('change', async () => {
         const c = cSel.value;
-        // the lines stay where they are; values later than the new comparison come back to it (the lines recalculate)
-        if (valYm > c && !confirm(`The values are on the ${ymLabel(valYm)} T12, later than ${ymLabel(c)}. Put the values on the ${ymLabel(c)} T12 too? Every line recalculates.`)) { cSel.value = cmpYm; return; }
+        // labels only: no line recalculates (Troy 2026-12-04); each line keeps the T12 it is on
         try { pushUndo(); S.bv = await PUT(`/budgets/${b.id}`, { inputs: { t12Through: c === tb.latest ? null : c, t12CalcThrough: valYm < c ? valYm : null } }); render(); } catch (err) { alert(err.message); }
       });
       if (vSel) vSel.addEventListener('change', async () => {
         const v = vSel.value;
-        if (!confirm(`Build every line on the ${ymLabel(v)} T12, compared to the ${ymLabel(cmpYm)} T12? Every line recalculates; lines moved to another T12 one by one${bv.t12Review ? ' and the open T12 review' : ''} are let go.`)) { vSel.value = valYm; return; }
-        try { pushUndo(); S.bv = await PUT(`/budgets/${b.id}`, { inputs: { t12CalcThrough: v < cmpYm ? v : null, t12GlThrough: null, t12GlPrior: null, t12Review: null } }); render(); } catch (err) { alert(err.message); }
+        // NO RECALC (Troy 2026-12-04: "it should not be forcing a recalc when changed"): the default T12 moves; every line
+        // stays on the T12 it is on (a line on another one becomes a one-off), so no number changes
+        try { pushUndo(); S.bv = await PUT(`/budgets/${b.id}`, { inputs: { t12CalcThrough: v < cmpYm ? v : null } }); render(); toastMsg(`Values on the ${ymLabel(v)} T12 by default. No line recalculated.`); } catch (err) { alert(err.message); }
       });
       menu.querySelector('[data-x="all"]').addEventListener('click', exportAll);
       menu.querySelector('[data-x="csv1"]').addEventListener('click', () => exportCsv(b.year));
@@ -1775,7 +1780,7 @@ function renderEditor(el) {
   { const t = el.querySelector('[data-t12thru]'); if (t) t.addEventListener('change', async () => {
     const tb = bv.t12Basis || {};
     if ((tb.calc || bv.t12Review) && !confirm(`Put the whole budget — every line and label — on the T12 to ${ymLabel(t.value || tb.latest)}?\n\nLines held on an earlier T12${bv.t12Review ? ' and the open T12 review' : ''} are let go; the lines recalculate.`)) { t.value = tb.through || ''; return; }
-    pushUndo(); S.bv = await PUT(`/budgets/${b.id}`, { inputs: { t12Through: t.value || null, t12CalcThrough: null, t12GlThrough: null, t12Review: null } }); render(); }); }
+    pushUndo(); S.bv = await PUT(`/budgets/${b.id}`, { recalc: true, inputs: { t12Through: t.value || null, t12CalcThrough: null, t12GlThrough: null, t12Review: null } }); render(); }); }
   { const t = el.querySelector('[data-t12rv]'); if (t) t.addEventListener('click', async () => { try { pushUndo(); S.bv = await POST(`/budgets/${b.id}/t12-review/build`, {}); const sm = ((S.bv.t12ReviewResult || {}).smallMoved || []); if (!S.bv.t12Review) alert(`No line changes by more than $1,000 on the newer T12.${sm.length ? ` ${sm.length} smaller line${sm.length === 1 ? '' : 's'} moved to the new T12 by default: ${sm.map((x) => `${x.gl} ${x.name}`).join(', ')}.` : ''} Any line can still move from its row menu (Calculated on) or its section header.`); render(); } catch (e) { alert(e.message); } }); }
   // annual: which reference the tie-out compares to (+ typed targets)
   const refSel = el.querySelector('[data-refsrc]');
@@ -2017,7 +2022,7 @@ function renderEditor(el) {
     if (!fill) return;
     try { pushUndo(); S.bv = await PUT(`/budgets/${b.id}/lines/${gl}`, { months: fill.months, importFill: true }); render(); } catch (err) { alert(err.message); }
   }));
-  el.querySelectorAll('button[data-t12tog]').forEach((btn) => btn.addEventListener('click', (e) => { e.stopPropagation(); const gl = btn.dataset.t12tog; setGlT12Basis(b, gl, ((S.bv.budget.inputs || {}).t12GlThrough || {})[gl] ? 'prior' : 'new'); }));
+  el.querySelectorAll('button[data-t12tog]').forEach((btn) => btn.addEventListener('click', (e) => { e.stopPropagation(); const gl = btn.dataset.t12tog; setGlT12Basis(b, gl, t12OnPrior(gl) ? 'new' : 'prior'); }));
   el.querySelectorAll('button[data-multi]').forEach((btn) => btn.addEventListener('click', (e) => { e.stopPropagation(); openMultiParams(b, btn.dataset.multi, btn); }));
   // per-GL history: click the account name to unfold / fold its reference rows
   el.querySelectorAll('td.name[data-hist]').forEach((td) => td.addEventListener('click', (e) => {
@@ -3940,7 +3945,7 @@ function secT12Gls(bv, section, linesByGl) {
   if (!bv.annual || !tb.calc || !tb.used || !tb.priorByGl) return [];
   const thr = (bv.budget.inputs || {}).t12GlThrough || {};
   return S.state.coa.filter((a) => a.kind === 'detail' && a.section === section && linesByGl.get(a.code))
-    .map((a) => a.code).filter((gl) => thr[gl] || Math.abs((tb.priorByGl[gl] || 0) - rowT12(gl)) >= 0.5);
+    .map((a) => a.code).filter((gl) => thr[gl] || t12OnPrior(gl) || Math.abs((tb.priorByGl[gl] || 0) - rowT12(gl)) >= 0.5);
 }
 function secT12Html(bv, hdr, linesByGl) {
   // once per section, on its own header (INCOME / RENTAL INCOME share the section of the header right under them)
@@ -3948,8 +3953,8 @@ function secT12Html(bv, hdr, linesByGl) {
   if (!own || own.code !== hdr.code) return '';
   const gls = secT12Gls(bv, hdr.section, linesByGl);
   if (!gls.length) return '';
-  const tb = bv.t12Basis, thr = (bv.budget.inputs || {}).t12GlThrough || {};
-  const nNew = gls.filter((g) => thr[g]).length;
+  const tb = bv.t12Basis;
+  const nNew = gls.filter((g) => !t12OnPrior(g)).length;
   const btn = (v, text, on, tip) => `<button class="${on ? 'on' : ''}" data-sect12="${esc(hdr.section)}" data-v="${v}" title="${esc(tip)}">${text}</button>`;
   return ` <span class="sect12" title="${esc(`${gls.length} line${gls.length === 1 ? '' : 's'} in ${hdr.name} whose own trailing-12 moved between the T12 to ${ymLabel(tb.calc)} and the T12 to ${ymLabel(tb.used)}: ${nNew} on the new T12, ${gls.length - nNew} on the prior one. One click puts the whole section on one or the other (a save point first); each line can still be switched from its row menu (Calculated on).`)}">T12 <span class="edseg sect12-seg">${btn('new', `New <span class="sect12-p">to ${esc(ymLabel(tb.used))}</span>`, nNew === gls.length, `Every one of these ${gls.length} lines figured from the T12 to ${ymLabel(tb.used)}`)}${btn('prior', `Prior <span class="sect12-p">to ${esc(ymLabel(tb.calc))}</span>`, nNew === 0, `Every one of these ${gls.length} lines figured from the T12 to ${ymLabel(tb.calc)}, as the rest of the budget`)}</span><span class="muted">${nNew && nNew < gls.length ? ` ${nNew}/${gls.length} new` : ''}</span></span>`;
 }
@@ -4353,8 +4358,7 @@ function t12ReviewHtml(bv) {
     ${kept.length ? `<br><b>${kept.length} protected line${kept.length === 1 ? '' : 's'} kept as ${kept.length === 1 ? 'it is' : 'they are'}</b> (the GL's T12 moved, the line does not follow it): <span title="${esc(kept.map((k) => `${k.gl} ${k.name}: ${k.reason}`).join('\n'))}">${esc(kept.slice(0, 6).map((k) => `${k.gl} ${k.name} (${k.reason})`).join(' · '))}${kept.length > 6 ? ` · +${kept.length - 6} more` : ''}</span>` : ''}
     ${(() => {
       /* the small lines went to the new T12 by themselves (Troy 2026-12-02); one put back on the prior T12 by hand stays */
-      const thrNow = (bv.budget.inputs || {}).t12GlThrough || {};
-      const sm = tr.smallMoved || [], left = (tr.small || []).filter((x) => !x.follows && !thrNow[x.gl] && !sm.some((y) => y.gl === x.gl));
+      const sm = tr.smallMoved || [], left = (tr.small || []).filter((x) => !x.follows && t12OnPrior(x.gl) && !sm.some((y) => y.gl === x.gl));
       const nm = (gl) => (S.state.coa.find((a) => a.code === gl) || {}).name || '';
       const list = (xs) => esc(xs.map((x) => `${x.gl} ${nm(x.gl)}: ${x.change > 0 ? '+' : ''}${money(x.change)}`).join(String.fromCharCode(10)));
       const lim = `$${(tr.min || 1000).toLocaleString('en-US')}`;
@@ -5899,7 +5903,7 @@ function t12EndPickHtml(bv) {
       <select data-t12thru style="max-width:260px">
         ${tb.ends.map((e) => `<option value="${e.latest ? '' : esc(e.ym)}" ${(e.latest ? '' : e.ym) === cur ? 'selected' : ''}>${esc(e.latest ? `Latest — ${ymLabel(e.ym)}` : ymLabel(e.ym))} (from ${esc(nextOf(e.ym))})${e.missing ? ` · ${e.missing} mo not on file` : ''}</option>`).join('')}
       </select><div class="muted" style="font-size:10.5px; margin-top:2px">The whole basis — the trailing-12 every formula reads and every label, column, email and report shows; Latest follows each month dropped in.</div>
-      ${tb.calc ? `<div class="warnflag" style="font-size:10.5px; margin-top:3px" title="${esc(`Imported without recalculation: the lines are built on ${tb.calcPeriod || ymLabel(tb.calc)}; everything shown reads ${ymLabel(tb.used)}. Picking an end above puts every line and label on it.`)}">Lines built on the T12 to ${esc(ymLabel(tb.calc))}${tb.calcGls ? ` (${tb.calcGls} line${tb.calcGls === 1 ? '' : 's'} moved to a later end in the T12 review)` : ''} · shown: ${esc(ymLabel(tb.used))}
+      ${tb.calc ? `<div class="warnflag" style="font-size:10.5px; margin-top:3px" title="${esc(`Lines still built on ${tb.calcPeriod || ymLabel(tb.calc)}; everything shown reads ${ymLabel(tb.used)}. Review them to move them, or pick an end above to rebuild every line on it.`)}">${(tb.onPrior || []).length} line${(tb.onPrior || []).length === 1 ? '' : 's'} on the T12 to ${esc(ymLabel(tb.calc))} · shown: ${esc(ymLabel(tb.used))}
         ${bv.t12Review ? ' · the T12 review is open above' : ' · <span class="link" data-t12rv>Review the lines ▸</span>'}</div>` : ''}
       ${tb.budgetFy ? `<div class="muted" style="font-size:10.5px; margin-top:2px">Budget compared against: ${esc(tb.budgetFy.label || `${tb.budgetFy.year} budget`)}${tb.budgetFy.found ? '' : ` <span class="warnflag">no ${tb.budgetFy.year} budget on file — drop it on the Data page</span>`}</div>` : ''}
     </div>`;
@@ -6249,7 +6253,7 @@ function openRowTools(b, gl, anchorBtn) {
          T12 than the one shown (a month dropped in), the line picks the prior T12 or the new one; back and forth. */
       const tb = S.bv.t12Basis || {};
       if (!S.bv.annual || !tb.calc || !tb.used) return '';
-      const onNew = !!(inp.t12GlThrough || {})[gl];
+      const onNew = !t12OnPrior(gl);
       const sub = (act, text, on, tip) => `<button class="rm-sub${on ? ' on' : ''}" data-act="${act}" title="${esc(tip)}">${text}${on ? ' <span class="rm-cur">● current</span>' : ''}</button>`;
       return `<div class="rm-head" style="margin-top:4px">Calculated on</div>
         ${sub('t12prior', `Prior T12 <span class="muted">(${esc(tb.calcPeriod || ymLabel(tb.calc))})</span>`, !onNew, `This line figured from the T12 to ${ymLabel(tb.calc)}, as the rest of the budget`)}
@@ -6376,7 +6380,7 @@ function openRowTools(b, gl, anchorBtn) {
     if (act === 'billSmooth') { try { await saveInputs(b, { gapFill: { ...(inp.gapFill || {}), [gl]: mb.dataset.on !== '1' } }); } catch (err) { alert(err.message); } return; }
     if (act === 'shape') return openShapeMenu(b, gl, acc, anchorBtn, inp);
     if (act === 't12new' || act === 't12prior') {
-      if ((act === 't12new') === !!(inp.t12GlThrough || {})[gl]) return;   // already there
+      if ((act === 't12new') === !t12OnPrior(gl)) return;   // already there
       return setGlT12Basis(b, gl, act === 't12new' ? 'new' : 'prior');
     }
     if (act === 'pctgpr') {

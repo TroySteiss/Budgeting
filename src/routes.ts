@@ -8,7 +8,7 @@ import { logChange, withChangeCtx, changeLabel, noteLineDiffs, trackingChanges, 
 import { requireAuth, requireAdmin, login, logout, status } from './auth.js';
 import { parseUwBook, parseUad, parseComparison, parseSellerT12, parsePayrollModel, parseReviewDraft, parseReviewDrafts, type ReviewDraft, parseComparisonActuals, type ComparisonActualsParsed, parseBudgetCsvBlocks, budgetCsvBlockText, parseMonarchStatement, parseYardiBudgetTemplate, parsePayrollTemplate, detectUploadKind, parseReviewApply, type BudgetCsvParsed } from './importers.js';
 import {
-  generateAnnualLines, regenerateAnnual, defaultAnnualInputs, copyFormulas, sectionFormulaSource, applyY1Plan, clearY1Plan, y1Check, type Y1Plan, stmtCalendar, trailing12, monthKey, monthStatement, t12ReviewRows, T12_REVIEW_MIN, annualizedFromCal,
+  generateAnnualLines, regenerateAnnual, defaultAnnualInputs, copyFormulas, sectionFormulaSource, applyY1Plan, clearY1Plan, y1Check, type Y1Plan, stmtCalendar, trailing12, monthKey, monthStatement, t12ReviewRows, T12_REVIEW_MIN, rebaseT12, t12EndOf, annualizedFromCal,
   acqCalendarPlan, applyPlanSlice, postedSinceClosing, type AcqHistory, sellerFillT12, dqChain, fitToT12, acqDelinquency, applyT12Adjust, FIXED_ANNUAL_GLS, y1MonthsIn, uwCheck, sinceClosing, contractLine, ACQ_FIT_DEFAULT, TURN_EXPENSE_GLS, expirationsFromLeases, lagMonths, type AcqPlan,
   refFromCalendar, refColumn, ENGINE_VERSION, changesSince, effectiveRules, followsDefaults, builtinShape, shapeRule, ruleShapeOf, isEngineRule, CORP_RATES, type AnnualRule, budgetRefLabel, formulaSetFromBudget, applyFormulaSet, formulaOverride, formulaSetGls, corpGuidanceLine, scalePlanLines, taxFloor, uwDqBundle, fillCalMonths, mgmtFeeOnIncome, mgmtFeeRates, vacancyMonthOverride, fillDeadMonths, capUtilityRecovery, timingDefaultsFromRules, flatFeeBilling, applyShapeFrom, summaryColumn, summaryLabels, NOI_XFIX_GLS, type SummaryCol, type FormulaSet, type TemplateData, type StmtData, type AnnualSources, gprStepsForTarget, gprStepsSummary, FLAT_FEE_PROPERTIES, ALLOC_OUT_DEFAULTS, allocOutFor, guidanceCheck, DEFAULT_GUIDANCE, normalizeGuidance, elevatedInsuranceRate, type BudgetGuidance, noiQuarters, refollowMgmtFee, spikeShare, isFyBudgetStmt, clearRowFormula } from '../shared/annual.js';
 import { loadAnnualRules } from './annual-rules.js';
@@ -700,6 +700,13 @@ router.post('/uploads/apply', h(async (req, res) => {
         if (end && (monthKey(end) ?? 0) < key && inp.t12CalcThrough !== end) { inp.t12CalcThrough = end; moved = true; }
         if (moved) {
           await query('update budgets set inputs=$2, updated_at=now() where id=$1', [b.id, JSON.stringify(inp)]);
+          // the new month is the base (Troy 2026-12-04: "default should be Nov T12 ... October will be one offs"): every
+          // line stays on the end it had, stored as a one-off against the new month; nothing is recalculated
+          const lbN = await loadBudget(Number(b.id));
+          if (lbN?.annual) {
+            const nx = rebasedInputs(lbN, lbN.budget.inputs, null);
+            await query('update budgets set inputs=$2, updated_at=now() where id=$1', [b.id, JSON.stringify(nx)]);
+          }
           logChange(user, 'T12 shown moves to the new month; lines kept', { lines: end, month: period }, b.id);
           if (end) pinned.push({ id: b.id, code, through: end });
         }
@@ -948,7 +955,10 @@ interface LoadedBudget {
       buildLines only (engineView) — every label, column, email and report reads the shown one above. */
   calc: { actualCal: Record<string, Months>; lastMonth: number; t12End: { month: number; year: number }; t12Dead: string[]; t12Startup: string[];
     t12Filled: number[] | null; budgetCal: Record<string, Months> | null; through: string; gls: number; period: string;
-    /** GLs accepted onto a later end, built in their own engine run on that window */
+    /** the older T12 some lines are still on (the base when it is behind the one shown, else the latest end a GL was
+        left on), its window; null = every line is on the T12 shown */
+    prior: { through: string; period: string; actualCal: Record<string, Months> } | null;
+    /** GLs on another end than the base, built in their own engine run on that window */
     worlds: { gls: string[]; actualCal: Record<string, Months>; lastMonth: number; t12End: { month: number; year: number }; t12Dead: string[]; t12Startup: string[]; t12Filled: number[] | null; budgetCal: Record<string, Months> | null }[] } | null;
   /** the companion NOI cash on cash counts (TPNDC on TPND) and where it came from */
   companionNoi: { amount: number; from: 'typed' | 't12'; to: string; period?: string } | null;
@@ -1345,9 +1355,16 @@ export async function loadBudget(id: number, opts: { extraActual?: StmtData | nu
         }
         const cal: Record<string, Months> = { ...base.cal };
         const bk = base.w.lastYear * 12 + base.w.lastMonth - 1;
+        const ymK = (k: number) => `${Math.floor(k / 12)}-${String((k % 12) + 1).padStart(2, '0')}`;
+        // the older T12 still in play: the base when it is behind the T12 shown, else the latest end a GL was left on
+        let prior: NonNullable<LoadedBudget['calc']>['prior'] = bk < shownKey ? { through: ymK(bk), period: base.w.period || '', actualCal: cal } : null;
+        if (!prior) {
+          const older = [...byWin.keys()].filter((k) => k < shownKey && wins.get(k)?.cal).sort((a, b) => b - a)[0];
+          if (older != null) { const g = wins.get(older)!; prior = { through: ymK(older), period: g.w.period || '', actualCal: g.cal! }; }
+        }
         calc = { actualCal: cal, lastMonth: base.w.lastMonth, t12End: { month: base.w.lastMonth, year: base.w.lastYear },
-          t12Dead: base.w.dead || [], t12Startup: base.w.startup || [], t12Filled: base.idx, budgetCal: null, worlds,
-          through: `${Math.floor(bk / 12)}-${String((bk % 12) + 1).padStart(2, '0')}`, gls: moved, period: base.w.period || '' };
+          t12Dead: base.w.dead || [], t12Startup: base.w.startup || [], t12Filled: base.idx, budgetCal: null, worlds, prior,
+          through: ymK(bk), gls: moved, period: base.w.period || '' };
       }
     }
     t12Missing = t12?.missing || [];
@@ -1402,11 +1419,13 @@ export async function loadBudget(id: number, opts: { extraActual?: StmtData | nu
     }
     shownStmt = shownFy !== fyDefault ? (calcFy === shownFy ? calcStmt : await budgetStmtOf(shownFy)) : null;
     if (t12Basis) t12Basis.budgetFy = { year: shownFy, found: shownFy === fyDefault || !!shownStmt, label: shownStmt ? budgetRefLabel(shownStmt.period) : budgetRefLabel(sb?.period) };
-    if (t12Basis && calc) {
-      t12Basis.calc = calc.through; t12Basis.calcGls = calc.gls; t12Basis.calcPeriod = calc.period;
+    // the base the lines are built on when it is behind the T12 shown (the Values on pick)
+    if (t12Basis && calc && calc.through !== t12Basis.used) t12Basis.base = calc.through;
+    if (t12Basis && calc?.prior) {
+      t12Basis.calc = calc.prior.through; t12Basis.calcGls = calc.gls; t12Basis.calcPeriod = calc.prior.period;
       const yr = (m: number[] | undefined) => Math.round((m || []).reduce((a, v) => a + (Number(v) || 0), 0) * 100) / 100;
       const by: Record<string, number> = {};
-      for (const [gl, m] of Object.entries(calc.actualCal)) by[gl] = yr(m);
+      for (const [gl, m] of Object.entries(calc.prior.actualCal)) by[gl] = yr(m);
       t12Basis.priorByGl = by;
     }
     lastMonth = t12 ? t12.lastMonth : (template?.lastActual?.month || 10);
@@ -1811,6 +1830,37 @@ function importShapesOf(lb: LoadedBudget, lines: BudgetLine[], actualMonths: { i
   }
   return out;
 }
+/** The T12 each GL's line is built on (t12EndOf over the budget's lines). */
+function t12PicksOf(lb: LoadedBudget): { s: { calc: string | null; thr: Record<string, string> }; used: string | null } {
+  return { s: { calc: lb.budget.inputs?.t12CalcThrough || null, thr: lb.budget.inputs?.t12GlThrough || {} }, used: lb.t12Basis?.used || null };
+}
+/** the GLs whose line is on the older T12 still in play (calc.prior), for the grid's chips, toggles and row menu */
+function priorGlsOf(lb: LoadedBudget): string[] {
+  const p = lb.calc?.prior, { s, used } = t12PicksOf(lb);
+  if (!p || !used) return [];
+  return lb.lines.map((l) => l.gl_code).filter((gl) => t12EndOf(gl, s, used) <= p.through);
+}
+/** each GL's trailing-12 on the window its line is built on (the base, or its own end): the T12 review's "before" */
+function linesCalOf(lb: LoadedBudget): Record<string, Months> {
+  const c = lb.calc;
+  if (!c) return lb.actualCal || {};
+  const out: Record<string, Months> = { ...c.actualCal };
+  for (const w of c.worlds) for (const gl of w.gls) out[gl] = w.actualCal[gl] || zero12();
+  return out;
+}
+/** RE-STORE THE PER-GL T12 PICKS ON ANOTHER BASE, NO RECALC (Troy 2026-12-04: "it should not be forcing a recalc when
+    changed"; "default should be Nov T12 ... October will be one offs"): every GL keeps the end its line is on now
+    (rebaseT12), so nothing moves now or at the next rebuild. `base` null = the T12 shown. Lines are not touched. */
+function rebasedInputs(lb: LoadedBudget, merged: BudgetInputs, base: string | null): BudgetInputs {
+  const { s, used } = t12PicksOf(lb);
+  if (!lb.annual || !used) return merged;
+  const newUsed = (merged as any).t12Through || lb.t12Basis?.latest || used;
+  const r = rebaseT12(lb.lines.map((l) => l.gl_code), s, used, newUsed, base);
+  const out: any = { ...merged };
+  if (r.t12CalcThrough) out.t12CalcThrough = r.t12CalcThrough; else delete out.t12CalcThrough;
+  if (r.t12GlThrough) out.t12GlThrough = r.t12GlThrough; else delete out.t12GlThrough;
+  return out;
+}
 function budgetView(lb: LoadedBudget) {
   const lines = effectiveLines(lb);
   const monthsMap = new Map(lines.map((l) => [l.gl_code, l.months]));
@@ -1895,7 +1945,7 @@ function budgetView(lb: LoadedBudget) {
     t12Dead: lb.annual ? lb.t12Dead : [],
     // new acquisition: start-up month(s) left out of the history, and months 2-3 of operations still in it
     t12Startup: lb.annual ? lb.t12Startup : [],
-    t12Basis: lb.annual ? lb.t12Basis : null,
+    t12Basis: lb.annual && lb.t12Basis ? { ...lb.t12Basis, onPrior: priorGlsOf(lb) } : null,
     t12Early: lb.annual ? lb.t12Early : [],
     t12Live: lb.annual ? lb.t12Live : 12,
     compWeights: lb.comps?.byGl || null,
@@ -2369,10 +2419,10 @@ async function monthActualsPreview(p: ComparisonActualsParsed, only?: string[] |
         const gaps = lb1 ? lb1.t12Missing || [] : [];
         const now = kOf(lb0, lb0.lines);
         const B = lb1 ? buildLines(lb1, lb1.budget.inputs, lb1.lines).lines : null;
-        const rv = B ? t12ReviewRows(lb0.lines, buildLines(lb0, lb0.budget.inputs, lb0.lines).lines, B, engineView(lb0).actualCal, lb1!.actualCal) : null;
+        const rv = B ? t12ReviewRows(lb0.lines, buildLines(lb0, lb0.budget.inputs, lb0.lines).lines, B, linesCalOf(lb0), lb1!.actualCal) : null;
         const own = rv ? rv.rows.filter((r) => !r.follows).length : 0;
         row.budgets.push({ id, year: b.year, label: b.label, status: b.status || 'draft', linked, gaps,
-          shownNow: lb0.t12Basis?.used || null, linesOn: lb0.calc?.through || lb0.t12Basis?.used || null, t12After: lb1?.t12Basis?.used || null,
+          shownNow: lb0.t12Basis?.used || null, linesOn: lb0.calc?.prior?.through || lb0.t12Basis?.used || null, t12After: lb1?.t12Basis?.used || null,
           waiting: ((b.inputs?.t12Review?.rows || []) as any[]).filter((r) => !r.follows).length,
           now, after: lb1 && B ? kOf(lb1, B) : null, lines: own, follows: rv ? rv.rows.length - own : 0, kept: rv ? rv.kept : [],
           pick: linked && !gaps.length && own > 0 && Number(b.year) > p.calYear && !['submitted', 'approved'].includes(b.status) });
@@ -2400,17 +2450,18 @@ export async function t12ReviewBuild(id: number, label: string | null, user: str
   if (!lb) return null;
   const prev = lb.budget.inputs?.t12Review;
   let inputs: any = { ...lb.budget.inputs };
-  if (!lb.calc) {   // the lines are on the T12 shown: nothing to review
+  if (!lb.calc?.prior) {   // the lines are on the T12 shown: nothing to review
     if (prev) { delete inputs.t12Review; await query('update budgets set inputs=$2, updated_at=now() where id=$1', [id, JSON.stringify(inputs)]); }
     return null;
   }
   const keepPrior = new Set<string>([...(prev?.denied || []), ...(inputs.t12GlPrior || [])].map(String));
   const reviewRows = async (b: LoadedBudget) => {
     const all = (await loadBudget(id, { calcShown: true }))!;
-    return t12ReviewRows(b.lines, buildLines(b, b.budget.inputs, b.lines).lines, buildLines(all, all.budget.inputs, all.lines).lines, b.calc!.actualCal, b.actualCal);
+    return t12ReviewRows(b.lines, buildLines(b, b.budget.inputs, b.lines).lines, buildLines(all, all.budget.inputs, all.lines).lines, linesCalOf(b), b.actualCal);
   };
   let r = await reviewRows(lb);
-  const moveSmall = lb.t12Basis?.used ? r.small.filter((x) => !x.follows && !keepPrior.has(x.gl) && !(inputs.t12GlThrough || {})[x.gl]) : [];
+  const onPrior = new Set(priorGlsOf(lb));
+  const moveSmall = lb.t12Basis?.used ? r.small.filter((x) => !x.follows && !keepPrior.has(x.gl) && onPrior.has(x.gl)) : [];
   let smallMoved: { gl: string; change: number }[] = [];
   if (moveSmall.length) {
     await captureSnapshot(lb, `Before T12 small lines (${String(label || prev?.label || '').slice(0, 30)})`, user);
@@ -2422,7 +2473,7 @@ export async function t12ReviewBuild(id: number, label: string | null, user: str
     logChange(user, 'T12 small lines to the new T12', { to: lb.t12Basis?.used, gls: smallMoved.map((x) => x.gl) }, id);
     lb = (await loadBudget(id))!;
     inputs = { ...lb.budget.inputs };
-    if (!lb.calc) {   // every line is on the T12 shown now
+    if (!lb.calc?.prior) {   // every line is on the T12 shown now
       if (inputs.t12Review) { delete inputs.t12Review; await query('update budgets set inputs=$2, updated_at=now() where id=$1', [id, JSON.stringify(inputs)]); }
       return { rows: [], kept: [], small: [], smallMoved };
     }
@@ -2433,7 +2484,7 @@ export async function t12ReviewBuild(id: number, label: string | null, user: str
   let rows = r.rows.filter((x) => !denied.has(x.gl)).map((x) => ({ ...x, status: flagged.has(x.gl) ? 'flagged' : 'pending' }));
   if (!rows.some((x) => !x.follows)) rows = [];
   const ref = lb.refs.find((x) => x.key === 'actual');
-  const review = { label: label || prev?.label || `T12 to ${lb.t12Basis?.used || ''}`, from: lb.calc.through, fromPeriod: lb.calc.period,
+  const review = { label: label || prev?.label || `T12 to ${lb.t12Basis?.used || ''}`, from: lb.calc.prior!.through, fromPeriod: lb.calc.prior!.period,
     to: lb.t12Basis?.used || null, toPeriod: ref?.period || '', at: new Date().toISOString(), by: user, rows, kept: r.kept, small: r.small,
     smallMoved: [...((prev?.smallMoved || []) as any[]).filter((x) => !smallMoved.some((y) => y.gl === x.gl) && (inputs.t12GlThrough || {})[x.gl]), ...smallMoved],
     min: T12_REVIEW_MIN, denied: [...denied] };
@@ -2512,7 +2563,7 @@ export async function setT12Basis(id: number, glsIn: string[], basis: string, se
   const lb = await loadBudget(id);
   if (!lb) return { error: 'Not found', status: 404 };
   const gls: string[] = [...new Set(glsIn.map((g) => String(g || '')).filter(Boolean))];
-  if (!lb.calc) return { error: 'Every line is already built on the T12 shown', status: 400 };
+  if (!lb.calc?.prior) return { error: 'Every line is already built on the T12 shown', status: 400 };
   if (!gls.length) return { error: 'gl or gls required', status: 400 };
   const bad = gls.find((g) => !lb.coaMap.get(g));
   if (bad) return { error: `Unknown GL ${bad}`, status: 400 };
@@ -2523,7 +2574,12 @@ export async function setT12Basis(id: number, glsIn: string[], basis: string, se
   const inputs: any = { ...lb.budget.inputs };
   const thr: Record<string, string> = { ...(inputs.t12GlThrough || {}) };
   const prior = new Set<string>((inputs.t12GlPrior || []).map(String));
-  for (const g of gls) { if (basis === 'new') { thr[g] = shown!; prior.delete(g); } else { delete thr[g]; prior.add(g); } }
+  // prior = the older T12 in play (a one-off on a base that is the T12 shown, or the base itself)
+  const priorEnd = lb.calc.prior.through, baseEnd = lb.calc.through;
+  for (const g of gls) {
+    if (basis === 'new') { if (baseEnd === shown) delete thr[g]; else thr[g] = shown!; prior.delete(g); }
+    else { if (baseEnd === priorEnd) delete thr[g]; else thr[g] = priorEnd; prior.add(g); }
+  }
   if (Object.keys(thr).length) inputs.t12GlThrough = thr; else delete inputs.t12GlThrough;
   if (prior.size) inputs.t12GlPrior = [...prior]; else delete inputs.t12GlPrior;
   const rv = inputs.t12Review;
@@ -2542,7 +2598,7 @@ export async function setT12Basis(id: number, glsIn: string[], basis: string, se
   const alsoMoved = built.filter((l) => !gls.includes(l.gl_code) && moved(l)).map((l) => l.gl_code);
   const changed = built.filter((l) => gls.includes(l.gl_code) && moved(l)).map((l) => l.gl_code);
   await saveLines(id, built, true);
-  logChange(user, gls.length > 1 ? `T12 basis for ${section ? section.replace(/_/g, ' ') : `${gls.length} GLs`}` : `T12 basis for ${gls[0]}`, { gl: gls.length === 1 ? gls[0] : undefined, gls: gls.length > 1 ? gls : undefined, basis, to: basis === 'new' ? shown : lb.calc.through, alsoMoved }, id);
+  logChange(user, gls.length > 1 ? `T12 basis for ${section ? section.replace(/_/g, ' ') : `${gls.length} GLs`}` : `T12 basis for ${gls[0]}`, { gl: gls.length === 1 ? gls[0] : undefined, gls: gls.length > 1 ? gls : undefined, basis, to: basis === 'new' ? shown : lb.calc.prior.through, alsoMoved }, id);
   return { gls, changed, alsoMoved, lb };
 }
 router.post('/budgets/:id/t12-gl', h(async (req, res) => {
@@ -2561,7 +2617,7 @@ router.post('/budgets/:id/t12-gl', h(async (req, res) => {
 export async function t12AllNew(id: number, user: string): Promise<{ error: string; status: number } | { to: string | null; moved: string[] }> {
   const lb = await loadBudget(id);
   if (!lb) return { error: 'Not found', status: 404 };
-  if (!lb.calc) return { error: 'Every line is already built on the T12 shown', status: 400 };
+  if (!lb.calc?.prior) return { error: 'Every line is already built on the T12 shown', status: 400 };
   await captureSnapshot(lb, `Before every line on the T12 to ${lb.t12Basis?.used || ''}`, user);
   const inputs: any = { ...lb.budget.inputs };
   for (const k of ['t12CalcThrough', 't12GlThrough', 't12GlPrior', 't12Review']) delete inputs[k];
@@ -2571,7 +2627,7 @@ export async function t12AllNew(id: number, user: string): Promise<{ error: stri
   const was = new Map(lb.lines.map((l) => [l.gl_code, l.months.map((v) => Number(v) || 0)]));
   const moved = built.filter((l) => l.months.some((v, i) => Math.abs((Number(v) || 0) - ((was.get(l.gl_code) || [])[i] || 0)) >= 0.5)).map((l) => l.gl_code);
   await saveLines(id, built, true);
-  logChange(user, 'T12 review: every line on the new T12', { from: lb.calc.through, to: lb.t12Basis?.used, moved }, id);
+  logChange(user, 'T12 review: every line on the new T12', { from: lb.calc.prior.through, to: lb.t12Basis?.used, moved }, id);
   return { to: lb.t12Basis?.used || null, moved };
 }
 router.post('/budgets/:id/t12-review/all-new', h(async (req, res) => {
@@ -2660,6 +2716,10 @@ router.delete('/month-actuals/reviews/:id', h(async (req, res) => {
 interface T12Basis { through: string | null; used: string | null; latest: string; ends: { ym: string; period: string; latest: boolean; missing: number }[];
   /** the lines' own basis when behind `used` (Import, no recalculation), the GLs moved past it, its window */
   calc?: string | null; calcGls?: number; calcPeriod?: string;
+  /** the base T12 the lines are built on when behind `used` (Values on); GLs off it are one-offs */
+  base?: string;
+  /** the GLs whose line is on the older T12 (`calc`): budgetView */
+  onPrior?: string[];
   /** each GL's trailing-12 on the prior window (`calc`), whichever T12 its line is on: the grid's second growth column,
       a reference point beside the T12 shown (Troy 2026-12-02: "The basis is now Nov T12 in the comparison, so it is the
       one that matters. Oct T12 is a reference point"), and the PRIOR T12 chip */
@@ -2841,6 +2901,21 @@ router.put('/budgets/:id', h(async (req, res) => {
       if (fresh.length) {
         await query(`update budget_lines set override=false, driver='{"method":"manual"}'::jsonb where budget_id=$1 and gl_code = any($2::text[]) and override`, [id, fresh]);
       }
+    }
+    /* THE T12 PICKS ALONE NEVER RECALCULATE (Troy 2026-12-04: "all labels default to Nov T12, and it should not be forcing a
+       recalc when changed"): Values on / Compared to re-store each GL's T12 on the new base (rebasedInputs) and save; the
+       lines stay exactly as they are. Only the whole-basis picker (recalc: true) rebuilds. */
+    const T12_KEYS = ['t12Through', 't12CalcThrough', 't12GlThrough', 't12GlPrior', 't12Review'];
+    if (req.body?.recalc !== true && lb1.annual && Object.keys(inputs).length && Object.keys(inputs).every((k) => T12_KEYS.includes(k))) {
+      const base = 't12CalcThrough' in inputs ? ((inputs as any).t12CalcThrough || null) : (lb1.budget.inputs?.t12CalcThrough || null);
+      const keep: any = { ...merged };
+      // the picks are worked out here, never wiped by the request
+      keep.t12GlThrough = lb1.budget.inputs?.t12GlThrough; keep.t12GlPrior = lb1.budget.inputs?.t12GlPrior; keep.t12Review = lb1.budget.inputs?.t12Review;
+      const next = rebasedInputs(lb1, keep, base);
+      for (const k of ['t12GlPrior', 't12Review']) if (next[k as keyof BudgetInputs] == null) delete (next as any)[k];
+      await query('update budgets set inputs=$2, updated_at=now() where id=$1', [id, JSON.stringify(next)]);
+      logChange(req.session.username || '', 'T12 basis (no recalculation)', { id, values: next.t12CalcThrough || 'shown', compared: (next as any).t12Through || 'latest', oneOffs: Object.keys(next.t12GlThrough || {}).length });
+      return res.json(budgetView((await loadBudget(id))!));
     }
     // save the inputs FIRST and load again: some inputs change what is loaded (the start-up
     // months left out of the trailing-12), so the build must see the data as those inputs give it
@@ -4214,13 +4289,11 @@ function t12BasisText(lb: LoadedBudget): string {
   if (/seller/i.test(actualLabel)) return `T12 = ${runs(live)} posted + seller actuals (${runs(excluded)} from the seller T12)`;
   return `T12 = ${runs(live)} × 12/${live.length} (${runs(excluded)} excluded)`;
 }
-/** VALUES ON (Troy 2026-12-03): the T12 the lines are built on when it is earlier than the one compared to (shown);
-    null = the same. Its end month (as the email writes it, "Oct.") and its period. */
-function valuesOnOf(lb: LoadedBudget): { mon: string; period: string } | null {
-  const c = lb.calc;
-  if (!c || !lb.t12Basis || c.through === lb.t12Basis.used) return null;
-  const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-  return { mon: `${MON[c.t12End.month - 1]}.`, period: c.period || c.through };
+/** VALUES ON in the labels (Troy 2026-12-03), now always null: EVERY LABEL READS THE T12 SHOWN (Troy 2026-12-04: "Just
+    make it so that all labels default to Nov T12"). The email and the exports no longer name a Values on T12; lines left
+    on an older one are one-offs, shown on their own rows. */
+function valuesOnOf(_lb: LoadedBudget): { mon: string; period: string } | null {
+  return null;
 }
 export function reviewArgs(lb: LoadedBudget, prop: any, compName: string): ReviewArgs {
   return {
