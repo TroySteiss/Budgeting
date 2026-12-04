@@ -24,7 +24,7 @@ import {
   calendarSlice, monthLabels, applyRounding, zero12, r2, sum, rollup, rotate12, CURVES, WAGE_GLS, type Lease, type SellerUtilRow,
   actualizeFromComparison, applyActuals, injectPreStartActuals, ownershipIndexOf, actualKey, parseActualKey, type ActualizedMonth,
   calYearOf, calMonthOf,
- companionNoiOf, recalcReview, draftChangedMonths, stillChanging, scaleKeepShape, hapOutOfGpr, clearedImportMonths,
+ companionNoiOf, recalcReview, draftChangedMonths, stillChanging, scaleKeepShape, hapOutOfGpr, clearedImportMonths, importShapeOf,
 } from '../shared/domain.js';
 
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 50 * 1024 * 1024 } });
@@ -1788,6 +1788,29 @@ function compareOf(lb: LoadedBudget, lines: BudgetLine[]) {
   };
 }
 
+/** IMPORTED LINES READ AS A FORMULA (Troy 2026-12-04: "When I take an import line, It should get rid of all chips that are
+    no longer applicable ... discern the closest formula and notate that as the chip"): per imported line that the import
+    has taken over, the shape its open months read as (importShapeOf: flat, the formula it replaced, the T12's months, or
+    1-2-1 weighted), or 'own' when every open month came from the import (or was typed since) and nothing fits. A partial import whose months
+    fit nothing is not listed: the formula still made the rest of the line, so its chips stay. Read live from the months,
+    so a month typed later re-reads it. */
+function importShapesOf(lb: LoadedBudget, lines: BudgetLine[], actualMonths: { index: number }[]): Record<string, string> {
+  const closed = new Set(actualMonths.filter((a) => a.index >= 0).map((a) => a.index));
+  const start = lb.budget.inputs?.startMonth || 1;
+  const out: Record<string, string> = {};
+  for (const l of lines) {
+    const im = (l.driver as any)?.imported;
+    if (!l.override || !im || !Array.isArray(im.months) || !im.months.length) continue;
+    const cal = lb.actualCal?.[l.gl_code];
+    const shape = importShapeOf(l.months, closed, { formula: Array.isArray(im.formula) ? im.formula : null, t12: cal ? rotate12(cal, start) : null });
+    if (shape) { out[l.gl_code] = shape; continue; }
+    // no open month left from the formula: each one imported or typed since (`hard`; unrecorded = every month)
+    const open = Array.from({ length: 12 }, (_, i) => i).filter((i) => !closed.has(i));
+    const hard = (l.driver as any).hard;
+    if (open.length && open.every((i) => im.months.includes(i) || !Array.isArray(hard) || hard.includes(i))) out[l.gl_code] = 'own';
+  }
+  return out;
+}
 function budgetView(lb: LoadedBudget) {
   const lines = effectiveLines(lb);
   const monthsMap = new Map(lines.map((l) => [l.gl_code, l.months]));
@@ -1807,6 +1830,7 @@ function budgetView(lb: LoadedBudget) {
     t12Review: lb.annual ? t12ReviewView(lb) : null,
     // the formula version in force now; budget.calc_version is the one this budget was last built on
     engineVersion: ENGINE_VERSION,
+    importShapes: importShapesOf(lb, lines, actualMonths),
     lines,
     planLines: lb.lines,
     actualMonths,
@@ -2834,7 +2858,7 @@ router.put('/budgets/:id/lines/:gl', h(async (req, res) => {
   const gl = String(req.params.gl);
   const lb = await loadBudget(id);
   if (!lb) return res.status(404).json({ error: 'Not found' });
-  const { months, note, override, driver, importFill } = req.body || {};
+  const { months, note, override, driver, importFill, importScale } = req.body || {};
   const existing = lb.lines.find((l) => l.gl_code === gl);
   if (!existing) return res.status(404).json({ error: `No line for GL ${gl}` });
   // the change log: the lines as they were (this route writes lines one by one, not through saveLines)
@@ -2891,9 +2915,11 @@ router.put('/budgets/:id/lines/:gl', h(async (req, res) => {
     const smoothed = !!(prev as any).smooth || (prev as any).method === 'smooth';
     if (!wasOverride || Array.isArray(prev.hard) || smoothed) (existing.driver as any).hard = [...new Set<number>([...(wasOverride && Array.isArray(prev.hard) ? prev.hard : []), ...changed])].sort((a, b) => a - b);
     // a month typed over by hand is no longer the import's number; the IMPORT → ALL MO chip (importFill: the last imported
-    // month repeated across the GL, Troy 2026-12-03) is still the import's number, so its months join the import's
+    // month repeated across the GL, Troy 2026-12-03) is still the import's number, so its months join the import's. So is
+    // a new year total on an imported line (importScale, Troy 2026-12-04: "if I adjust the total from an import line, I dont
+    // want it to show that it is hard coded"): the months move in the import's shape and stay import cells
     const imp = (existing.driver as any).imported;
-    if (importFill === true && imp && Array.isArray(imp.months)) {
+    if ((importFill === true || importScale === true) && imp && Array.isArray(imp.months)) {
       (existing.driver as any).imported = { ...imp, months: [...new Set<number>([...imp.months, ...changed.filter((i) => !actIdx.has(i))])].sort((a, b) => a - b) };
     } else if (imp && Array.isArray(imp.months)) {
       const left = imp.months.filter((i: number) => !changed.includes(i));
@@ -4601,6 +4627,10 @@ function applyDraftRows(lb: LoadedBudget, rows: ImportReviewRow[], src?: { file:
     if (r.typed.length) {
       const wasOverride = l.override;
       const prev: any = l.driver || {};
+      // the formula's own months before the import (a line still on its formula), so the grid can tell an import that
+      // only moved the level from one that replaced the shape (importShapeOf); a later import keeps the first one's
+      const formula = !wasOverride && prev.method && prev.method !== 'manual' ? l.months.map((v) => r2(Number(v) || 0))
+        : (prev.imported && Array.isArray(prev.imported.formula) ? prev.imported.formula : null);
       const next = [...l.months] as Months;
       for (const i of r.typed) next[i] = r2(Number(r.months[i]) || 0);
       l.months = next;
@@ -4615,7 +4645,7 @@ function applyDraftRows(lb: LoadedBudget, rows: ImportReviewRow[], src?: { file:
         const fromFile = r.typed.filter((i) => !(r.edited || []).includes(i));
         const was = prev.imported && Array.isArray(prev.imported.months) ? prev.imported.months : [];
         const mon = [...new Set<number>([...was.filter((i: number) => !r.typed.includes(i)), ...fromFile])].sort((x, y) => x - y);
-        if (mon.length) (l.driver as any).imported = { file: String(r.file || src.file || '').slice(0, 120), by: src.by, at, months: mon };
+        if (mon.length) (l.driver as any).imported = { file: String(r.file || src.file || '').slice(0, 120), by: src.by, at, months: mon, ...(formula ? { formula } : {}) };
         else delete (l.driver as any).imported;
       }
       changed++; cells += r.typed.length;

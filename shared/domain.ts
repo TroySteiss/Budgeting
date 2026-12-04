@@ -1684,6 +1684,42 @@ export function scaleKeepShape(months: number[], closed: Set<number>, to: { tota
   if (diff) { const big = open.reduce((b, i) => (Math.abs(out[i]) > Math.abs(out[b]) ? i : b), open[0]); out[big] = r2(out[big] + diff); }
   return out;
 }
+/** WHICH FORMULA AN IMPORTED LINE READS AS (Troy 2026-12-04: "When I take an import line, It should get rid of all chips
+    that are no longer applicable ... it would discern the closest formula and notate that as the chip. For example, if it
+    was flatlined in the excel file over a WAVG, it ideally shows Import chip and flatline"). The line's open months (closed
+    months are posted actuals) against each shape, scaled to the same open-month total: flat; the formula the import
+    replaced (`formula`, its months before the import); the GL's own trailing-12 month by month (`t12`, budget month
+    order: 'actual'); and the trailing-12 on the 1-2-1 weighted distribution ('wavg'). A shape fits when no month sits
+    further from it than the tolerance (2% of the average month, at least $1; a small line gets up to $5 of MROUND slack).
+    Flat wins when it fits; otherwise the closest fit, ties to the earlier shape. Every open month $0 is 'zero'. Null =
+    nothing fits (or fewer than two open months). Pure. */
+export type ImportShape = 'zero' | 'flat' | 'formula' | 'actual' | 'wavg';
+export function wavg121(m: number[]): number[] {
+  const v = (i: number) => Number(m[(i + 12) % 12]) || 0;
+  return Array.from({ length: 12 }, (_, i) => (v(i - 1) + 2 * v(i) + v(i + 1)) / 4);
+}
+export function importShapeOf(months: number[], closed: Set<number>, cands: { formula?: number[] | null; t12?: number[] | null } = {}): ImportShape | null {
+  const n = (v: unknown) => Number(v) || 0;
+  const open = Array.from({ length: 12 }, (_, i) => i).filter((i) => !closed.has(i));
+  if (open.length < 2) return null;
+  if (open.every((i) => Math.abs(n(months[i])) < 0.5)) return 'zero';
+  const tot = open.reduce((a, i) => a + n(months[i]), 0);
+  const mean = Math.abs(tot) / open.length;
+  const tol = Math.max(1, mean * 0.02, Math.min(5, mean * 0.1));
+  const devOf = (shape: number[]): number => {
+    const s = open.reduce((a, i) => a + n(shape[i]), 0);
+    if (Math.abs(s) < 0.005) return Infinity;
+    const k = tot / s;
+    return Math.max(...open.map((i) => Math.abs(n(months[i]) - k * n(shape[i]))));
+  };
+  if (devOf(Array(12).fill(1)) <= tol) return 'flat';
+  const list: [ImportShape, number[]][] = [];
+  if (cands.formula && cands.formula.length === 12) list.push(['formula', cands.formula]);
+  if (cands.t12 && cands.t12.length === 12) { list.push(['actual', cands.t12]); list.push(['wavg', wavg121(cands.t12)]); }
+  let best: ImportShape | null = null, bestDev = Infinity;
+  for (const [k, s] of list) { const d = devOf(s); if (d <= tol && d < bestDev - 1e-9) { best = k; bestDev = d; } }
+  return best;
+}
 /** HAP OUT OF GPR FOR THE YARDI CSV (Troy 2026-12-03: "In the csv export, HAP needs to be subtracted out of GPR based on
     most recent month of financials. Can be set equal to that month for entire year"). The books post 4994 net of HAP and
     the HAP on 4995 / 4996, while a budget whose HAP lines are $0 carries the whole UAD GPR, HAP included, on 4994. For

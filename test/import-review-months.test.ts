@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { draftChangedMonths, stillChanging, scaleKeepShape, clearedImportMonths } from '../shared/domain.js';
+import { draftChangedMonths, stillChanging, scaleKeepShape, clearedImportMonths, importShapeOf, wavg121 } from '../shared/domain.js';
 
 const m = (...v: number[]) => [...v, ...Array(12 - v.length).fill(0)];
 
@@ -65,5 +65,34 @@ describe('clearedImportMonths (an imported number deleted in the workbook)', () 
     expect(clearedImportMonths(m(100, 100, 100, 1500), m(100, 100, 100, 1500), [3])).toEqual([]);
     expect(clearedImportMonths(m(100, 100, 100, 0), m(100, 100, 100, 0), [3])).toEqual([]);
     expect(clearedImportMonths(m(100, 100, 100, 0), m(100, 100, 100, 1500), [3], new Set([3]))).toEqual([]);
+  });
+});
+
+describe('importShapeOf (which formula an imported line reads as)', () => {
+  const t12 = [900, 800, 700, 500, 400, 300, 300, 300, 400, 600, 800, 900];
+  it('flatlined over a WAVG reads as flat, with MROUND slack', () => {
+    expect(importShapeOf(Array(12).fill(250), new Set(), { formula: wavg121(t12), t12 })).toBe('flat');
+    expect(importShapeOf([250, 250, 255, 250, 245, 250, 250, 250, 250, 250, 250, 250], new Set(), {})).toBe('flat');
+  });
+  it('only the open months count: posted actuals are ignored', () => {
+    expect(importShapeOf([999, 10, 250, 250, 250, 250, 250, 250, 250, 250, 250, 250], new Set([0, 1]), {})).toBe('flat');
+    expect(importShapeOf(Array(12).fill(250), new Set([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]), {})).toBeNull();
+  });
+  it('every open month $0 is zero', () => {
+    expect(importShapeOf(Array(12).fill(0), new Set(), {})).toBe('zero');
+  });
+  it('the formula it replaced, at a new level', () => {
+    const formula = [100, 120, 140, 160, 180, 200, 200, 180, 160, 140, 120, 100];
+    expect(importShapeOf(formula.map((v) => v * 1.1), new Set(), { formula, t12 })).toBe('formula');
+  });
+  it('the T12 month by month, or 1-2-1 weighted', () => {
+    expect(importShapeOf(t12.map((v) => v * 1.03), new Set(), { t12 })).toBe('actual');
+    expect(importShapeOf(wavg121(t12).map((v) => Math.round(v * 1.05)), new Set(), { t12 })).toBe('wavg');
+  });
+  it('a formula that is the same shape as a T12 shape keeps the formula (ties go to the formula)', () => {
+    expect(importShapeOf(wavg121(t12).map((v) => v * 1.2), new Set(), { formula: wavg121(t12), t12 })).toBe('formula');
+  });
+  it('months that fit nothing read as nothing', () => {
+    expect(importShapeOf([100, 900, 50, 700, 20, 300, 800, 10, 400, 600, 30, 500], new Set(), { formula: wavg121(t12), t12 })).toBeNull();
   });
 });

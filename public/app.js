@@ -63,9 +63,10 @@ function acqChip(l, m) {
 }
 function drvMeta(l) {
   const m0 = drvMetaCore(l);
+  const ish = importShapeFor(l);
   // a plan line keeps its UW chip when smoothed (smoothing locks the months but keeps the formula); the SMOOTH / FIT /
   // Q-SHIFT chips below ride along (Troy 2026-11-12: "Need to still be able to fit to curve, smooth, etc")
-  const onPlan = acqRuns() && l && l.driver && l.driver.acq && (!l.override || l.driver.smooth);
+  const onPlan = !ish && acqRuns() && l && l.driver && l.driver.acq && (!l.override || l.driver.smooth);
   const m = onPlan ? acqChip(l, m0) : m0;
   // smoothing sits ON TOP of the line's formula: the formula keeps its chip, SMOOTH is a second one
   const extra = [];
@@ -121,8 +122,8 @@ function drvMeta(l) {
   // IMPORT revisions (Troy 2026-12-01: "make import revisions a notation chip with its own formatting"): months an accepted
   // workbook import set; those cells carry the import's own colour (td.m.imp) until typed over by hand
   if (l && l.override && l.driver && l.driver.imported && (l.driver.imported.months || []).length) {
-    const im = l.driver.imported, lab = S.bv.monthLabels || MONTHS;
-    extra.push({ cls: 'drv-imp', tag: `IMPORT·${im.months.length} MO`, label: `Set by an accepted import: ${im.months.map((i) => lab[i] || MONTHS[i]).join(', ')} from ${im.file || 'a workbook'}${im.by ? `, accepted by ${im.by}` : ''}${im.at ? ` on ${new Date(im.at).toLocaleDateString()}` : ''}. Type over a month to make it your own number; 🔓 puts the line back on its formula.` });
+    const lab = S.bv.monthLabels || MONTHS;
+    if (ish !== 'own') extra.push({ cls: 'drv-imp', tag: `IMPORT·${l.driver.imported.months.length} MO`, label: importChipLabel(l) });
     // THE IMPORT ACROSS THE GL (Troy 2026-12-03: "an import line may need adjustment. I need a chip that only shows for
     // items with an import which allows me to show those values for the entire GL" → "Repeat last imported month"): every
     // open month takes the last imported month's value; months locked to posted actuals stay. Hidden once they all match.
@@ -130,8 +131,43 @@ function drvMeta(l) {
     if (fill) extra.push({ cls: 'drv-imp', tag: 'IMPORT → ALL MO', impfill: l.gl_code, label: `Click to set every month of this GL to $${money(fill.value)}, the last imported month (${lab[fill.last] || MONTHS[fill.last]}); ${fill.n} month${fill.n === 1 ? '' : 's'} change${fill.n === 1 ? 's' : ''}${fill.closed ? ', months locked to posted actuals stay' : ''}. Undo puts it back.` });
   }
   // the recurring-journal split (TPND → TPNDC)
-  if (l && l.driver && l.driver.allocOut) { const a = l.driver.allocOut; extra.push({ cls: 'drv-corp', tag: `−${Math.round(a.pct * 10000) / 100}%`, label: `${Math.round(a.pct * 10000) / 100}% of this line moves to ${String(a.to).toUpperCase()} by recurring journal: $${money(a.gross)} gross, $${money(a.out)} to ${String(a.to).toUpperCase()} (Assumptions → journal split)` }); }
-  return extra.length ? { ...m, extra } : m;
+  if (l && l.driver && l.driver.allocOut) { const a = l.driver.allocOut; extra.push({ keep: true, cls: 'drv-corp', tag: `−${Math.round(a.pct * 10000) / 100}%`, label: `${Math.round(a.pct * 10000) / 100}% of this line moves to ${String(a.to).toUpperCase()} by recurring journal: $${money(a.gross)} gross, $${money(a.out)} to ${String(a.to).toUpperCase()} (Assumptions → journal split)` }); }
+  /* AN IMPORT THAT TOOK THE LINE OVER (Troy 2026-12-04: "When I take an import line, It should get rid of all chips that
+     are no longer applicable"): the chips that said how the formula made the months (fit, smoothing, a borrowed shape,
+     one-time timing, floors, recovery resets, T12 adjustments, which T12) go; the import's own chips, the payroll source,
+     off plan and the journal split stay */
+  const shown = ish ? extra.filter((x) => x.keep || x.paysrc || x.cls === 'drv-imp' || x.tag === 'OFF PLAN') : extra;
+  return shown.length ? { ...m, extra: shown } : m;
+}
+/** the shape an imported line reads as (bv.importShapes: flat, the formula it replaced, the T12's months, 1-2-1
+    weighted, zero; 'own' = every open month imported and nothing fits), or null while the formula still made part of it */
+function importShapeFor(l) {
+  const sh = l && l.override && l.driver && l.driver.imported && S.bv && S.bv.importShapes ? S.bv.importShapes[l.gl_code] : null;
+  return sh || null;
+}
+function importChipLabel(l) {
+  const im = l.driver.imported, lab = (S.bv && S.bv.monthLabels) || MONTHS;
+  return `Set by an accepted import: ${im.months.map((i) => lab[i] || MONTHS[i]).join(', ')} from ${im.file || 'a workbook'}${im.by ? `, accepted by ${im.by}` : ''}${im.at ? ` on ${new Date(im.at).toLocaleDateString()}` : ''}. Type over a month to make it your own number; 🔓 puts the line back on its formula.`;
+}
+/** IMPORT + THE CLOSEST FORMULA (Troy 2026-12-04: "it would discern the closest formula and notate that as the chip. For
+    example, if it was flatlined in the excel file over a WAVG, it ideally shows Import chip and flatline"): the line's
+    own chip names the shape its months read as, beside the IMPORT chip; nothing fits = the IMPORT chip alone */
+function importShapeChip(l, sh) {
+  const closed = new Set(((S.bv || {}).actualMonths || []).filter((a) => a.index >= 0).map((a) => a.index));
+  const open = l.months.filter((_, i) => !closed.has(i));
+  const avg = open.length ? open.reduce((a, v) => a + (Number(v) || 0), 0) / open.length : 0;
+  const tail = ' Read from the months as they stand (the import replaced the formula, so its chips are gone); type over a month and it is read again. 🔓 puts the line back on its formula.';
+  switch (sh) {
+    case 'flat': return { cls: 'drv-flat', tag: 'FLATLINE', label: `Imported flat: $${money(avg)} every ${closed.size ? 'open ' : ''}month.${tail}` };
+    case 'zero': return { cls: 'drv-int', tag: 'ZERO', label: `The import set every ${closed.size ? 'open ' : ''}month to $0.${tail}` };
+    case 'actual': return { cls: 'drv-base', tag: 'SAME MO', label: `Imported months follow this GL's own trailing-12, same calendar month, at the import's level.${tail}` };
+    case 'wavg': return { cls: 'drv-base', tag: 'WAVG', label: `Imported months follow this GL's trailing-12 on the 1-2-1 weighted distribution, at the import's level.${tail}` };
+    case 'formula': { const b = drvMetaBase(l); return { ...b, label: `${b.label} — the imported months keep this formula's monthly shape, at the import's level.${tail}` }; }
+    default: {
+      const typed = l.driver.imported.months.length < 12 - closed.size ? ' The other months were typed by hand.' : '';
+      return { cls: 'drv-imp', tag: `IMPORT·${l.driver.imported.months.length} MO`, label: `${importChipLabel(l)}${typed} Its months match no formula (flat, the formula it replaced, the T12's months or 1-2-1 weighted).` };
+    }
+  }
 }
 /* The chip a formula choice produces, shown BESIDE the choice wherever formulas are picked (Troy
    2026-11-11: "colored chips … next to different formula options when picking out, so that the
@@ -174,6 +210,8 @@ const drvExtraHtml = (dm) => (dm.extra || []).map((x) => (x.impfill
   ? `<button class="drv drv-has ${x.cls}" data-timing="${esc(x.timing)}" style="margin-left:3px" title="${esc(x.label)} — click to change the month (this budget, or the region's checklist)">${x.tag}<span class="drv-more" aria-hidden="true">▾</span></button>`
   : `<span class="drv ${x.cls}" style="margin-left:3px" title="${esc(x.label)}">${x.tag}</span>`)).join('');
 function drvMetaCore(l) {
+  const ish = importShapeFor(l);
+  if (ish) return importShapeChip(l, ish);
   const m = drvMetaBase(l);
   // hand-revised cells on a formula line keep the formula's identity — the
   // revision is dictated as a * on the tag, never demoted to MAN
@@ -1938,6 +1976,14 @@ function renderEditor(el) {
         const bi = months.reduce((mi, v, i) => Math.abs(v) > Math.abs(months[mi]) ? i : mi, 0);
         months[bi] = Math.round((months[bi] + drift) * 100) / 100;
       }
+      // a new total on an imported line (Troy 2026-12-04: "if I adjust the total from an import line, I dont want it to
+      // show that it is hard coded"): the months move in the import's shape and stay the import's (importScale)
+      if (line && line.override && line.driver && line.driver.imported && (line.driver.imported.months || []).length) {
+        pushUndo();
+        S.bv = await PUT(`/budgets/${b.id}/lines/${gl}`, { months, importScale: true });
+        render();
+        return;
+      }
       // keep the underlying formula's identity: "TOTAL on a WAVG shape", not a bare manual
       const prev = line && line.driver && line.driver.method && line.driver.method !== 'manual' ? line.driver : null;
       const driver = { method: 'setTotal', total: target };
@@ -3300,7 +3346,8 @@ const fitOfLine = (l) => (l && l.driver ? (l.driver.fit || l.driver.fitT12 || 0)
 const fitEligible = (gl, l) => !!(l && hasT12(gl) && !(l.driver && FIT_SKIP.has(l.driver.method) && !l.override));
 const fitPctOf = (gl, l) => Math.round((((((S.bv && S.bv.budget && S.bv.budget.inputs) || {}).baseline || {}).glFit || {})[gl] ?? fitOfLine(l)) * 100);
 function fitChipHtml(gl, l) {
-  if (!fitEligible(gl, l)) return '';
+  // an import that took the line over is not refit (the engine skips a hand-set line), so no FIT there (Troy 2026-12-04)
+  if (!fitEligible(gl, l) || importShapeFor(l)) return '';
   const p = fitPctOf(gl, l);
   return `<button class="drv drv-t12 fitchip${p ? '' : ' off'}" data-fitgl="${esc(gl)}" style="margin-left:3px" title="Fit to T12: lean this line's months ${p ? `${p}% ` : ''}toward its own trailing-12 months — the year total does not change. Click to set.">${p ? `FIT ${p}%` : 'FIT'}</button>`;
 }
