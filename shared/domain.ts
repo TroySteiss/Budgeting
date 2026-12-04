@@ -1749,3 +1749,97 @@ export function hapOutOfGpr(lines: BudgetLine[], actualCal: Record<string, numbe
 export function stillChanging(typed: number[], file: number[], now: number[] | undefined | null): number[] {
   return typed.filter((i) => Math.abs((Number(file[i]) || 0) - (Number(now?.[i]) || 0)) >= 0.01);
 }
+
+/* LINE NOTES FROM A PASTED BREAKDOWN BY GL (Troy 2026-12-04: "make sure you have a solid way to inject those notes in
+   for when I send the breakdown by GL"). One row per line of text: a 4-digit GL, then any cells. The note is the last
+   cell that is not only a dollar figure; the items' amount is the last dollar-only cell (before the note, else after it);
+   a text cell between the GL and the note is the line's name. Cells split on tabs (Excel, a pasted table), '|'
+   (markdown) or 2+ spaces; a CSV file (quoted cells with commas, e.g. "2027 SP notes by GL - ND.csv") is read as CSV.
+   A 4-letter property code before the GL ("clnd,7324,...") sends the row to that property's budget; '' = the budget
+   it was pasted on. Rows with no GL (headers, Total) are skipped and listed. A GL given twice for a property joins its
+   notes with " · " and adds its amounts. A note that is only the account's name (`names`) is no note. Notes only:
+   nothing here touches a line's dollars. Pure. */
+export type NoteRow = { property: string; gl: string; name: string; amount: number | null; note: string };
+const NOTE_MONEY = /^\(?-?\$?\s*\d[\d,]*(\.\d+)?\)?$/;
+const noteMoney = (s: string): number => {
+  const v = Number(s.replace(/[^\d.]/g, '')) || 0;
+  return /^\(.*\)$/.test(s) || s.includes('-') ? -v : v;
+};
+const nameKey = (s: string) => String(s || '').toUpperCase().replace(/[^A-Z0-9/]+/g, ' ').replace(/\s*\/\s*/g, '/').trim();
+/** CSV records (RFC 4180: quoted cells may hold commas, quotes as "", line breaks). */
+function csvRecords(text: string): string[][] {
+  const out: string[][] = [];
+  let row: string[] = [], cell = '', q = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (q) {
+      if (ch === '"') { if (text[i + 1] === '"') { cell += '"'; i++; } else q = false; } else cell += ch;
+    } else if (ch === '"' && cell.trim() === '') { q = true; cell = ''; }
+    else if (ch === ',') { row.push(cell); cell = ''; }
+    else if (ch === '\n' || ch === '\r') { if (ch === '\r' && text[i + 1] === '\n') i++; row.push(cell); out.push(row); row = []; cell = ''; }
+    else cell += ch;
+  }
+  if (cell !== '' || row.length) { row.push(cell); out.push(row); }
+  return out;
+}
+/** Is the text a CSV file (no tabs; its first line, read as CSV, has 3+ cells and a "gl" header or a bare 4-digit GL)? */
+function looksCsv(text: string): boolean {
+  if (text.includes('\t')) return false;
+  const first = text.split(/\r?\n/).find((l) => l.trim()) || '';
+  if (first.includes('|')) return false;
+  const cells = csvRecords(first)[0] || [];
+  return cells.length >= 3 && cells.some((c) => /^(gl|gl[ _]?code|\d{4})$/i.test(c.trim()));
+}
+export function parseNoteBreakdown(text: string, names: Record<string, string> = {}): { rows: NoteRow[]; skipped: string[] } {
+  const rows = new Map<string, NoteRow>();
+  const skipped: string[] = [];
+  const src = String(text || '').replace(/^﻿/, '');
+  const records: { line: string; cells: string[] }[] = looksCsv(src)
+    ? csvRecords(src).map((cells) => ({ line: cells.join(', '), cells }))
+    : src.split(/\r?\n/).map((raw) => {
+      const line = raw.trim();
+      return { line, cells: line.includes('\t') ? line.split('\t') : line.includes('|') ? line.split('|') : line.split(/\s{2,}/) };
+    });
+  for (const rec of records) {
+    const line = rec.line.trim();
+    if (!line || /^\|?[\s:|,-]+$/.test(line)) continue;              // blank, or a markdown rule
+    let cells = rec.cells.map((c) => c.trim()).filter((c) => c !== '');
+    let gi = cells.findIndex((c) => /^\d{4}$/.test(c));
+    if (gi < 0 && cells.length) {                                     // "7325 SP General allowance" (single spaces)
+      const m = cells[0].match(/^(\d{4})\s+(.+)$/);
+      if (m) { cells = [m[1], m[2], ...cells.slice(1)]; gi = 0; }
+    }
+    if (gi < 0 || gi > 1) { skipped.push(line); continue; }
+    // a property code before the GL ("clnd,7324,..." — the ND notes file): its rows go to that property's budget
+    const property = gi === 1 && /^[a-z]{4}$/i.test(cells[0]) ? cells[0].toLowerCase() : '';
+    if (gi === 1 && !property) { skipped.push(line); continue; }
+    const gl = cells[gi];
+    const rest = cells.slice(gi + 1);
+    let ni = -1;
+    for (let i = rest.length - 1; i >= 0; i--) if (!NOTE_MONEY.test(rest[i])) { ni = i; break; }
+    const note = ni >= 0 ? rest[ni] : '';
+    if (!note || (names[gl] && nameKey(note) === nameKey(names[gl]))) { skipped.push(line); continue; }
+    const before = rest.slice(0, ni), after = rest.slice(ni + 1);
+    const amtBefore = before.filter((c) => NOTE_MONEY.test(c)), amtAfter = after.filter((c) => NOTE_MONEY.test(c));
+    const amtCell = amtBefore.length ? amtBefore[amtBefore.length - 1] : amtAfter.length ? amtAfter[amtAfter.length - 1] : null;
+    const amount = amtCell == null ? null : noteMoney(amtCell);
+    const name = before.find((c) => !NOTE_MONEY.test(c)) || '';
+    const key = `${property}|${gl}`;
+    const was = rows.get(key);
+    if (was) {
+      was.note = `${was.note} · ${note}`;
+      was.amount = was.amount == null && amount == null ? null : (was.amount || 0) + (amount || 0);
+    } else rows.set(key, { property, gl, name, amount, note });
+  }
+  return { rows: [...rows.values()], skipped };
+}
+/** The note a line takes: the pasted text, plus "Line $X vs items $Y" when the line's year differs from the items' sum
+    by a dollar or more (Troy 2026-12-04). A check already on the note is replaced, so pasting again does not stack. */
+const NOTE_CHECK = /\s*·\s*Line -?\$[\d,]+ vs items -?\$[\d,]+\s*$/;
+export const stripNoteCheck = (note: string): string => String(note || '').replace(NOTE_CHECK, '');
+export function noteWithCheck(note: string, lineTotal: number, items: number | null): string {
+  const base = stripNoteCheck(note).trim();
+  if (items == null || Math.abs(Math.round(lineTotal) - Math.round(items)) < 1) return base;
+  const usd = (v: number) => `${v < 0 ? '-' : ''}$${Math.abs(Math.round(v)).toLocaleString('en-US')}`;
+  return `${base} · Line ${usd(lineTotal)} vs items ${usd(items)}`;
+}

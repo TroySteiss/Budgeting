@@ -1938,11 +1938,22 @@ function renderEditor(el) {
     });
     if (S.gridScroll) { gridwrapEl.scrollTop = S.gridScroll.top; gridwrapEl.scrollLeft = S.gridScroll.left; }
   }
-  el.querySelectorAll('td.note input').forEach((box) => {
-    box.addEventListener('change', async () => {
-      S.bv = await PUT(`/budgets/${b.id}/lines/${box.dataset.gl}`, { note: box.value });
-    });
-  });
+  { const boxes = [...el.querySelectorAll('td.note textarea')];
+    // the box grows to its note (CSS field-sizing; older browsers: measured once, all reads before all writes)
+    const fit = (list) => { const hs = list.map((x) => x.scrollHeight); list.forEach((x, i) => { x.style.height = `${hs[i]}px`; }); };
+    const sized = window.CSS && CSS.supports && CSS.supports('field-sizing', 'content');
+    if (!sized) fit(boxes.filter((x) => x.value));
+    boxes.forEach((box) => {
+      box.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); box.blur(); }          // Enter saves; Shift+Enter is a new line
+        if (e.key === 'Escape') { box.value = box.defaultValue; box.blur(); }
+      });
+      if (!sized) box.addEventListener('input', () => { box.style.height = 'auto'; fit([box]); });
+      box.addEventListener('change', async () => {
+        S.bv = await PUT(`/budgets/${b.id}/lines/${box.dataset.gl}`, { note: box.value.replace(/\s*\n\s*/g, ' ').trim() });
+      });
+    }); }
+  { const np = el.querySelector('#notes-paste'); if (np) np.addEventListener('click', (e) => { e.stopPropagation(); openNotesPaste(); }); }
   el.querySelectorAll('tr.vacpct input.vacm').forEach((box) => {
     box.addEventListener('focus', () => box.select());
     box.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); box.blur(); } });
@@ -2355,7 +2366,7 @@ function gridHtml(bv, totals) {
   })();
   const histOpen = (code) => S.histAll || S.histOpenSet.has(code);
   const rows = [];
-  rows.push(`<tr><th class="l">GL</th><th class="l acct">Account</th>${cols.fx ? '<th>Fx</th>' : ''}${monthIdx.map((i) => `<th${actIdx.has(i) ? ' class="actcol" title="Locked to posted actuals — an edit here corrects the posted figure"' : ''}>${labels[i]}${actIdx.has(i) ? ' ✓' : ''}</th>`).join('')}${cols.annual ? `<th>${bv.annual ? bv.budget.year : 'Year 1'}</th>` : ''}${cols.overall ? `<th title="What each line comes to over the year as it stands, hand-typed cells included: a ratio line as its % of what its formula is tied to (vacancy of GPR, delinquency of net rental, collections of the prior month's delinquency, the fee of income, burden of wages…), every other line as its growth over ${acqOn ? 'UW' : 'the T12'}. Hover a cell for its basis.">Overall</th>` : ''}${cols.refpct ? `<th title="Blended increase: the ${bv.budget.year} total vs ${acqOn ? 'UW for the year (' + esc(refA.period) + ')' : 'the trailing-12 actual (' + esc(refA.period) + ')'}">Δ% ${acqOn ? 'UW' : shownT12}</th>` : ''}${cols.refbasis ? `<th title="Each line's total vs the ${priorT12} (${esc(tb.calcPeriod || ymLabel(tb.calc))}), whichever T12 the line is figured from: a reference point. The ${shownT12} is the comparison.">Δ% ${priorT12}</th>` : ''}${cols.ref1 ? `<th title="${esc(refA.period)}">${acqOn ? 'UW' : shownT12}</th>` : ''}${cols.ref3 ? `<th title="T3 annualized — ${esc(refT3.period)}">T3 ann</th>` : ''}${cols.ref2 ? `<th title="${esc(refB.period)}">${esc(refB.label.replace(/^budget /i, 'Bud ').replace(/ budget$/i, ' bud'))}</th>` : ''}${cols.punit ? '<th>$/Unit</th>' : ''}${cols.note ? '<th class="l">Note</th>' : ''}</tr>`);
+  rows.push(`<tr><th class="l">GL</th><th class="l acct">Account</th>${cols.fx ? '<th>Fx</th>' : ''}${monthIdx.map((i) => `<th${actIdx.has(i) ? ' class="actcol" title="Locked to posted actuals — an edit here corrects the posted figure"' : ''}>${labels[i]}${actIdx.has(i) ? ' ✓' : ''}</th>`).join('')}${cols.annual ? `<th>${bv.annual ? bv.budget.year : 'Year 1'}</th>` : ''}${cols.overall ? `<th title="What each line comes to over the year as it stands, hand-typed cells included: a ratio line as its % of what its formula is tied to (vacancy of GPR, delinquency of net rental, collections of the prior month's delinquency, the fee of income, burden of wages…), every other line as its growth over ${acqOn ? 'UW' : 'the T12'}. Hover a cell for its basis.">Overall</th>` : ''}${cols.refpct ? `<th title="Blended increase: the ${bv.budget.year} total vs ${acqOn ? 'UW for the year (' + esc(refA.period) + ')' : 'the trailing-12 actual (' + esc(refA.period) + ')'}">Δ% ${acqOn ? 'UW' : shownT12}</th>` : ''}${cols.refbasis ? `<th title="Each line's total vs the ${priorT12} (${esc(tb.calcPeriod || ymLabel(tb.calc))}), whichever T12 the line is figured from: a reference point. The ${shownT12} is the comparison.">Δ% ${priorT12}</th>` : ''}${cols.ref1 ? `<th title="${esc(refA.period)}">${acqOn ? 'UW' : shownT12}</th>` : ''}${cols.ref3 ? `<th title="T3 annualized — ${esc(refT3.period)}">T3 ann</th>` : ''}${cols.ref2 ? `<th title="${esc(refB.period)}">${esc(refB.label.replace(/^budget /i, 'Bud ').replace(/ budget$/i, ' bud'))}</th>` : ''}${cols.punit ? '<th>$/Unit</th>' : ''}${cols.note ? '<th class="l">Note <button class="rb" id="notes-paste" title="Paste or choose a breakdown by GL (GL, line, amount, what\'s in it; a property column fills every site) to write line notes. Notes only, no amount changes; a line that already has a different note is shown to you first.">⤓ Paste</button></th>' : ''}</tr>`);
   const units = Number(bv.budget.inputs?.units) || 1;
   const GRAND = new Set(['5500', '7279', '7280', '8200', '9000']);
   // condensed (collapsed) sections — locked via localStorage across renders
@@ -2575,7 +2586,7 @@ function gridHtml(bv, totals) {
       ${cols.annual ? `<td class="ann ${ann < 0 ? 'neg' : ''}${hard && ann ? ' hard' : ''}"><input data-ann="${a.code}" value="${ann ? money(Math.round(ann) || 0) : ''}" title="${bv.annual ? bv.budget.year : 'Year 1'} total — type a new total and the months rescale proportionally (distribution kept)">${bv.annual && GPR_SHARE_PCODES.has(a.pcode) ? (a.code === '5031' ? gprShare(ann, budGprHap, true) : gprShare(ann, budGpr)) : ''}</td>` : ''}
       ${refCells(a.code, 'detail', ann, !!(l && l.override))}
       ${cols.punit ? `<td>${ann ? money(ann / units) : ''}</td>` : ''}
-      ${cols.note ? `<td class="note"><input data-gl="${a.code}" value="${esc(l ? l.note : '')}" placeholder="note"></td>` : ''}
+      ${cols.note ? `<td class="note"><textarea data-gl="${a.code}" rows="1" placeholder="note" spellcheck="false">${esc(l ? l.note : '')}</textarea></td>` : ''}
     </tr>`);
     if (histOpen(a.code)) for (const h of histFor(a.code)) {
       const hs = sumM(h.months);
@@ -3725,6 +3736,119 @@ async function openRecalcReview(b) {
       if (n || nr) toastMsg(`Recalculated: ${n} line${n === 1 ? '' : 's'} moved${nr ? `, ${nr} re-rounded to $10` : ''}. Undo puts them back.`);
     } catch (e) { go.disabled = false; go.textContent = label; alert(e.message || String(e)); }
   });
+}
+
+/* ---- line notes from a pasted breakdown by GL (Troy 2026-12-04: "make sure you have a solid way to inject those notes
+   in for when I send the breakdown by GL"; then the ND file, "Make sure it works w this"). Paste rows or choose a file
+   (Excel, a markdown table, a CSV like "2027 SP notes by GL - ND.csv", or GL + text): the server reads them
+   (parseNoteBreakdown) and sends a row with a property code to that property's budget of this year and type. No
+   preview (Troy: "it should just be notes. Only review should be if it is overriding an existing note"): one click
+   writes every note on a line with no note (or whose note differs only by the "Line $X vs items $Y" check, added when
+   the line's year differs from the amount); lines that already carry a different note are listed after, and only the
+   ones ticked are replaced. Only notes are written: no amount, formula or lock moves. ---- */
+function openNotesPaste() {
+  const b = S.bv && S.bv.budget;
+  if (!b) return;
+  let dlg = document.getElementById('notes-dlg');
+  if (!dlg) { dlg = document.createElement('dialog'); dlg.id = 'notes-dlg'; dlg.className = 'assump'; document.body.appendChild(dlg); }
+  dlg.style.width = 'min(1100px, 96vw)'; dlg.style.maxWidth = 'none';
+  // Troy 2026-12-04: "don't need it previewed - it should just be notes. Only review should be if it is overriding an
+  // existing note". So: read the text, write every note that lands on an empty line (or only refreshes the
+  // "Line $X vs items $Y" check), and stop only for the lines that already carry a different note.
+  let text = '', fileName = '', prev = null, err = '', busy = false, timer = null, wrote = null;
+  const ticked = new Set();                                   // "budgetId:gl" of the replacements Troy picks
+  const keyOf = (g, r) => `${g.budgetId}:${r.gl}`;
+  const all = () => ((prev && prev.groups) || []).flatMap((g) => g.rows.map((r) => ({ g, r })));
+  const fresh = () => all().filter(({ g, r }) => g.budgetId != null && !r.error && !r.same && !r.replaces);
+  const clashes = () => all().filter(({ g, r }) => g.budgetId != null && !r.error && !r.same && r.replaces);
+  const noBudget = () => ((prev && prev.groups) || []).filter((g) => g.budgetId == null).map((g) => String(g.property).toUpperCase());
+  const notFound = () => all().filter(({ g, r }) => g.budgetId != null && r.error);
+  const props = (list) => new Set(list.map(({ g }) => g.budgetId)).size;
+  const paint = () => {
+    const f = fresh(), c = clashes(), nb = noBudget(), nf = notFound();
+    const same = all().filter(({ r }) => r.same).length;
+    const review = wrote != null && c.length;
+    dlg.innerHTML = `<h2>Line notes · ${esc(String(b.property_code).toUpperCase())} ${b.year}</h2>
+      ${review ? '' : `<p class="muted" style="font-size:12px; margin:0 0 6px">One row per GL: the GL, then the line's name, the amount and what's in it (Excel, a table, a CSV, or <code>7341  Patio deck replacements</code>). A property code before the GL (<code>clnd,7324,…</code>) sends the row to that property's ${b.year} budget, so one file covers every site. Notes only: no amount changes. When a line's year differs from the amount, its note adds "Line $X vs items $Y". A line that already has a different note is shown to you before it is replaced.</p>
+      <div class="row" style="gap:8px; align-items:center; margin-bottom:4px"><label class="btn sub sm" style="cursor:pointer">Choose a file…<input type="file" id="np-file" accept=".csv,.tsv,.txt" hidden></label>${fileName ? `<span class="muted" style="font-size:12px">${esc(fileName)}</span>` : '<span class="muted" style="font-size:12px">or paste below</span>'}</div>
+      <textarea id="np-text" rows="6" style="width:100%; font:12px/1.35 ui-monospace, Consolas, monospace" placeholder="7341&#9;SP Wood Replacement&#9;$50,000&#9;Patio deck replacements">${esc(text)}</textarea>`}
+      ${err ? `<div class="err">${esc(err)}</div>` : ''}
+      ${prev && !review ? `<p style="font-size:12.5px; margin:8px 0 0">${f.length ? `<b>${f.length} note${f.length === 1 ? '' : 's'}</b> to write${props(f) > 1 ? ` on ${props(f)} budgets` : ''}.` : 'No new notes to write.'}${c.length ? ` <b>${c.length}</b> would replace an existing note: you'll see ${c.length === 1 ? 'it' : 'them'} next.` : ''}${same ? ` <span class="muted">${same} already ${same === 1 ? 'has' : 'have'} this note.</span>` : ''}</p>
+        ${nb.length || nf.length || (prev.skipped || []).length ? `<p class="muted" style="font-size:11.5px; margin:4px 0 0">Not written: ${[nb.length ? `no ${b.year} budget for ${nb.join(', ')}` : '', nf.length ? `${nf.length} GL${nf.length === 1 ? '' : 's'} not on the budget (${nf.slice(0, 8).map(({ g, r }) => `${String(g.property).toUpperCase()} ${r.gl}`).join(', ')}${nf.length > 8 ? '…' : ''})` : '', (prev.skipped || []).length ? `<span title="${esc(prev.skipped.join(String.fromCharCode(10)))}">${prev.skipped.length} row${prev.skipped.length === 1 ? '' : 's'} with no GL or note (hover)</span>` : ''].filter(Boolean).join(' · ')}.</p>` : ''}` : ''}
+      ${review ? `<p style="font-size:12.5px; margin:0 0 6px">${wrote ? `${wrote} note${wrote === 1 ? '' : 's'} written. ` : ''}<b>${c.length} line${c.length === 1 ? '' : 's'} already ${c.length === 1 ? 'has a' : 'have a'} different note.</b> Tick the ones to replace; the rest keep their note.</p>
+        <div style="max-height:52vh; overflow:auto"><table class="list np-tbl">
+        <tr><th><input type="checkbox" id="np-all" ${ticked.size === c.length ? 'checked' : ''} title="Tick or untick all"></th>${props(c) > 1 || c.some(({ g }) => !g.here) ? '<th class="l">Site</th>' : ''}<th class="l">GL</th><th class="l">Account</th><th class="l">Note now</th><th class="l">New note</th></tr>
+        ${c.map(({ g, r }) => `<tr><td><input type="checkbox" data-np="${keyOf(g, r)}" ${ticked.has(keyOf(g, r)) ? 'checked' : ''}></td>${props(c) > 1 || c.some(({ g: x }) => !x.here) ? `<td>${esc(String(g.property).toUpperCase())}</td>` : ''}<td>${esc(r.gl)}</td><td class="l">${esc(r.account || '')}</td><td class="l np-note">${esc(r.was)}</td><td class="l np-note">${esc(r.next)}</td></tr>`).join('')}
+        </table></div>` : ''}
+      <div class="row" style="justify-content:flex-end; margin-top:10px; gap:6px">
+        <button class="btn sub" id="np-x">${review ? 'Keep the rest' : 'Close'}</button>
+        ${review ? `<button class="btn" id="np-rep" ${ticked.size && !busy ? '' : 'disabled'}>Replace ${ticked.size}</button>`
+          : `<button class="btn" id="np-go" ${prev && (f.length || c.length) && !busy ? '' : 'disabled'}>${busy ? 'Writing…' : f.length ? `Write ${f.length} note${f.length === 1 ? '' : 's'}` : 'Review replacements'}</button>`}</div>`;
+    const ta = dlg.querySelector('#np-text');
+    if (ta) ta.addEventListener('input', () => { text = ta.value; fileName = ''; clearTimeout(timer); timer = setTimeout(load, 350); });
+    const fi = dlg.querySelector('#np-file');
+    if (fi) fi.addEventListener('change', async (e) => {
+      const file = e.target.files && e.target.files[0];
+      if (!file) return;
+      text = await file.text(); fileName = file.name;
+      load();
+    });
+    dlg.querySelectorAll('[data-np]').forEach((cb) => cb.addEventListener('change', () => {
+      if (cb.checked) ticked.add(cb.dataset.np); else ticked.delete(cb.dataset.np);
+      paint();
+    }));
+    const al = dlg.querySelector('#np-all');
+    if (al) al.addEventListener('change', () => { ticked.clear(); if (al.checked) for (const { g, r } of c) ticked.add(keyOf(g, r)); paint(); });
+    dlg.querySelector('#np-x').addEventListener('click', () => { dlg.close(); if (wrote) done(wrote, 0); });
+    const go = dlg.querySelector('#np-go'); if (go) go.addEventListener('click', writeFresh);
+    const rp = dlg.querySelector('#np-rep'); if (rp) rp.addEventListener('click', replace);
+  };
+  const keepCaret = (fn) => {
+    const ta = dlg.querySelector('#np-text');
+    const at = ta && document.activeElement === ta ? [ta.selectionStart, ta.selectionEnd] : null;
+    fn();
+    if (at) { const t2 = dlg.querySelector('#np-text'); if (t2) { t2.focus(); t2.setSelectionRange(at[0], at[1]); } }
+  };
+  async function load() {
+    err = ''; wrote = null; ticked.clear();
+    if (!text.trim()) { prev = null; keepCaret(paint); return; }
+    try { prev = await POST(`/budgets/${b.id}/notes`, { text }); } catch (e) { err = e.message || String(e); prev = null; }
+    keepCaret(paint);
+  }
+  const write = async (picks) => {
+    const r = await POST(`/budgets/${b.id}/notes`, { text, apply: true, picks });
+    const w = r.notesWritten || [];
+    delete r.notesWritten;
+    S.bv = r;
+    return w;
+  };
+  function done(n, replaced) {
+    render();
+    toastMsg(`${n} note${n === 1 ? '' : 's'} written${replaced ? ` (${replaced} replaced)` : ''}. No amount changed; each budget has a save point "Before pasting line notes".`);
+  }
+  async function writeFresh() {
+    const f = fresh(), c = clashes();
+    busy = true; paint();
+    try {
+      pushUndo();
+      if (f.length) await write(f.map(({ g, r }) => keyOf(g, r)));
+      busy = false;
+      wrote = f.length;
+      if (!c.length) { dlg.close(); done(wrote, 0); return; }
+      paint();                                                // the lines that already have a note: Troy picks
+    } catch (e) { busy = false; err = e.message || String(e); paint(); }
+  }
+  async function replace() {
+    busy = true; paint();
+    try {
+      const n = ticked.size;
+      await write([...ticked]);
+      dlg.close(); done((wrote || 0) + n, n);
+    } catch (e) { busy = false; err = e.message || String(e); paint(); }
+  }
+  paint();
+  dlg.showModal();
+  const ta = dlg.querySelector('#np-text'); if (ta) ta.focus();
 }
 
 /* ---- recalculate many budgets at once (dashboard): the same review per budget (click a budget for every line it
@@ -9166,13 +9290,32 @@ function renderCompanion(main) {
   const c = S.coDraft.cfg;
   c.lines = c.lines || []; c.sp = c.sp || []; c.spSplit = c.spSplit || []; c.payroll = c.payroll || { mode: 'roster' };
   const code = String(c.code || 'tpndc').toUpperCase();
+  const P = String(b.property_code).toUpperCase();
   const dirty = !book || JSON.stringify(c) !== JSON.stringify(book.cfg);
+  // the draft, built on the server without saving (POST …/companion/preview): every change shows before Save
+  const draftJson = JSON.stringify(c);
+  let shown = book, stale = false;
+  if (dirty) {
+    const pv = S.coPreview && S.coPreview.id === b.id ? S.coPreview : null;
+    if (pv && pv.json === draftJson) shown = pv.book;
+    else {
+      stale = true;
+      shown = (pv && pv.book) || book;
+      if (S.coPreviewBusy !== draftJson) {
+        S.coPreviewBusy = draftJson;
+        POST(`/budgets/${b.id}/companion/preview`, { companion: c }).then((r) => {
+          S.coPreview = { id: b.id, json: draftJson, book: r.companionBook };
+          if (S.coPreviewBusy === draftJson) S.coPreviewBusy = null;
+          if (S.edView === 'companion' && S.bv && S.bv.budget.id === b.id) render();
+        }).catch((e) => { S.coPreviewBusy = null; toastMsg('Could not preview: ' + e.message); });
+      }
+    }
+  }
   const holder = document.createElement('div');
   holder.className = 'co-holder';
-  const $0 = (v) => `$${money(v)}`;
+  const $0 = (v) => `${v < 0 ? '−' : ''}$${money(Math.abs(v))}`;
   const calSel = (k, v) => `<select data-co="${k}">${MONTHS.map((m, i) => `<option value="${i + 1}" ${Number(v) === i + 1 ? 'selected' : ''}>${m}</option>`).join('')}</select>`;
   const num = (k, v, w = 90, ph = '') => `<input data-co="${k}" value="${v == null || v === '' ? '' : v}" placeholder="${ph}" style="width:${w}px; text-align:right">`;
-  const tpSp = (bv.lines || []).filter((l) => +l.gl_code >= 7321 && +l.gl_code <= 7489 && l.months.some((v) => v));
   const lineRows = (key, rows) => rows.map((r, i) => `<tr>
       <td><input data-cl="${key}:${i}:gl" value="${esc(r.gl)}" list="gl-dl" style="width:56px"></td><td class="muted">${esc(glName(r.gl))}</td>
       <td>${num(`${key}:${i}:annual`, r.annual != null ? r.annual : r.months ? Math.round(r.months.reduce((a, v) => a + v, 0) * 100) / 100 : '', 90).replace('data-co=', 'data-cl=')}</td>
@@ -9181,54 +9324,154 @@ function renderCompanion(main) {
       ${key === 'lines' ? `<td><label title="In the CAM pool (admin and marketing never are)"><input type="checkbox" data-cl="${key}:${i}:recoverable" ${r.recoverable === false ? '' : 'checked'}> recoverable</label></td>` : '<td></td>'}
       <td><input data-cl="${key}:${i}:note" value="${esc(r.note || '')}" style="width:260px"></td>
       <td><button class="btn sub" data-cldel="${key}:${i}" title="Remove">×</button></td></tr>`).join('');
-  const L = book ? book.build.lines : [];
+  const L = shown ? shown.build.lines : [];
   const grid = () => {
     const blk = (title, lo, hi, tot) => {
       const ls = L.filter((l) => +l.gl_code >= lo && +l.gl_code <= hi);
       if (!ls.length) return '';
-      return `<tr class="co-sec"><td colspan="16">${title}</td></tr>${ls.map((l) => `<tr><td>${l.gl_code}</td><td>${esc(glName(l.gl_code))}</td><td class="co-how">${esc(book.labels[l.gl_code] || '')}</td>${l.months.map((v) => `<td class="n">${money(v)}</td>`).join('')}<td class="n b">${money(l.months.reduce((a, v) => a + v, 0))}</td></tr>`).join('')}
+      return `<tr class="co-sec"><td colspan="16">${title}</td></tr>${ls.map((l) => `<tr><td>${l.gl_code}</td><td>${esc(glName(l.gl_code))}</td><td class="co-how">${esc(shown.labels[l.gl_code] || '')}</td>${l.months.map((v) => `<td class="n">${money(v)}</td>`).join('')}<td class="n b">${money(l.months.reduce((a, v) => a + v, 0))}</td></tr>`).join('')}
         ${tot ? `<tr class="co-tot"><td></td><td colspan="2">${tot[0]}</td>${tot[1].map((v) => `<td class="n">${money(v)}</td>`).join('')}<td class="n">${money(tot[1].reduce((a, v) => a + v, 0))}</td></tr>` : ''}`;
     };
-    const B = book.build;
+    const B = shown.build;
     return `<table class="co-grid"><tr><th>GL</th><th>Name</th><th>How it is built</th>${lab.map((m) => `<th class="n">${esc(m)}</th>`).join('')}<th class="n">Total</th></tr>
       ${blk('INCOME', 4994, 5189, ['Total income', B.income])}${blk('OPERATING EXPENSES', 6101, 7069, ['Total operating expenses', B.opex])}
       <tr class="co-tot co-noi"><td></td><td colspan="2">NOI (counted in TPND's return)</td>${B.noi.map((v) => `<td class="n">${money(v)}</td>`).join('')}<td class="n">${money(B.noiTotal)}</td></tr>
       ${blk('SPECIAL PROJECTS (below the line)', 7321, 7499, null)}</table>`;
   };
   const checks = () => {
-    const B = book.build;
+    const B = shown.build;
     const rows = B.checks.map((k) => `<li class="${k.ok ? 'ok' : 'warn'}"><b>${k.ok ? '✓' : '⚠'} ${esc(k.label)}</b> · ${esc(k.detail)}</li>`);
-    if (book.fee) rows.push(`<li class="${Math.abs(book.fee.diff) < 1 ? 'ok' : 'warn'}"><b>${Math.abs(book.fee.diff) < 1 ? '✓' : '⚠'} Fee: TPND + ${code} = rate × combined income</b> · ${$0(book.fee.actual)} vs ${$0(book.fee.expected)}${Math.abs(book.fee.diff) < 1 ? '' : book.solved ? ' (TPND\'s fee is typed or not a % of income)' : '. TPND\'s fee basis is behind TPNDC\'s income: Save here or Recalc re-solves it.'}</li>`);
+    if (shown.fee) rows.push(`<li class="${Math.abs(shown.fee.diff) < 1 ? 'ok' : 'warn'}"><b>${Math.abs(shown.fee.diff) < 1 ? '✓' : '⚠'} Fee: TPND + ${code} = rate × combined income</b> · ${$0(shown.fee.actual)} vs ${$0(shown.fee.expected)}${Math.abs(shown.fee.diff) < 1 ? '' : dirty ? '. Save re-solves TPND\'s fee on the new income.' : shown.solved ? ' (TPND\'s fee is typed or not a % of income)' : '. TPND\'s fee basis is behind TPNDC\'s income: Save here or Recalc re-solves it.'}</li>`);
     return `<ul class="co-checks">${rows.join('')}</ul>`;
   };
   const billing = () => `<table class="co-bill"><tr><th>${b.year} billing</th><th class="n">Rent</th><th class="n">Parking</th><th class="n">CAM estimate</th><th class="n">Tax estimate</th><th class="n">Monthly total</th></tr>
-    ${book.build.billing.map((s) => `<tr><td>${esc(lab[s.from])}${s.to !== s.from ? ` – ${esc(lab[s.to])}` : ''}</td>${[s.rent, s.parking, s.cam, s.tax, s.total].map((v) => `<td class="n">${money2(v)}</td>`).join('')}</tr>`).join('')}</table>`;
+    ${shown.build.billing.map((s) => `<tr><td>${esc(lab[s.from])}${s.to !== s.from ? ` – ${esc(lab[s.to])}` : ''}</td>${[s.rent, s.parking, s.cam, s.tax, s.total].map((v) => `<td class="n">${money2(v)}</td>`).join('')}</tr>`).join('')}</table>`;
+
+  /* ---- THE SP REVIEW (Troy 2026-12-04: "The SP review needs WAY more information and a way better way to review than
+     it currently does. Please make sure the interface is very easy to understand and work."): one row per project,
+     who pays it, each book's share, whether Chevron reimburses it, the history, and what is left to do ---- */
+  const tpLine = (gl) => (bv.lines || []).find((l) => l.gl_code === gl);
+  const tpTot = (gl) => { const l = tpLine(gl); return l ? Math.round(l.months.reduce((a, v) => a + v, 0) * 100) / 100 : 0; };
+  S.coSpOpen = S.coSpOpen || new Set();
+  const sp = () => {
+    const R = shown && shown.spReview;
+    if (!R) return '';
+    const pp = Math.round(R.pct * 10000) / 100, kp = Math.round((1 - R.pct) * 10000) / 100;
+    const mon = (i) => MONTHS[(start - 1 + i) % 12];
+    const when = (ix) => !ix.length ? '<span class="muted">—</span>' : ix.length === 12 ? 'monthly' : ix.length > 4 ? `${ix.length} months` : ix.map(mon).join(', ');
+    const H = R.histLabels;
+    const hc = (v) => `<td class="n co-hist">${v == null ? '<span class="muted">—</span>' : v ? money(v) : '<span class="muted">0</span>'}</td>`;
+    const amt = (v, strong) => `<td class="n">${v ? `${strong ? '<b>' : ''}${money(v)}${strong ? '</b>' : ''}` : '<span class="muted">—</span>'}</td>`;
+    const ncol = 8 + H.length;
+    const open = (r) => S.coSpOpen.has(r.key);
+    const tog = (r) => `<button class="co-sp-tog" data-spopen="${esc(r.key)}" title="${open(r) ? 'Hide' : 'Show'} month by month">${open(r) ? '▾' : '▸'}</button>`;
+    const glCell = (r, about) => `<td class="co-sp-gl">${tog(r)}<b>${esc(r.gl)}</b> ${esc(glName(r.gl))}${about ? `<div class="co-sp-about">${about}</div>` : ''}</td>`;
+    const status = (r, okText) => r.todo ? `<span class="co-sp-warn">⚠ ${esc(r.todo)}</span>` : okText;
+    const camBox = (key, r, can) => can ? `<label class="co-sp-cam" title="${r.camExplicit ? 'Set by hand on this row' : `The default for SP (D4): ${R.camDefault ? 'in CAM' : 'not in CAM'}`}"><input type="checkbox" data-spcam="${esc(key)}" ${r.cam ? 'checked' : ''}> ${r.cam ? 'yes' : 'no'}</label>` : '<span class="muted">—</span>';
+    const detail = (r) => {
+      if (!open(r)) return '';
+      const part = shown.build.spParts.filter((x) => x.gl === r.gl && (r.kind === 'tpnd' ? x.source === 'tpnd' : r.kind === 'own' ? x.source === 'own' && x.idx === r.idx : r.kind === 'minimum' ? x.source === 'minimum' : r.kind === 'trueUp' ? x.source === 'trueUp' : false));
+      const tm = r.kind === 'tpnd' && tpLine(r.gl) ? tpLine(r.gl).months : null;
+      const cm = part.length ? part[0].months : null;
+      const row = (t, m) => `<tr><td>${t}</td>${m.map((v) => `<td class="n">${v ? money(v) : ''}</td>`).join('')}<td class="n b">${money(m.reduce((a, v) => a + v, 0))}</td></tr>`;
+      const hist = H.map((h, i) => `${esc(h.label)}${h.period ? ` <span class="muted">(${esc(h.period)})</span>` : ''}: <b>${r.hist[i] == null ? '—' : $0(r.hist[i])}</b>`).join(' · ');
+      return `<tr class="co-sp-detail"><td colspan="${ncol}"><table class="co-sp-mini"><tr><th></th>${lab.map((m) => `<th class="n">${esc(m)}</th>`).join('')}<th class="n">Total</th></tr>
+        ${tm ? row(`${P} line`, tm) : ''}${cm ? row(`${code} share`, cm) : ''}${tm && cm ? row('Both books', tm.map((v, i) => Math.round((v + cm[i]) * 100) / 100)) : ''}${!tm && !cm ? `<tr><td colspan="14" class="muted">Nothing budgeted in ${b.year}.</td></tr>` : ''}</table>
+        <div class="co-sp-histline">${hist || 'No history on file.'}</div></td></tr>`;
+    };
+    const gT = R.rows.filter((r) => r.kind === 'tpnd'), gO = R.rows.filter((r) => r.kind === 'own'), gR = R.rows.filter((r) => r.kind === 'minimum' || r.kind === 'trueUp'), gH = R.rows.filter((r) => r.kind === 'history');
+    const howSel = (r) => `<select data-sphow="${r.gl}" class="co-sp-how co-how-${r.how}">
+        <option value="none" ${r.how === 'none' ? 'selected' : ''}>${P} only</option>
+        <option value="share" ${r.how === 'share' ? 'selected' : ''}>Shared: ${P}'s line is its ${kp}%</option>
+        <option value="project" ${r.how === 'project' ? 'selected' : ''}>Shared: split a Plaza total</option></select>`;
+    const tRow = (r) => `<tr class="co-sp-r co-sp-${r.how}">${glCell(r, esc(r.about || ''))}
+        <td>${when(r.tpndMonths.length ? r.tpndMonths : r.tpndcMonths)}</td>
+        <td>${howSel(r)}</td>
+        <td class="n">${r.how === 'project' ? `<input data-sptotal="${r.gl}" value="${r.total || ''}" style="width:84px; text-align:right" title="The whole project for the Plaza: ${code} carries ${pp}% of it">` : r.plaza ? money(r.plaza) : '<span class="muted">—</span>'}</td>
+        ${amt(r.tpnd)}${amt(r.tpndc, true)}
+        <td>${camBox(`tpnd:${r.gl}`, r, r.how !== 'none')}</td>
+        ${r.hist.map(hc).join('')}
+        <td class="co-sp-st">${status(r, r.how === 'none' ? `<span class="muted">${P} pays all of it</span>` : `<span class="co-sp-ok">✓ ${code} pays ${pp}%</span>`)}${r.how === 'project' && Math.abs(r.gap) >= 1 ? ` <button class="btn sub co-sp-fix" data-spfix="${r.gl}" title="Changes only ${P}'s ${r.gl} line, keeping its months">Set ${P} ${r.gl} to $${money(r.tpndShould)}</button>` : ''}</td></tr>${detail(r)}`;
+    const oRow = (r) => {
+      const ln = c.sp[r.idx] || {};
+      const spread = ln.spread || 'once';
+      return `<tr class="co-sp-r co-sp-own">
+        <td class="co-sp-gl">${tog(r)}<input data-spown="${r.idx}:gl" value="${esc(ln.gl || '')}" list="gl-dl" style="width:52px" placeholder="GL"> ${esc(glName(ln.gl || ''))}
+          <div class="co-sp-about"><input data-spown="${r.idx}:note" value="${esc(ln.note || '')}" placeholder="what it is (vendor, scope)" style="width:100%"></div></td>
+        <td><select data-spown="${r.idx}:spread">${CO_SPREADS.map(([v, t]) => `<option value="${v}" ${spread === v ? 'selected' : ''}>${t}</option>`).join('')}</select>${spread !== 'flat' ? ` <select data-spown="${r.idx}:month">${MONTHS.map((m, k) => `<option value="${k + 1}" ${Number(ln.month || (spread === 'q' ? 2 : 12)) === k + 1 ? 'selected' : ''}>${m}</option>`).join('')}</select>` : ''}</td>
+        <td><span class="co-sp-tag">${code} only</span></td>
+        <td class="n"><span class="muted">—</span></td><td class="n"><span class="muted">—</span></td>
+        <td class="n"><input data-spown="${r.idx}:annual" value="${ln.annual || ''}" style="width:84px; text-align:right" placeholder="annual $"></td>
+        <td>${camBox(`own:${r.idx}`, r, true)}</td>
+        ${r.hist.map(hc).join('')}
+        <td class="co-sp-st">${status(r, `<span class="co-sp-ok">✓ typed here</span>`)} <button class="btn sub" data-spdel="${r.idx}" title="Remove this line">×</button></td></tr>${detail(r)}`;
+    };
+    const rRow = (r) => `<tr class="co-sp-r co-sp-rule">${glCell(r, esc(r.about || ''))}<td>${when(r.tpndcMonths)}</td>
+        <td><span class="co-sp-tag">${r.kind === 'minimum' ? 'D6 minimum' : 'D3 true-up'}</span></td><td class="n"><span class="muted">—</span></td><td class="n"><span class="muted">—</span></td>${amt(r.tpndc, true)}
+        <td>${camBox(`min:${r.gl}`, r, r.kind === 'minimum')}</td>${r.hist.map(hc).join('')}<td class="co-sp-st"><span class="muted">${r.kind === 'minimum' ? 'from SP minimums (D6) above' : 'from True-up (D3) above'}</span></td></tr>${detail(r)}`;
+    const hRow = (r) => `<tr class="co-sp-r co-sp-hist">${glCell(r, '')}<td><span class="muted">—</span></td><td><span class="muted">not budgeted in ${b.year}</span></td><td></td><td></td><td></td><td></td>
+        ${r.hist.map(hc).join('')}<td class="co-sp-st">${r.gl === '7490' ? '<span class="muted">the true-up: budget it with True-up (D3) above</span>' : `<button class="btn sub" data-sphist="${r.gl}" title="Adds a ${code} line on ${r.gl}; type the amount and month">+ Budget at ${code}</button>`}</td></tr>${detail(r)}`;
+    const sec = (t, sub) => `<tr class="co-sp-sec"><td colspan="${ncol}">${t}${sub ? ` <span class="muted">${sub}</span>` : ''}</td></tr>`;
+    const T = R.totals;
+    const nByHand = R.rows.filter((r) => r.camExplicit).length;
+    const head = `<tr><th>GL · project</th><th>When</th><th>Who pays</th><th class="n" title="The whole project for the Plaza (both books)">Plaza total</th><th class="n">${P} ${b.year}</th><th class="n">${code} ${b.year}</th><th title="In ${code}'s CAM pool, so Chevron reimburses ${code}'s share">Chevron pays back?</th>
+      ${H.map((h) => `<th class="n co-hist" title="${esc(h.period || '')}">${esc(h.label)}${h.period ? `<div class="co-sp-per">${esc(h.period)}</div>` : ''}</th>`).join('')}<th>Status</th></tr>`;
+    const chips = `<div class="co-sp-chips">
+      <span class="co-chip"><i>${P} SP</i><b>${$0(T.tpnd)}</b></span>
+      <span class="co-chip"><i>${code} SP</i><b>${$0(T.tpndc)}</b></span>
+      <span class="co-chip"><i>Plaza SP</i><b>${$0(T.plaza)}</b></span>
+      <span class="co-chip ${T.cam ? 'co-chip-good' : ''}"><i>Chevron pays back (CAM)</i><b>${$0(T.cam)}</b><small>${T.cam ? `+${$0(T.camMonthly)}/mo on the CAM estimate` : 'none in CAM'}</small></span>
+      <span class="co-chip"><i>${code}'s net SP cost</i><b>${$0(Math.round((T.tpndc - T.cam) * 100) / 100)}</b></span>
+      <span class="co-chip ${T.open ? 'co-chip-warn' : 'co-chip-good'}"><i>To do</i><b>${T.open ? `${T.open} row${T.open === 1 ? '' : 's'}` : 'nothing'}</b></span></div>`;
+    return `<section class="co-sp">
+      <div class="co-sp-top"><h3>Special projects</h3>${chips}</div>
+      <ol class="co-sp-steps">
+        <li><b>Who pays</b> each ${P} project: ${P} only, or shared ${kp}% ${P} / ${pp}% ${code}. “${P}'s line is its ${kp}%” grosses ${P}'s line up; “split a Plaza total” takes the whole project and shows what ${P}'s line should be.</li>
+        <li><b>Chevron pays back?</b> Ticked = ${code}'s share goes in the CAM pool, so Chevron reimburses it through the monthly CAM estimate. SP sits below NOI, so the reimbursement is the only way SP moves ${code}'s NOI.</li>
+        <li>Projects only ${code} has: <b>+ ${code} SP line</b>, or <b>+ Budget at ${code}</b> on a row from the history. ▸ on a row shows it month by month.</li></ol>
+      <div class="co-row co-sp-opts">
+        <span title="D4: the default for every SP row not ticked by hand. The buttons set every row.">Chevron pays back SP (D4): <b>${R.camDefault ? 'yes by default' : 'no by default'}</b>${nByHand ? ` <span class="muted">(${nByHand} row${nByHand === 1 ? '' : 's'} set by hand)</span>` : ''}
+          <button class="btn sub" data-spcamall="1">All yes</button> <button class="btn sub" data-spcamall="0">All no</button></span>
+        <label title="D6. $10K concrete (7430) / $10K asphalt (7338) / $5K general (7325), in December.">SP minimums (D6) <select data-co="spMinimums"><option value="plaza" ${c.spMinimums !== 'own' ? 'selected' : ''}>Plaza is one site (${P} carries them)</option><option value="own" ${c.spMinimums === 'own' ? 'selected' : ''}>${code} meets them on its own</option></select></label>
+        <label title="D3. The prior year's true-up on 7490 (SP OTHER INCOME, below the line): + = refund paid to Chevron, − = received. Blank = left out (Kara).">True-up (D3) ${num('trueUp.amount', c.trueUp ? c.trueUp.amount : '', 80, 'left out')} in ${calSel('trueUp.month', c.trueUp ? c.trueUp.month : 2)}</label>
+      </div>
+      <div class="co-sp-wrap"><table class="co-sptbl">${head}
+        ${sec(`${P}'s ${b.year} projects`, gT.length ? `· choose who pays each one` : `· ${P} has no SP budgeted`)}${gT.map(tRow).join('')}
+        ${sec(`${code} only`, gO.length ? '' : '· none yet')}${gO.map(oRow).join('')}
+        <tr class="co-sp-addrow"><td colspan="${ncol}"><button class="btn sub" id="co-addsp">+ ${code} SP line</button></td></tr>
+        ${gR.length ? sec('Rules', '· from D6 and D3 above') + gR.map(rRow).join('') : ''}
+        ${gH.length ? sec(`History only`, `· spent before, nothing budgeted in ${b.year}`) + gH.map(hRow).join('') : ''}
+        <tr class="co-sp-tot"><td>Total</td><td></td><td></td><td class="n">${money(T.plaza)}</td><td class="n">${money(T.tpnd)}</td><td class="n">${money(T.tpndc)}</td><td>${T.cam ? `${money(T.cam)} in CAM` : ''}</td>${T.hist.map((v) => `<td class="n co-hist">${v == null ? '' : money(v)}</td>`).join('')}<td></td></tr>
+      </table></div>
+      ${shown.spMissing && shown.spMissing.length ? `<p class="muted co-sp-note">Not on file: ${shown.spMissing.map(esc).join(', ')}. Load the 12 Month Statement (T12) or 12 Month Budget on the Data page to see that history here.</p>` : ''}
+    </section>`;
+  };
+
   holder.innerHTML = `${glDatalist()}
-    <div class="co-head"><h2 style="margin:0">${code}${book && book.name ? ` · ${esc(book.name)}` : ''} <span class="muted" style="font-size:13px; font-weight:400">built on this ${esc(String(b.property_code).toUpperCase())} budget, live</span></h2>
-      ${book ? `<span class="co-kpi">NOI <b>${$0(book.build.noiTotal)}</b>${bv.companionNoi && bv.companionNoi.from === 'typed' ? ` · <span class="warn">the return still counts the typed ${$0(bv.companionNoi.amount)} (Journal split…)</span>` : ' · counted in the return'}</span>
-        <button class="btn sub" id="co-csv" title="Yardi budget upload for ${code}, the same format as every other upload">⇩ ${code} Yardi CSV</button>` : ''}</div>
+    <div class="co-head"><h2 style="margin:0">${code}${shown && shown.name ? ` · ${esc(shown.name)}` : ''} <span class="muted" style="font-size:13px; font-weight:400">built on this ${esc(P)} budget, live</span></h2>
+      ${shown ? `<span class="co-kpi">NOI <b>${$0(shown.build.noiTotal)}</b>${dirty ? ' <span class="warn">(unsaved)</span>' : bv.companionNoi && bv.companionNoi.from === 'typed' ? ` · <span class="warn">the return still counts the typed ${$0(bv.companionNoi.amount)} (Journal split…)</span>` : ' · counted in the return'}</span>` : ''}
+      ${book ? `<button class="btn sub" id="co-csv" title="Yardi budget upload for ${code}, the same format as every other upload">⇩ ${code} Yardi CSV</button>` : ''}</div>
+    ${dirty ? `<div class="co-dirty">${stale ? '<span class="co-busy">Updating…</span> ' : ''}<b>Unsaved changes</b> — everything below shows them${book ? '' : ` (${code} is not built yet)`}. ${setup && setup.typedNoi ? `<label><input type="checkbox" id="co-repl" ${S.coDraft.replace ? 'checked' : ''}> Count the built NOI in the return instead of the typed ${$0(setup.typedNoi)}</label>` : ''}
+      <button class="btn" id="co-save">${book ? 'Save' : `Build ${code}`}</button>${book ? ' <button class="btn sub" id="co-undo">Discard changes</button>' : ''}</div>` : ''}
     <div class="co-set">
       <div class="co-row"><b>Lease (5118)</b> ${num('lease.monthly', c.lease.monthly, 100)}/mo, steps to ${num('lease.stepTo', c.lease.stepTo, 100)}/mo from ${calSel('lease.stepMonth', c.lease.stepMonth || 8)}
         <b style="margin-left:14px">Parking</b> <select data-co="parking.gl">${['5160', '5161'].map((g) => `<option ${c.parking && c.parking.gl === g ? 'selected' : ''}>${g}</option>`).join('')}</select> ${num('parking.monthly', c.parking ? c.parking.monthly : '', 70)}/mo</div>
       <div class="co-row">
-        <label title="D1. Kara's basis: TPNDC's own GL. The true-up pool adds ${Math.round(((bv.allocOut || {}).pct || 0) * 10000) / 100}% of TPND's common contracts nothing journals (fire, garage door, windows, plumbing, electrical, snow, inspections, exterminating, 15% of janitorial).">CAM basis <select data-co="camBasis"><option value="gl" ${c.camBasis !== 'pool' ? 'selected' : ''}>TPNDC GL only</option><option value="pool" ${c.camBasis === 'pool' ? 'selected' : ''}>true-up pool</option></select></label>
-        <label title="D2. Blank = TPND's 6116 line grossed up (TPND's share stays its line). A typed Plaza total sets TPNDC at its share and shows TPND's gap; TPND's line is not changed.">RE tax for the Plaza ${num('reTaxTotal', c.reTaxTotal, 100, 'TPND\'s line')}</label>
-        <label title="D3. The prior year's true-up on 7490 (SP OTHER INCOME, below the line): + = refund paid to Chevron, − = received. Blank = left out (Kara).">True-up ${num('trueUp.amount', c.trueUp ? c.trueUp.amount : '', 80, 'left out')} in ${calSel('trueUp.month', c.trueUp ? c.trueUp.month : 2)}</label>
-        <label title="D4. Allocable SP in the CAM pool (it was in the 2025 true-up)."><input type="checkbox" data-co="spInCam" ${c.spInCam ? 'checked' : ''}> SP in CAM</label>
-        <label title="D5. The Payroll tab's people ticked to TPNDC, or a share of the Plaza's payroll (the 2025 true-up shows about 29%).">Payroll <select data-co="payroll.mode"><option value="roster" ${c.payroll.mode === 'roster' ? 'selected' : ''}>Payroll tab ticks</option><option value="share" ${c.payroll.mode === 'share' ? 'selected' : ''}>share of the Plaza</option><option value="none" ${c.payroll.mode === 'none' ? 'selected' : ''}>none</option></select>${c.payroll.mode === 'share' ? ` ${num('payroll.pct', c.payroll.pct != null ? Math.round(c.payroll.pct * 10000) / 100 : 29, 46)}%` : ''}</label>
-        <label title="D6. $10K concrete (7430) / $10K asphalt (7338) / $5K general (7325), in December.">SP minimums <select data-co="spMinimums"><option value="plaza" ${c.spMinimums !== 'own' ? 'selected' : ''}>Plaza is one site</option><option value="own" ${c.spMinimums === 'own' ? 'selected' : ''}>TPNDC on its own</option></select></label>
+        <label title="D1. Kara's basis: TPNDC's own GL. The true-up pool adds ${Math.round(((bv.allocOut || {}).pct || 0) * 10000) / 100}% of TPND's common contracts nothing journals (fire, garage door, windows, plumbing, electrical, snow, inspections, exterminating, 15% of janitorial).">CAM basis (D1) <select data-co="camBasis"><option value="gl" ${c.camBasis !== 'pool' ? 'selected' : ''}>TPNDC GL only</option><option value="pool" ${c.camBasis === 'pool' ? 'selected' : ''}>true-up pool</option></select></label>
+        <label title="D2. Blank = TPND's 6116 line grossed up (TPND's share stays its line). A typed Plaza total sets TPNDC at its share and shows TPND's gap; TPND's line is not changed.">RE tax for the Plaza (D2) ${num('reTaxTotal', c.reTaxTotal, 100, 'TPND\'s line')}</label>
+        <label title="D5. The Payroll tab's people ticked to TPNDC, or a share of the Plaza's payroll (the 2025 true-up shows about 29%).">Payroll (D5) <select data-co="payroll.mode"><option value="roster" ${c.payroll.mode === 'roster' ? 'selected' : ''}>Payroll tab ticks</option><option value="share" ${c.payroll.mode === 'share' ? 'selected' : ''}>share of the Plaza</option><option value="none" ${c.payroll.mode === 'none' ? 'selected' : ''}>none</option></select>${c.payroll.mode === 'share' ? ` ${num('payroll.pct', c.payroll.pct != null ? Math.round(c.payroll.pct * 10000) / 100 : 29, 46)}%` : ''}</label>
+        <span class="muted">SP decisions (D3, D4, D6) are in Special projects below.</span>
       </div>
-      ${tpSp.length ? `<div class="co-row"><b>TPND SP with a ${code} share</b> ${tpSp.map((l) => `<label title="${code} carries TPND's line × ${Math.round(((bv.allocOut || {}).pct || 0) * 10000) / 100}/${Math.round((1 - ((bv.allocOut || {}).pct || 0)) * 10000) / 100} (TPND's line is its own share)"><input type="checkbox" data-spsplit="${l.gl_code}" ${c.spSplit.includes(l.gl_code) ? 'checked' : ''}> ${l.gl_code} ${esc(glName(l.gl_code))} ${$0(l.months.reduce((a, v) => a + v, 0))}</label>`).join(' ')}</div>` : ''}
-      <details ${c.lines.length || c.sp.length ? 'open' : ''}><summary><b>${code}'s own lines and SP</b> <span class="muted">(${c.lines.length + c.sp.length})</span></summary>
-        <table class="co-own"><tr><th>GL</th><th></th><th>Annual</th><th>Spread</th><th></th><th>Note</th><th></th></tr>${lineRows('lines', c.lines)}${lineRows('sp', c.sp)}</table>
-        <button class="btn sub" id="co-add">+ line</button> <button class="btn sub" id="co-addsp">+ SP line</button></details>
-      <div class="co-row">${setup && setup.typedNoi ? `<label><input type="checkbox" id="co-repl" ${S.coDraft.replace ? 'checked' : ''}> Count the built NOI in the return instead of the typed ${$0(setup.typedNoi)}</label>` : ''}
-        <button class="btn" id="co-save" ${dirty ? '' : 'disabled'}>${book ? 'Save' : `Build ${code}`}</button>${dirty && book ? ' <button class="btn sub" id="co-undo">Discard changes</button>' : ''}
-        ${book ? `<button class="btn sub" id="co-off" style="margin-left:auto" title="Remove the ${code} book from this budget (the return goes back to ${code}'s T12)">Remove ${code}</button>` : ''}</div>
+      <details ${c.lines.length ? 'open' : ''}><summary><b>${code}'s own operating lines</b> <span class="muted">(${c.lines.length})</span></summary>
+        <table class="co-own"><tr><th>GL</th><th></th><th>Annual</th><th>Spread</th><th></th><th>Note</th><th></th></tr>${lineRows('lines', c.lines)}</table>
+        <button class="btn sub" id="co-add">+ line</button></details>
+      ${book ? `<div class="co-row"><button class="btn sub" id="co-off" style="margin-left:auto" title="Remove the ${code} book from this budget (the return goes back to ${code}'s T12)">Remove ${code}</button></div>` : ''}
     </div>
-    ${book ? `<div class="co-cols"><div>${checks()}</div><div>${billing()}<p class="muted" style="font-size:11.5px; margin:4px 0 0">Kara and Marian enter the comcam / comtax charges from this before 1/1 (2026's reached Yardi 4/1).</p></div></div>${grid()}` : '<p class="muted">Nothing is built until you press Build. TPND\'s lines are not changed; its fee re-solves on TPND + TPNDC income.</p>'}`;
+    ${shown ? `${sp()}<div class="co-cols"><div>${checks()}</div><div>${billing()}<p class="muted" style="font-size:11.5px; margin:4px 0 0">Kara and Marian enter the comcam / comtax charges from this before 1/1 (2026's reached Yardi 4/1).</p></div></div>${grid()}` : '<p class="muted">Building the preview…</p>'}`;
   ed.replaceWith(holder);
   main.querySelectorAll('.legend').forEach((x) => { x.style.display = 'none'; });
+  // the unsaved bar sticks under the app's own sticky bars
+  { const d = holder.querySelector('.co-dirty'); if (d) d.style.top = `${['.topbar', '.bhead'].reduce((t, q) => t + ((document.querySelector(q) || {}).offsetHeight || 0), 0)}px`; }
   const setPath = (obj, path, v) => { const ks = path.split('.'); let o = obj; ks.slice(0, -1).forEach((k) => { if (!o[k] || typeof o[k] !== 'object') o[k] = {}; o = o[k]; }); o[ks[ks.length - 1]] = v; };
   const numOf = (v) => { const n = Number(String(v).replace(/[$,\s]/g, '')); return String(v).trim() === '' || !Number.isFinite(n) ? null : n; };
   holder.querySelectorAll('[data-co]').forEach((el) => el.addEventListener('change', () => {
@@ -9245,9 +9488,6 @@ function renderCompanion(main) {
     setPath(c, k, v);
     render();
   }));
-  holder.querySelectorAll('[data-spsplit]').forEach((el) => el.addEventListener('change', () => {
-    const g = el.dataset.spsplit; c.spSplit = el.checked ? [...new Set([...c.spSplit, g])] : c.spSplit.filter((x) => x !== g); render();
-  }));
   holder.querySelectorAll('[data-cl]').forEach((el) => el.addEventListener('change', () => {
     const [key, i, f] = el.dataset.cl.split(':');
     const r = c[key][Number(i)];
@@ -9260,25 +9500,83 @@ function renderCompanion(main) {
     render();
   }));
   holder.querySelectorAll('[data-cldel]').forEach((el) => el.addEventListener('click', () => { const [key, i] = el.dataset.cldel.split(':'); c[key].splice(Number(i), 1); render(); }));
-  const add = (key, gl) => { c[key].push({ gl, annual: 0, spread: 'flat', months: Array(12).fill(0), note: '' }); render(); };
-  holder.querySelector('#co-add').addEventListener('click', () => add('lines', ''));
-  holder.querySelector('#co-addsp').addEventListener('click', () => add('sp', '7325'));
-  { const r = holder.querySelector('#co-repl'); if (r) r.addEventListener('change', () => { S.coDraft.replace = r.checked; }); }
-  { const u = holder.querySelector('#co-undo'); if (u) u.addEventListener('click', () => { S.coDraft = null; render(); }); }
-  holder.querySelector('#co-save').addEventListener('click', async () => {
-    pushUndo();
+  holder.querySelector('#co-add').addEventListener('click', () => { c.lines.push({ gl: '', annual: 0, spread: 'flat', months: Array(12).fill(0), note: '' }); render(); });
+  // the SP review's controls: a TPND project's treatment lives in spProjects (the old spSplit list moves there when touched)
+  const spP = (gl) => {
+    c.spProjects = c.spProjects || {};
+    if (!c.spProjects[gl]) c.spProjects[gl] = { how: c.spSplit.includes(gl) ? 'share' : 'none' };
+    c.spSplit = c.spSplit.filter((x) => x !== gl);
+    return c.spProjects[gl];
+  };
+  holder.querySelectorAll('[data-sphow]').forEach((el) => el.addEventListener('change', () => {
+    const gl = el.dataset.sphow, p = spP(gl);
+    p.how = el.value;
+    if (p.how === 'project' && !(Number(p.total) > 0)) p.total = tpTot(gl);
+    if (p.how === 'none' && p.cam == null && !p.note && !SP_MIN_GLS.includes(gl)) delete c.spProjects[gl];
+    render();
+  }));
+  holder.querySelectorAll('[data-sptotal]').forEach((el) => el.addEventListener('change', () => { spP(el.dataset.sptotal).total = numOf(el.value) || 0; render(); }));
+  holder.querySelectorAll('[data-spcam]').forEach((el) => el.addEventListener('change', () => {
+    const [kind, x] = el.dataset.spcam.split(':');
+    if (kind === 'own') c.sp[Number(x)].cam = el.checked;
+    else spP(x).cam = el.checked;
+    render();
+  }));
+  holder.querySelectorAll('[data-spcamall]').forEach((el) => el.addEventListener('click', () => {
+    c.spInCam = el.dataset.spcamall === '1';
+    c.sp.forEach((r) => { delete r.cam; });
+    Object.keys(c.spProjects || {}).forEach((gl) => { delete c.spProjects[gl].cam; if (c.spProjects[gl].how === 'none' && !c.spProjects[gl].note) delete c.spProjects[gl]; });
+    render();
+  }));
+  holder.querySelectorAll('[data-spown]').forEach((el) => el.addEventListener('change', () => {
+    const [i, f] = el.dataset.spown.split(':');
+    const r = c.sp[Number(i)];
+    if (f === 'annual') r.annual = numOf(el.value) || 0;
+    else if (f === 'month') r.month = Number(el.value);
+    else r[f] = el.value;
+    r.spread = r.spread || 'once';
+    if (f === 'spread' && r.spread !== 'flat' && !r.month) r.month = r.spread === 'q' ? 2 : 12;
+    r.months = coMonths(r, start);
+    render();
+  }));
+  holder.querySelectorAll('[data-spdel]').forEach((el) => el.addEventListener('click', () => { c.sp.splice(Number(el.dataset.spdel), 1); render(); }));
+  const addSp = (gl) => { c.sp.push({ gl, annual: 0, spread: 'once', month: 12, months: Array(12).fill(0), note: '' }); render(); };
+  holder.querySelectorAll('[data-sphist]').forEach((el) => el.addEventListener('click', () => addSp(el.dataset.sphist)));
+  { const a = holder.querySelector('#co-addsp'); if (a) a.addEventListener('click', () => addSp('')); }
+  holder.querySelectorAll('[data-spopen]').forEach((el) => el.addEventListener('click', () => { const k = el.dataset.spopen; if (S.coSpOpen.has(k)) S.coSpOpen.delete(k); else S.coSpOpen.add(k); render(); }));
+  const save = async () => {
     S.bv = await PUT(`/budgets/${b.id}/companion`, { companion: c, replaceTypedNoi: !book && !!(setup && setup.typedNoi) && S.coDraft.replace });
-    S.coDraft = null; render();
-  });
+    S.coDraft = null; S.coPreview = null;
+  };
+  // "Set TPND 7338 to $X": the one place this view changes a TPND line, and only on Troy's click (the project's own row)
+  holder.querySelectorAll('[data-spfix]').forEach((el) => el.addEventListener('click', async () => {
+    const gl = el.dataset.spfix, r = shown.spReview.rows.find((x) => x.key === `tpnd:${gl}`);
+    if (!r || r.tpndShould == null) return;
+    const kp = Math.round((1 - shown.spReview.pct) * 10000) / 100;
+    if (!confirm(`Set ${P} ${gl} ${glName(gl)} to $${money(r.tpndShould)}, its ${kp}% share of the $${money(r.total)} Plaza project?\n\nOnly this line changes; its months keep their shape.${dirty ? ` Your unsaved ${code} changes are saved first.` : ''}`)) return;
+    pushUndo();
+    if (dirty) await save();
+    const cur = tpLine(gl), m = Array(12).fill(0);
+    const base = cur ? cur.months.reduce((a, v) => a + v, 0) : 0;
+    if (base) { let acc = 0, last = -1; cur.months.forEach((v, i) => { if (v) { m[i] = Math.round(r.tpndShould * v / base * 100) / 100; acc += m[i]; last = i; } }); m[last] = Math.round((m[last] + r.tpndShould - acc) * 100) / 100; }
+    else m[((12 - start) % 12 + 12) % 12] = r.tpndShould;
+    S.bv = await PUT(`/budgets/${b.id}/lines/${gl}`, { months: m });
+    render();
+  }));
+  { const r = holder.querySelector('#co-repl'); if (r) r.addEventListener('change', () => { S.coDraft.replace = r.checked; }); }
+  { const u = holder.querySelector('#co-undo'); if (u) u.addEventListener('click', () => { S.coDraft = null; S.coPreview = null; render(); }); }
+  { const s = holder.querySelector('#co-save'); if (s) s.addEventListener('click', async () => { pushUndo(); await save(); render(); }); }
   { const o = holder.querySelector('#co-off'); if (o) o.addEventListener('click', async () => {
     if (!confirm(`Remove the ${code} book from this budget? Its settings are deleted; TPND's lines stay as they are.`)) return;
-    pushUndo(); S.bv = await PUT(`/budgets/${b.id}/companion`, { companion: null }); S.coDraft = null; render();
+    pushUndo(); S.bv = await PUT(`/budgets/${b.id}/companion`, { companion: null }); S.coDraft = null; S.coPreview = null; render();
   }); }
   { const x = holder.querySelector('#co-csv'); if (x) x.addEventListener('click', () => {
     if (dirty) { toastMsg('Save first: the CSV is built from the saved settings.'); return; }
     window.open(rUrl(`/api/budgets/${b.id}/companion.csv?calYear=${b.year}`), '_blank');
   }); }
 }
+// the D6 minimum GLs (SP_MINIMUMS in shared/companion.ts): a treatment row on one keeps its CAM tick for the top-up
+const SP_MIN_GLS = ['7430', '7338', '7325'];
 
 function editorViewToggle(main) {
   if (!S.bv) return;

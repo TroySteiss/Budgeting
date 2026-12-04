@@ -29,7 +29,18 @@ export interface CompanionLineInput {
   note?: string;
   /** opex only: in the CAM pool (default true except admin / marketing) */
   recoverable?: boolean;
+  /** SP only: in the CAM pool, so Chevron reimburses it (default: `spInCam`, D4) */
+  cam?: boolean;
 }
+
+/** One TPND special project's treatment at TPNDC (the SP review, Troy 2026-12-04: "The SP review needs WAY more
+    information and a way better way to review"):
+    - 'none'    TPND only; TPNDC carries nothing.
+    - 'share'   TPND's line is TPND's own share of a Plaza project: TPNDC = TPND's line × pct / (1 − pct), month by month.
+    - 'project' a Plaza project of `total`: TPNDC = pct × total in TPND's line's months (December when TPND has none),
+                and TPND's line should be (1 − pct) × total. The gap is shown; TPND's line changes only on Troy's click.
+    `cam`: in the CAM pool, so Chevron reimburses TPNDC's share (default `spInCam`, D4). */
+export interface SpProject { how: 'none' | 'share' | 'project'; total?: number | null; cam?: boolean; note?: string }
 
 export interface CompanionInputs {
   /** the companion's property code (default: the journal split's `to`) */
@@ -55,8 +66,19 @@ export interface CompanionInputs {
   spMinimums?: 'plaza' | 'own';
   lines?: CompanionLineInput[];
   sp?: CompanionLineInput[];
-  /** TPND SP GLs whose companion share posts here: TPNDC = TPND's line × pct / (1 − pct) */
+  /** TPND SP GLs whose companion share posts here: TPNDC = TPND's line × pct / (1 − pct). Kept for books saved before
+      the SP review; `spProjects` wins for a GL in both. */
   spSplit?: string[];
+  /** TPND SP GL → its treatment at TPNDC (the SP review) */
+  spProjects?: Record<string, SpProject>;
+}
+
+/** Every TPND SP GL's treatment: the old `spSplit` list read as 'share', `spProjects` on top. */
+export function spPlanOf(cfg: CompanionInputs): Record<string, SpProject> {
+  const out: Record<string, SpProject> = {};
+  for (const gl of cfg.spSplit || []) out[gl] = { how: 'share' };
+  for (const [gl, p] of Object.entries(cfg.spProjects || {})) if (p && p.how) out[gl] = { ...p };
+  return out;
 }
 
 /** D1 b defaults: the 2025 true-up's 41.11% items posted at TPND that nothing journals (fire/safety, exterminating,
@@ -87,11 +109,28 @@ export function flat12(total: number): Months {
   return out;
 }
 
+/** A Plaza project's companion share: pct × total in the months TPND's line has (its shape), else all in `fallbackIdx`;
+    cents, the last month taking the rounding so the share is exact. */
+export function projectShare(total: number, pct: number, shape: Months, fallbackIdx: number): Months {
+  const share = r2(total * pct);
+  const m = zero12();
+  if (!share) return m;
+  const base = sum(shape);
+  if (!base) { m[fallbackIdx] = share; return m; }
+  let last = -1, acc = 0;
+  shape.forEach((v, i) => { if (v) { m[i] = r2(share * v / base); acc = r2(acc + m[i]); last = i; } });
+  m[last] = r2(m[last] + share - acc);
+  return m;
+}
+
 export interface CompanionSplit { gl: string; tpnd: number; tpndc: number; gross: number; how: 'engine' | 'history' | 'typed'; driverGross?: number | null }
 export interface CompanionCheck { key: string; ok: boolean; label: string; detail: string }
 export interface BillingSegment { from: number; to: number; rent: number; parking: number; cam: number; tax: number; total: number }
+/** One SP amount TPNDC carries, by where it came from (the SP review lists these; CAM reads `cam`). */
+export interface SpPart { gl: string; source: 'tpnd' | 'own' | 'minimum' | 'trueUp'; how?: SpProject['how']; idx?: number; months: Months; amount: number; cam: boolean; note?: string | null }
 export interface CompanionBuild {
   code: string; pct: number; startMonth: number;
+  spParts: SpPart[];
   lines: BudgetLine[];
   income: Months; opex: Months; noi: Months; noiTotal: number; sp: number;
   recoverable: { total: number; items: { gl: string; amount: number; from: 'tpndc' | 'pool' | 'sp' }[]; tax: number };
@@ -210,25 +249,41 @@ export function buildCompanion(a: CompanionArgs): CompanionBuild {
     put(gl, m12(ln.months), { kind: 'own', ...(ln.recoverable === false ? { recoverable: false } : {}) }, ln.note);
   }
 
-  /* ---- SP below the line: typed, TPND's share-split lines, the minimums (D6), the true-up (D3) ---- */
-  for (const ln of cfg.sp || []) {
+  /* ---- SP below the line: TPND's projects with a TPNDC share, typed, the minimums (D6), the true-up (D3) ---- */
+  const spParts: SpPart[] = [];
+  const camDefault = !!cfg.spInCam;
+  const plan = spPlanOf(cfg);
+  for (const [gl, p] of Object.entries(plan).sort(([x], [y]) => n(x) - n(y))) {
+    if (p.how === 'none') continue;
+    const t = tpm(gl);
+    let m: Months;
+    if (p.how === 'share') m = t.map((v) => r2(v * ratio)) as Months;
+    else m = projectShare(Number(p.total) || 0, pct, t, idxOfCal(12, sm));
+    if (!m.some((v) => v)) continue;
+    put(gl, m, p.how === 'share' ? { kind: 'spSplit', from: 'tpnd', pct } : { kind: 'spProject', from: 'tpnd', pct, total: r2(Number(p.total) || 0) }, p.note);
+    spParts.push({ gl, source: 'tpnd', how: p.how, months: m, amount: sum(m), cam: p.cam ?? camDefault, note: p.note || null });
+  }
+  (cfg.sp || []).forEach((ln, idx) => {
     const gl = String(ln.gl || '').trim();
-    if (gl) put(gl, m12(ln.months), { kind: 'sp' }, ln.note);
-  }
-  for (const gl of cfg.spSplit || []) {
-    const m = tpm(gl).map((v) => r2(v * ratio)) as Months;
-    if (m.some((v) => v)) put(gl, m, { kind: 'spSplit', from: 'tpnd', pct });
-  }
+    if (!gl) return;
+    const m = m12(ln.months);
+    put(gl, m, { kind: 'sp' }, ln.note);
+    spParts.push({ gl, source: 'own', idx, months: m, amount: sum(m), cam: ln.cam ?? camDefault, note: ln.note || null });
+  });
   if (cfg.spMinimums === 'own') {
     const dec = idxOfCal(12, sm);
     for (const [gl, min] of Object.entries(SP_MINIMUMS)) {
       const have = sum(out.get(gl)?.months || zero12());
-      if (have < min) { const m = zero12(); m[dec] = r2(min - have); put(gl, m, { kind: 'spMinimum', min }); }
+      if (have < min) {
+        const m = zero12(); m[dec] = r2(min - have); put(gl, m, { kind: 'spMinimum', min });
+        spParts.push({ gl, source: 'minimum', months: m, amount: sum(m), cam: plan[gl]?.cam ?? camDefault });
+      }
     }
   }
   if (cfg.trueUp && Number(cfg.trueUp.amount)) {
     const m = zero12(); m[idxOfCal(Number(cfg.trueUp.month) || 2, sm)] = r2(Number(cfg.trueUp.amount));
     put('7490', m, { kind: 'trueUp' }, cfg.trueUp.note);
+    spParts.push({ gl: '7490', source: 'trueUp', months: m, amount: sum(m), cam: false, note: cfg.trueUp.note || null });
   }
 
   /* ---- recoveries: CAM = recoverable opex (no RE tax) ÷ 12; tax = 6116 ÷ 12 ---- */
@@ -244,15 +299,17 @@ export function buildCompanion(a: CompanionArgs): CompanionBuild {
       if (v) items.push({ gl, amount: v, from: 'pool' });
     }
   }
-  if (cfg.spInCam) for (const l of out.values()) {
-    if (!isSp(l.gl_code) || l.gl_code === '7490' || l.gl_code === '7491' || l.gl_code === '7499') continue;
-    const v = sum(l.months);
-    if (v) items.push({ gl: l.gl_code, amount: v, from: 'sp' });
+  // SP in the pool, project by project (D4 is the default for a row nobody ticked); never the true-up or SP income
+  const spCam = new Map<string, number>();
+  for (const x of spParts) {
+    if (!x.cam || !isSp(x.gl) || x.gl === '7490' || x.gl === '7491' || x.gl === '7499') continue;
+    spCam.set(x.gl, r2((spCam.get(x.gl) || 0) + x.amount));
   }
+  for (const [gl, v] of [...spCam].sort(([x], [y]) => n(x) - n(y))) if (v) items.push({ gl, amount: v, from: 'sp' });
   const recTotal = r2(items.reduce((s, x) => s + x.amount, 0));
   const tax = sum(out.get('6116')?.months || zero12());
   const camM = r2(recTotal / 12), taxM = r2(tax / 12);
-  if (recTotal) put('5183', Array(12).fill(camM) as Months, { kind: 'cam', basis: cfg.camBasis === 'pool' ? 'pool' : 'gl', pool: recTotal, spInCam: !!cfg.spInCam });
+  if (recTotal) put('5183', Array(12).fill(camM) as Months, { kind: 'cam', basis: cfg.camBasis === 'pool' ? 'pool' : 'gl', pool: recTotal, spInCam: spCam.size > 0 });
   if (tax) put('5185', Array(12).fill(taxM) as Months, { kind: 'taxRecovery', of: '6116' });
 
   /* ---- totals ---- */
@@ -285,7 +342,7 @@ export function buildCompanion(a: CompanionArgs): CompanionBuild {
     detail: `CAM ${money(sum(g('5183')))} + tax ${money(sum(g('5185')))} vs pool ${money(recTotal)} + RE tax ${money(tax)}${Math.abs(recGap) >= 1 ? ` (off ${money(recGap)})` : ''}.` });
 
   return {
-    code, pct, startMonth: sm, lines, income, opex, noi, noiTotal: sum(noi), sp: sum(t.get('7500') || zero12()),
+    code, pct, startMonth: sm, spParts, lines, income, opex, noi, noiTotal: sum(noi), sp: sum(t.get('7500') || zero12()),
     recoverable: { total: recTotal, items, tax }, billing, splits, checks,
   };
 }
@@ -368,7 +425,7 @@ export function companionDefaults(code: string, startMonth = 1): CompanionInputs
       typedLine('6920', 5000, 'flat', null, 'Heat-pump repair allowance (T12: $4,884 incl. a glycol refill)', startMonth),
       typedLine('6920', 2400, 'flat', null, 'Butler generator inspections (T12: $2,373)', startMonth),
     ],
-    sp: [], spSplit: [],
+    sp: [], spSplit: [], spProjects: {},
   };
   return { code, lease: { gl: '5118', monthly: 0 }, mirrorGpr: true, parking: null, camBasis: 'gl', payroll: { mode: 'roster' }, spMinimums: 'plaza', lines: [], sp: [], spSplit: [] };
 }
@@ -389,7 +446,8 @@ export function companionDriverLabel(l: BudgetLine, b: Pick<CompanionBuild, 'pct
       case 'payrollShare': return `${Math.round(Number(d.pct) * 10000) / 100}% of the Plaza's payroll on this GL (D5)`;
       case 'own': return `typed in the TPNDC panel${d.recoverable === false ? '; not recoverable' : ''}`;
       case 'sp': return 'typed SP';
-      case 'spSplit': return `TPND's SP line × ${p}/${k}`;
+      case 'spSplit': return `TPND's SP line × ${p}/${k} (TPND's line is its ${k}% share)`;
+      case 'spProject': return `${p}% of a ${$(d.total)} Plaza project, in TPND's months`;
       case 'spMinimum': return `SP minimum ${$(d.min)} on TPNDC alone (D6)`;
       case 'trueUp': return 'prior-year true-up (D3; + refund paid, − received)';
       case 'cam': return `recoverable opex ÷ 12, flat: ${$(b.recoverable.total)} pool (D1 ${d.basis === 'pool' ? 'b, the true-up pool' : 'a, TPNDC GL'}${d.spInCam ? ' + SP' : ''})`;
@@ -399,4 +457,116 @@ export function companionDriverLabel(l: BudgetLine, b: Pick<CompanionBuild, 'pct
   };
   const parts: string[] = Array.isArray(d.parts) ? d.parts : [d.kind];
   return parts.map(one).join(' + ');
+}
+
+/* THE SP REVIEW (Troy 2026-12-04: "The SP review needs WAY more information and a way better way to review than it
+   currently does. Please make sure the interface is very easy to understand and work."). One row per special project
+   either book carries or either book's history shows: what it is, when it lands, TPND's line, its treatment, each book's
+   share, whether Chevron reimburses it through CAM, the T12s and last year's budgets, and what (if anything) is left to
+   do. Pure; the route layer passes the history by GL (annual totals). */
+export interface SpHistory { label: string; period?: string; by: Record<string, number> }
+export interface SpReviewRow {
+  key: string; gl: string;
+  /** tpnd = a TPND SP line (or one with a saved treatment); own = typed at TPNDC (`idx` into cfg.sp); minimum = D6 top-up;
+      trueUp = D3; history = no budget in either book this year, only history */
+  kind: 'tpnd' | 'own' | 'minimum' | 'trueUp' | 'history';
+  idx?: number;
+  how: SpProject['how'] | null;
+  /** budget-month indexes TPND's / TPNDC's amount lands in */
+  tpnd: number; tpndMonths: number[];
+  tpndc: number; tpndcMonths: number[];
+  plaza: number;
+  total: number | null;
+  /** project: what TPND's line should be, and TPND's line less that (0 = agrees) */
+  tpndShould: number | null; gap: number;
+  cam: boolean; camExplicit: boolean;
+  hist: (number | null)[];
+  about: string; note: string | null;
+  /** what to do next, in words ('' = nothing) */
+  todo: string;
+}
+export interface SpReview {
+  pct: number; rows: SpReviewRow[]; histLabels: { label: string; period?: string }[];
+  totals: { tpnd: number; tpndc: number; plaza: number; cam: number; camMonthly: number; hist: (number | null)[]; open: number };
+  camDefault: boolean; minimums: 'plaza' | 'own';
+}
+
+export function companionSpReview(a: {
+  tpnd: BudgetLine[]; build: CompanionBuild; cfg: CompanionInputs;
+  /** e.g. TPND T12, TPNDC T12, TPND last year's budget, TPNDC last year's budget (any may be missing) */
+  history?: SpHistory[];
+  /** what TPND's line is built from, in words (its note, contract vendors); the route layer fills it */
+  about?: Record<string, string>;
+}): SpReview {
+  const { build: b, cfg } = a;
+  const pct = b.pct, k = 1 - pct;
+  const hist = a.history || [];
+  const tp = new Map(a.tpnd.map((l) => [l.gl_code, l]));
+  const plan = spPlanOf(cfg);
+  const camDefault = !!cfg.spInCam;
+  const isSpRow = (gl: string): boolean => inR(gl, 7321, 7499) && gl !== '7491' && gl !== '7499';
+  const idxs = (m: number[]): number[] => m.map((v, i) => (v ? i : -1)).filter((i) => i >= 0);
+  const hOf = (gl: string): (number | null)[] => hist.map((h) => (h.by[gl] != null ? r2(h.by[gl]) : null));
+  const rows: SpReviewRow[] = [];
+  const seen = new Set<string>();
+  // TPND's projects: every TPND SP line with money, every GL with a saved treatment
+  const tpGls = new Set<string>([...a.tpnd.filter((l) => isSpRow(l.gl_code) && l.gl_code !== '7490' && l.months.some((v) => v)).map((l) => l.gl_code), ...Object.keys(plan).filter((gl) => plan[gl].how !== 'none')]);
+  for (const gl of [...tpGls].sort((x, y) => n(x) - n(y))) {
+    const t = m12(tp.get(gl)?.months);
+    const p = plan[gl] || { how: 'none' as const };
+    const part = b.spParts.find((x) => x.source === 'tpnd' && x.gl === gl);
+    const co = part ? part.months : zero12();
+    const tpTot = sum(t), coTot = sum(co);
+    const total = p.how === 'project' ? r2(Number(p.total) || 0) : null;
+    const should = p.how === 'project' ? r2((total || 0) * k) : null;
+    const gap = should != null ? r2(tpTot - should) : 0;
+    const money = (v: number): string => `$${Math.round(v).toLocaleString('en-US')}`;
+    let todo = '';
+    if (p.how === 'project' && Math.abs(gap) >= 1) todo = `TPND's line is ${money(tpTot)}; its ${Math.round(k * 10000) / 100}% share is ${money(should!)}.`;
+    else if (p.how === 'share' && !tpTot) todo = 'TPND has no line here, so TPNDC carries nothing.';
+    rows.push({ key: `tpnd:${gl}`, gl, kind: 'tpnd', how: p.how, tpnd: tpTot, tpndMonths: idxs(t), tpndc: coTot, tpndcMonths: idxs(co),
+      plaza: p.how === 'none' ? tpTot : p.how === 'project' ? r2(total || 0) : r2(tpTot + coTot), total, tpndShould: should, gap,
+      cam: p.how === 'none' ? false : (p.cam ?? camDefault), camExplicit: p.cam != null, hist: hOf(gl), about: (a.about || {})[gl] || '', note: p.note || null, todo });
+    seen.add(gl);
+  }
+  // typed at TPNDC
+  for (const x of b.spParts.filter((s) => s.source === 'own')) {
+    const ln = (cfg.sp || [])[x.idx!];
+    rows.push({ key: `own:${x.idx}`, gl: x.gl, kind: 'own', idx: x.idx, how: null, tpnd: 0, tpndMonths: [], tpndc: x.amount, tpndcMonths: idxs(x.months),
+      plaza: x.amount, total: null, tpndShould: null, gap: 0, cam: x.cam, camExplicit: ln?.cam != null, hist: hOf(x.gl), about: '', note: x.note || null, todo: x.amount ? '' : 'Type the amount.' });
+    seen.add(x.gl);
+  }
+  // typed rows with no amount yet are not in spParts: show them so they can be filled in
+  (cfg.sp || []).forEach((ln, idx) => {
+    if (b.spParts.some((x) => x.source === 'own' && x.idx === idx)) return;
+    const gl = String(ln.gl || '').trim();
+    rows.push({ key: `own:${idx}`, gl, kind: 'own', idx, how: null, tpnd: 0, tpndMonths: [], tpndc: 0, tpndcMonths: [], plaza: 0, total: null, tpndShould: null, gap: 0,
+      cam: ln.cam ?? camDefault, camExplicit: ln.cam != null, hist: gl ? hOf(gl) : hist.map(() => null), about: '', note: ln.note || null, todo: gl ? 'Type the amount.' : 'Pick the GL and type the amount.' });
+  });
+  for (const x of b.spParts.filter((s) => s.source === 'minimum')) {
+    rows.push({ key: `min:${x.gl}`, gl: x.gl, kind: 'minimum', how: null, tpnd: 0, tpndMonths: [], tpndc: x.amount, tpndcMonths: idxs(x.months), plaza: x.amount, total: null,
+      tpndShould: null, gap: 0, cam: x.cam, camExplicit: false, hist: hOf(x.gl), about: `Tops TPNDC up to the ${'$' + Number(SP_MINIMUMS[x.gl] || 0).toLocaleString('en-US')} minimum (D6)`, note: null, todo: '' });
+    seen.add(x.gl);
+  }
+  for (const x of b.spParts.filter((s) => s.source === 'trueUp')) {
+    rows.push({ key: 'trueUp', gl: '7490', kind: 'trueUp', how: null, tpnd: 0, tpndMonths: [], tpndc: x.amount, tpndcMonths: idxs(x.months), plaza: x.amount, total: null,
+      tpndShould: null, gap: 0, cam: false, camExplicit: false, hist: hOf('7490'), about: 'Prior-year true-up (D3): + refund paid to Chevron, − received', note: x.note || null, todo: '' });
+    seen.add('7490');
+  }
+  // history only: spent at either book (or budgeted last year), nothing budgeted this year
+  const hGls = new Set<string>();
+  for (const h of hist) for (const [gl, v] of Object.entries(h.by)) if (isSpRow(gl) && Math.abs(Number(v) || 0) >= 1) hGls.add(gl);
+  for (const gl of [...hGls].filter((g) => !seen.has(g)).sort((x, y) => n(x) - n(y))) {
+    rows.push({ key: `hist:${gl}`, gl, kind: 'history', how: null, tpnd: 0, tpndMonths: [], tpndc: 0, tpndcMonths: [], plaza: 0, total: null, tpndShould: null, gap: 0,
+      cam: false, camExplicit: false, hist: hOf(gl), about: '', note: null, todo: '' });
+  }
+  const pool = b.recoverable.items.filter((x) => x.from === 'sp').reduce((s, x) => s + x.amount, 0);
+  const T = (f: (r: SpReviewRow) => number): number => r2(rows.reduce((s, r) => s + f(r), 0));
+  return {
+    pct, rows, histLabels: hist.map((h) => ({ label: h.label, period: h.period })),
+    totals: { tpnd: T((r) => r.tpnd), tpndc: T((r) => r.tpndc), plaza: T((r) => r.plaza), cam: r2(pool), camMonthly: r2(pool / 12),
+      hist: hist.map((_h, i) => { const vs = rows.map((r) => r.hist[i]).filter((v) => v != null) as number[]; return vs.length ? r2(vs.reduce((s, v) => s + v, 0)) : null; }),
+      open: rows.filter((r) => r.todo).length },
+    camDefault, minimums: cfg.spMinimums === 'own' ? 'own' : 'plaza',
+  };
 }

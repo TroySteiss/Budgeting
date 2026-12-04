@@ -15,7 +15,7 @@ import { loadAnnualRules } from './annual-rules.js';
 import { reviewCell, normalizeReviewRules, DEFAULT_REVIEW_RULES, REVIEW_KINDS, REVIEW_FIX_KINDS, type ReviewRule, type ReviewResult } from '../shared/review.js';
 import { planApply, refileReviewLine, type ApplyRow, type ApplyPlan } from '../shared/reviewApply.js';
 import { buildBudgetCsv, reviseBudgetCsv } from './csv-export.js';
-import { buildCompanion, solveCompanionFee, feeCheck, companionDefaults, companionDriverLabel, type CompanionInputs, type CompanionBuild } from '../shared/companion.js';
+import { buildCompanion, solveCompanionFee, feeCheck, companionDefaults, companionDriverLabel, companionSpReview, type SpHistory, type SpReview, type CompanionInputs, type CompanionBuild } from '../shared/companion.js';
 import { buildReviewWorkbook, buildPortfolioWorkbook, type ReviewArgs } from './xlsx-export.js';
 import { budgetEmail, toEml, BUDGET_EMAIL_TO, BUDGET_EMAIL_CC } from './budget-email.js';
 import {
@@ -25,7 +25,7 @@ import {
   calendarSlice, monthLabels, applyRounding, zero12, r2, sum, rollup, rotate12, CURVES, WAGE_GLS, type Lease, type SellerUtilRow,
   actualizeFromComparison, applyActuals, injectPreStartActuals, ownershipIndexOf, actualKey, parseActualKey, type ActualizedMonth,
   calYearOf, calMonthOf,
- companionNoiOf, recalcReview, draftChangedMonths, stillChanging, scaleKeepShape, hapOutOfGpr, clearedImportMonths, importShapeOf,
+ companionNoiOf, recalcReview, draftChangedMonths, stillChanging, scaleKeepShape, hapOutOfGpr, clearedImportMonths, importShapeOf, parseNoteBreakdown, noteWithCheck, stripNoteCheck,
 } from '../shared/domain.js';
 
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 50 * 1024 * 1024 } });
@@ -966,7 +966,7 @@ interface LoadedBudget {
   /** the companion NOI cash on cash counts (TPNDC on TPND) and where it came from */
   companionNoi: { amount: number; from: 'typed' | 't12' | 'built'; to: string; period?: string } | null;
   /** the companion book built on this budget's lines (inputs.companion: TPNDC on TPND), with the Payroll tab's wages for it */
-  companion: { cfg: CompanionInputs; build: CompanionBuild; wages: Record<string, number[]> | null; code: string } | null;
+  companion: { cfg: CompanionInputs; build: CompanionBuild; wages: Record<string, number[]> | null; code: string; hist?: { t12: SpHistory | null; budget: SpHistory | null } } | null;
   /** prior-year trailing-12s (windows ending 12 / 24 / 36 months before the current one) with every month on
       file: monthly NOI by calendar month, for the trend chart's dotted lines (Troy 2026-11-11) */
   priorT12: { label: string; noi: Months; income: Months; expense: Months }[];
@@ -1553,6 +1553,7 @@ export async function loadBudget(id: number, opts: { extraActual?: StmtData | nu
   // THE COMPANION BOOK (TPNDC on TPND, Troy 2026-12-04): built from this budget's lines on every read, so it never goes stale;
   // its NOI is what cash on cash counts unless a figure is typed on the split
   const companion = coSplit ? await companionOf(budget.inputs, coSplit, lines, Number(budget.year)) : null;
+  if (companion) companion.hist = { t12: await companionStmtBy(companion.code, 'actual'), budget: await companionStmtBy(companion.code, 'budget') };
   const companionNoi: LoadedBudget['companionNoi'] = !coSplit ? null
     : typedCo ? { amount: typedCo, from: 'typed', to: coSplit.to }
     : companion ? { amount: companion.build.noiTotal, from: 'built', to: companion.code }
@@ -2404,6 +2405,19 @@ async function companionOf(inputs: any, split: AllocOutT, lines: BudgetLine[], y
 }
 type AllocOutT = NonNullable<ReturnType<typeof allocOutFor>>;
 
+/** The companion property's newest statement of a kind (its T12, its budget) as annual totals by GL, for the SP review's
+    history columns. Null when none is on file. */
+async function companionStmtBy(code: string, kind: 'actual' | 'budget'): Promise<SpHistory | null> {
+  try {
+    const r = (await query(`select period, data from stmt_snapshots where property_code=$1 and kind=$2 order by created_at desc limit 1`, [String(code).toLowerCase(), kind])).rows[0];
+    if (!r?.data) return null;
+    const cal = stmtCalendar(r.data as StmtData);
+    const by: Record<string, number> = {};
+    for (const [gl, m] of Object.entries(cal)) if (+gl >= 7321 && +gl <= 7499) by[gl] = r2(sum(m));
+    return { label: `${String(code).toUpperCase()} ${kind === 'actual' ? 'T12' : 'budget'}`, period: r.period || '', by };
+  } catch { return null; }
+}
+
 /** A companion property's NOI for cash on cash: its newest actual statement on file (the trailing-12 the Data page took
     in for it — TPNDC), NOI = total income less operating expense. Null when it has none. */
 async function companionT12Noi(code: string | null | undefined): Promise<{ amount: number; from: 't12'; to: string; period?: string } | null> {
@@ -2974,6 +2988,76 @@ router.put('/budgets/:id', h(async (req, res) => {
     logChange(req.session.username || '', 'update budget inputs', { id });
   }
   res.json(budgetView((await loadBudget(id))!));
+}));
+
+/* LINE NOTES FROM A PASTED BREAKDOWN BY GL (Troy 2026-12-04: "make sure you have a solid way to inject those notes in
+   for when I send the breakdown by GL"; "Notes only: never change amounts, including lines edited on the page. If the
+   line amount != the sum of its items, add 'Line $X vs items $Y' to the note. Preview before applying.").
+   `text` is read by parseNoteBreakdown (shared/domain.ts). Without `apply` it is a preview: each GL's account, the line's
+   year as shown, the items' amount, the note now and the note it would take, grouped by property (a row with a property
+   code goes to that property's budget of this year and type). With `apply: true` only the ticked rows (`picks`,
+   "budgetId:gl") are written, and only budget_lines.note: no month, formula or lock moves; each budget written gets a
+   save point first. */
+router.post('/budgets/:id/notes', h(async (req, res) => {
+  const id = Number(req.params.id);
+  const lb = await loadBudget(id);
+  if (!lb) return res.status(404).json({ error: 'Not found' });
+  const text = String(req.body?.text || '');
+  if (text.length > 500000) return res.status(400).json({ error: 'That paste is too long' });
+  const names: Record<string, string> = {};
+  for (const [code, a] of lb.coaMap) names[code] = a.name;
+  const { rows, skipped } = parseNoteBreakdown(text, names);
+  // each property's budget: this one for its own rows and rows with no property; another property's rows go to its
+  // budget of the same year and type (the latest edited) — the ND notes file covers every site in one go
+  const here = String(lb.budget.property_code).toLowerCase();
+  const props = [...new Set(rows.map((r) => r.property || here))];
+  const others = props.filter((p) => p !== here);
+  const budgetOf = new Map<string, number>([[here, id]]);
+  if (others.length) {
+    const found = (await query('select id, property_code from budgets where lower(property_code) = any($1) and year=$2 and budget_type=$3 order by updated_at desc',
+      [others, lb.budget.year, lb.budget.budget_type])).rows;
+    for (const f of found) { const k = String(f.property_code).toLowerCase(); if (!budgetOf.has(k)) budgetOf.set(k, Number(f.id)); }
+  }
+  const loaded = new Map<number, LoadedBudget>([[id, lb]]);
+  for (const bid of new Set(budgetOf.values())) if (!loaded.has(bid)) { const x = await loadBudget(bid); if (x) loaded.set(bid, x); }
+  const groups = props.map((p) => {
+    const bid = budgetOf.get(p);
+    const b = bid != null ? loaded.get(bid) : undefined;
+    const prow = rows.filter((r) => (r.property || here) === p);
+    if (!b) return { property: p, budgetId: null as number | null, here: false, label: '', rows: prow.map((r) => ({ ...r, account: names[r.gl] || '', error: `No ${lb.budget.year} ${lb.budget.budget_type === 'annual' ? 'annual ' : ''}budget for ${p.toUpperCase()}` })) as any[] };
+    const shown = new Map(effectiveLines(b).map((l) => [l.gl_code, l]));
+    const own = new Map(b.lines.map((l) => [l.gl_code, l]));
+    return { property: p, budgetId: b.budget.id as number | null, here: b.budget.id === id, label: b.budget.label || '', rows: prow.map((r) => {
+      const ac = b.coaMap.get(r.gl), ln = own.get(r.gl);
+      if (!ac || !ln) return { ...r, account: ac ? ac.name : '', error: ac ? 'This budget has no line for the GL' : 'Not a GL in the chart of accounts' };
+      const total = r2(sum((shown.get(r.gl) || ln).months));
+      const next = noteWithCheck(r.note, total, r.amount).slice(0, 2000);
+      // replaces: the line already has a different note (not just a refreshed "Line $X vs items $Y"): Troy reviews those
+      const replaces = !!(ln.note || '').trim() && stripNoteCheck(ln.note).trim() !== stripNoteCheck(next).trim();
+      return { ...r, account: ac.name, total, was: ln.note || '', next, same: next === (ln.note || ''), replaces };
+    }) as any[] };
+  }).sort((x, y) => (x.here === y.here ? x.property.localeCompare(y.property) : x.here ? -1 : 1));
+  if (req.body?.apply !== true) return res.json({ groups, skipped });
+  // `picks`: "budgetId:gl" for each ticked row
+  const pick = new Set((Array.isArray(req.body?.picks) ? req.body.picks : []).map(String));
+  const plan = groups.filter((g) => g.budgetId != null)
+    .map((g) => ({ g, go: g.rows.filter((r: any) => !r.error && !r.same && pick.has(`${g.budgetId}:${r.gl}`)) as { gl: string; next: string }[] }))
+    .filter((x) => x.go.length);
+  if (!plan.length) return res.status(400).json({ error: 'No note to write: tick at least one row that changes' });
+  const user = req.session.username || '';
+  for (const { g, go } of plan) {
+    const b = loaded.get(g.budgetId!)!;
+    await captureSnapshot(b, 'Before pasting line notes', user);    // notes only, but every budget it touches can go back
+    const nextOf = new Map(go.map((r) => [r.gl, r.next]));
+    const before = b.lines.map((l) => ({ gl_code: l.gl_code, months: l.months, note: l.note, override: l.override, method: (l.driver as any)?.method || '' }));
+    await tx(async (c) => {
+      for (const r of go) await c.query('update budget_lines set note=$3 where budget_id=$1 and gl_code=$2', [g.budgetId, r.gl, r.next]);
+    });
+    noteLineDiffs(g.budgetId!, diffLines(before, b.lines.map((l) => ({ ...l, note: nextOf.has(l.gl_code) ? nextOf.get(l.gl_code)! : l.note }))));
+  }
+  const written = plan.map((x) => ({ property: x.g.property, budgetId: x.g.budgetId, n: x.go.length }));
+  logChange(user, 'paste line notes', { id, written }, written.map((w) => w.budgetId!));
+  res.json({ ...budgetView((await loadBudget(id))!), notesWritten: written });
 }));
 
 router.put('/budgets/:id/lines/:gl', h(async (req, res) => {
@@ -4399,7 +4483,7 @@ async function captureExportPoint(lb: LoadedBudget, user: string): Promise<void>
 /** The lines a Yardi CSV carries: the budget's, with HAP taken out of GPR at the last posted month when the budget's HAP
     lines are $0 (hapOutOfGpr; Troy 2026-12-03). Only the CSV: the tool and the draft workbook show the budget as built. */
 /** The companion book as the view / workbook show it: the build, its code and name, and check 4 (the fee). */
-function companionView(lb: LoadedBudget): { build: CompanionBuild; cfg: CompanionInputs; code: string; name?: string; fee: { expected: number; actual: number; diff: number } | null; solved: boolean; labels: Record<string, string> } | null {
+function companionView(lb: LoadedBudget): { build: CompanionBuild; cfg: CompanionInputs; code: string; name?: string; fee: { expected: number; actual: number; diff: number } | null; solved: boolean; labels: Record<string, string>; spReview: SpReview; spMissing: string[] } | null {
   if (!lb.companion) return null;
   const fb = feeBasisOf(lb, lb.budget.inputs, lb.lines);
   const fee = fb ? feeCheck(lb.lines, lb.companion.build, fb.rates, fb.before) : null;
@@ -4409,7 +4493,40 @@ function companionView(lb: LoadedBudget): { build: CompanionBuild; cfg: Companio
   const ml = monthLabels(lb.budget.year, Number(lb.budget.inputs?.startMonth) || 1);
   const b = lb.companion.build;
   const labels = Object.fromEntries(b.lines.map((l) => [l.gl_code, companionDriverLabel(l, b, (i) => ml[i] || '')]));
-  return { build: b, cfg: lb.companion.cfg, code: lb.companion.code, name: companionNames.get(lb.companion.code), fee, solved, labels };
+  const { history, missing } = spHistoryOf(lb);
+  const spReview = companionSpReview({ tpnd: lb.lines, build: b, cfg: lb.companion.cfg, history, about: spAboutOf(lb.lines) });
+  return { build: b, cfg: lb.companion.cfg, code: lb.companion.code, name: companionNames.get(lb.companion.code), fee, solved, labels, spReview, spMissing: missing };
+}
+/** The SP review's history columns: the parent's T12 and last year's budget (the budget's own reference columns), the
+    companion's newest T12 and budget on file; `missing` names the ones not loaded (the Data page takes them). */
+function spHistoryOf(lb: LoadedBudget): { history: SpHistory[]; missing: string[] } {
+  const P = String(lb.budget.property_code).toUpperCase(), C = String(lb.companion?.code || '').toUpperCase();
+  const spOnly = (t: Record<string, number> | undefined): Record<string, number> => Object.fromEntries(Object.entries(t || {}).filter(([gl]) => +gl >= 7321 && +gl <= 7499).map(([gl, v]) => [gl, r2(Number(v) || 0)]));
+  const ref = (key: string) => lb.refs.find((r) => r.key === key) as any;
+  const a = ref('actual'), bud = ref('budget');
+  const history: SpHistory[] = [], missing: string[] = [];
+  if (a) history.push({ label: `${P} T12`, period: a.period || '', by: spOnly(a.byGl) }); else missing.push(`${P} T12`);
+  const ct = lb.companion?.hist?.t12;
+  if (ct) history.push(ct); else missing.push(`${C} T12`);
+  if (bud) history.push({ label: `${P} budget`, period: bud.period || '', by: spOnly(bud.byGl) }); else missing.push(`${P} budget`);
+  const cb = lb.companion?.hist?.budget;
+  if (cb) history.push(cb); else missing.push(`${C} budget`);
+  return { history, missing };
+}
+/** What each SP line of the parent is built from, in words: its note, the contracts on it, typed or a formula. */
+function spAboutOf(lines: BudgetLine[]): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const l of lines) {
+    if (!(+l.gl_code >= 7321 && +l.gl_code <= 7489)) continue;
+    const d: any = l.driver || {};
+    const parts: string[] = [];
+    if (l.note) parts.push(String(l.note));
+    if (d.method === 'contract' && Array.isArray(d.items)) parts.push(d.items.map((x: any) => `${x.vendor || 'contract'} $${Math.round(Number(x.annual) || 0).toLocaleString('en-US')}`).join(', '));
+    else if (l.override || d.method === 'manual') { if (!parts.length) parts.push('typed on the grid'); }
+    else if (d.method) parts.push(String(d.method));
+    out[l.gl_code] = parts.join(' · ');
+  }
+  return out;
 }
 const companionNames = new Map<string, string>([['tpndc', 'The Plaza Commercial']]);
 
@@ -4443,6 +4560,22 @@ router.put('/budgets/:id/companion', h(async (req, res) => {
     }
   }
   res.json(budgetView((await loadBudget(id))!));
+}));
+
+/* THE COMPANION VIEW ON UNSAVED SETTINGS (the SP review, Troy 2026-12-04: "make sure the interface is very easy to
+   understand and work"): the panel posts its draft and gets the whole book back built on it (lines, checks, billing,
+   the SP review), so every change shows before Save. Nothing is saved; the fee is not re-solved (Save does that). */
+router.post('/budgets/:id/companion/preview', h(async (req, res) => {
+  const lb = await loadBudget(Number(req.params.id));
+  if (!lb) return res.status(404).json({ error: 'Not found' });
+  const split = lb.annual ? allocOutFor(lb.budget.inputs, lb.budget.property_code) : null;
+  const cfg = req.body?.companion;
+  if (!split || !cfg || typeof cfg !== 'object' || !cfg.lease) return res.status(400).json({ error: 'companion settings and a journal split are required' });
+  const inputs = { ...(lb.budget.inputs || {}), companion: { ...cfg, code: String(cfg.code || split.to).toLowerCase() } };
+  const co = await companionOf(inputs, split, lb.lines, Number(lb.budget.year));
+  if (!co) return res.status(400).json({ error: 'Could not build the companion book' });
+  co.hist = lb.companion?.hist || { t12: await companionStmtBy(co.code, 'actual'), budget: await companionStmtBy(co.code, 'budget') };
+  res.json({ companionBook: companionView({ ...lb, companion: co }) });
 }));
 
 /* The companion's Yardi budget CSV (property tpndc), the same byte-exact format as every other upload. */

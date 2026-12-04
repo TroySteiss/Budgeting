@@ -41,7 +41,7 @@ const BUDGET_ID_ACTIONS = new Set(['create budget', 'relink annual data', 'relin
   'tie growth target', 'quarter shift', 'quarter shift cleared', 'rebalance category', 'delete budget', 'budget summary email',
   'import draft workbook (review)', 'import review decisions', 'import review: month edited', 'actualize month',
   'release actualized month', 'actualize month (Yardi CSV)', 'ND review apply', 'ND review apply (new budget)',
-  'ND review re-file contracts']);
+  'ND review re-file contracts', 'paste line notes']);
 export function budgetsOf(action: string, detail: any): number[] {
   const d = detail || {};
   const own = BUDGET_ID_ACTIONS.has(action) || /^tie (NOI|income) to /.test(action) ? [d.id] : [];

@@ -5,6 +5,7 @@
    Every figure comes off the Summary sheet's columns (summaryColumn: T12, T4 annualized, the budget), so the email and the
    attached workbook agree. What the tool cannot know (cash at year end) is left as a yellow placeholder to fill in. Pure. */
 import type { SummaryCol } from '../shared/annual.js';
+import { stripNoteCheck } from '../shared/domain.js';
 
 export interface BudgetEmailInput {
   propName: string; propCode: string; city: string; year: number; units: number; capital: number;
@@ -118,7 +119,7 @@ export function budgetEmailItems(d: BudgetEmailInput): Item[][] {
   // special projects
   const spTot = d.sp.reduce((a, x) => a + x.amount, 0);
   const named = d.sp.filter((x) => x.amount).sort((a, b) => b.amount - a.amount)
-    .map((x) => `${(x.note && x.note.trim()) || x.name.replace(/^\s*SP\s+/i, '').toLowerCase()} (${KTXT(x.amount)})`);
+    .map((x) => `${(x.note && stripNoteCheck(x.note).trim()) || x.name.replace(/^\s*SP\s+/i, '').toLowerCase()} (${KTXT(x.amount)})`);
   sections.push([{ text: 'Special Projects', sub: [
     spTot ? `${KTXT(spTot)} is tentatively budgeted in Special Projects.` : 'Nothing is budgeted in Special Projects yet: [[SP amount]].',
     named.length ? `These projects could include: ${named.join(', ')}.` : 'These projects could include: [[projects]].',
