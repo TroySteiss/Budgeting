@@ -867,6 +867,29 @@ table.irtbl tr.irsec td { background: var(--panel); border-top: 2px solid var(--
 select.rvmon { font-size: 11px; padding: 1px 2px; margin-left: 4px; }
 table.irtbl tr.irsec .irseg button { font-size: 10.5px; }
 /* review fix preview (Troy 2026-11-18) */
+/* the companion book view (TPNDC on TPND) */
+.co-holder { padding: 4px 0 24px; }
+.co-head { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; margin-bottom: 8px; }
+.co-kpi { font-size: 13px; }
+.co-kpi .warn, .co-checks .warn { color: #b45309; }
+.co-set { border: 1px solid var(--line, #e5e7eb); border-radius: 6px; padding: 8px 10px; margin-bottom: 10px; font-size: 12.5px; }
+.co-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; margin: 4px 0; }
+.co-set details { margin: 6px 0; }
+table.co-own td, table.co-own th { padding: 2px 6px; font-size: 12px; text-align: left; }
+.co-cols { display: grid; grid-template-columns: 1fr auto; gap: 18px; align-items: start; margin-bottom: 10px; }
+ul.co-checks { list-style: none; margin: 0; padding: 0; font-size: 12px; }
+ul.co-checks li { padding: 2px 0; }
+ul.co-checks li.ok b { color: #15803d; }
+table.co-bill, table.co-grid { border-collapse: collapse; font-size: 12px; }
+table.co-bill td, table.co-bill th { padding: 3px 8px; border-bottom: 1px solid var(--line, #e5e7eb); }
+table.co-grid { width: 100%; }
+table.co-grid td, table.co-grid th { padding: 2px 5px; border-bottom: 1px solid var(--line, #eef0f3); white-space: nowrap; }
+table.co-grid td.co-how { white-space: normal; color: #555; font-size: 11px; min-width: 240px; max-width: 360px; }
+table.co-grid .n, table.co-bill .n { text-align: right; }
+table.co-grid td.b { font-weight: 600; }
+table.co-grid tr.co-sec td { font-weight: 700; padding-top: 8px; }
+table.co-grid tr.co-tot td { font-weight: 700; border-top: 1px solid #999; }
+table.co-grid tr.co-noi td { background: #fff7e0; }
 table.rftbl { border-collapse: collapse; width: 100%; font-size: 12.5px; }
 table.rftbl th, table.rftbl td { padding: 5px 8px; border-bottom: 1px solid var(--line, #e5e7eb); vertical-align: top; text-align: left; }
 table.rftbl th.r, table.rftbl td.r { text-align: right; white-space: nowrap; }

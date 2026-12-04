@@ -17,5 +17,7 @@ up the request's region (PROJECT_MAP.md → Regions).
 - Seller T12s set the monthly shape (when money is spent), never dollar levels. Levels come from the
   UW tie-out, distributed by Minot-comp per-GL weights (`T12_SHAPE_PCODES`).
 - The Yardi budget CSV export is byte-exact against a real upload file; keep it that way.
+- TPNDC is built inside the TPND budget (`inputs.companion`, `shared/companion.ts`), rebuilt from TPND's lines on
+  every read; never store its lines. PROJECT_MAP.md → Journal split → Companion book.
 - The Pay-rates tab holds compensation data. Never copy figures into docs, commits or the KB.
 - Workspace guide and KB pointer: `C:\SP Automation\CLAUDE.md`.

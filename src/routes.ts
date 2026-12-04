@@ -15,6 +15,7 @@ import { loadAnnualRules } from './annual-rules.js';
 import { reviewCell, normalizeReviewRules, DEFAULT_REVIEW_RULES, REVIEW_KINDS, REVIEW_FIX_KINDS, type ReviewRule, type ReviewResult } from '../shared/review.js';
 import { planApply, refileReviewLine, type ApplyRow, type ApplyPlan } from '../shared/reviewApply.js';
 import { buildBudgetCsv, reviseBudgetCsv } from './csv-export.js';
+import { buildCompanion, solveCompanionFee, feeCheck, companionDefaults, companionDriverLabel, type CompanionInputs, type CompanionBuild } from '../shared/companion.js';
 import { buildReviewWorkbook, buildPortfolioWorkbook, type ReviewArgs } from './xlsx-export.js';
 import { budgetEmail, toEml, BUDGET_EMAIL_TO, BUDGET_EMAIL_CC } from './budget-email.js';
 import {
@@ -122,7 +123,9 @@ router.get('/state', h(async (_req, res) => {
   for (const b of budgets.rows as any[]) {
     const ls = byBudget.get(b.id) || [];
     const monthsMap = new Map(ls.map((l: any) => [l.gl_code, l.months]));
-    const k = kpis(monthsMap as any, Number(b.inputs?.capital) || 0, companionNoiOf(b.inputs) || (b.budget_type === 'annual' ? (await companionT12Noi(allocOutFor(b.inputs, b.property_code)?.to))?.amount || 0 : 0));
+    const coSplitB = b.budget_type === 'annual' ? allocOutFor(b.inputs, b.property_code) : null;
+    const builtCo = coSplitB && !companionNoiOf(b.inputs) ? await companionOf(b.inputs, coSplitB, ls as BudgetLine[], Number(b.year)) : null;
+    const k = kpis(monthsMap as any, Number(b.inputs?.capital) || 0, companionNoiOf(b.inputs) || builtCo?.build.noiTotal || (coSplitB ? (await companionT12Noi(coSplitB.to))?.amount || 0 : 0));
     let uw: any = b.uw_snapshot_id ? uwById.get(b.uw_snapshot_id) : null;
     let refLabel = 'UW';
     let guide: any = null;
@@ -961,7 +964,9 @@ interface LoadedBudget {
     /** GLs on another end than the base, built in their own engine run on that window */
     worlds: { gls: string[]; actualCal: Record<string, Months>; lastMonth: number; t12End: { month: number; year: number }; t12Dead: string[]; t12Startup: string[]; t12Filled: number[] | null; budgetCal: Record<string, Months> | null }[] } | null;
   /** the companion NOI cash on cash counts (TPNDC on TPND) and where it came from */
-  companionNoi: { amount: number; from: 'typed' | 't12'; to: string; period?: string } | null;
+  companionNoi: { amount: number; from: 'typed' | 't12' | 'built'; to: string; period?: string } | null;
+  /** the companion book built on this budget's lines (inputs.companion: TPNDC on TPND), with the Payroll tab's wages for it */
+  companion: { cfg: CompanionInputs; build: CompanionBuild; wages: Record<string, number[]> | null; code: string } | null;
   /** prior-year trailing-12s (windows ending 12 / 24 / 36 months before the current one) with every month on
       file: monthly NOI by calendar month, for the trend chart's dotted lines (Troy 2026-11-11) */
   priorT12: { label: string; noi: Months; income: Months; expense: Months }[];
@@ -1545,10 +1550,14 @@ export async function loadBudget(id: number, opts: { extraActual?: StmtData | nu
   // companion's own newest trailing-12 statement (TPNDC); none = the KPI tile says the commercial side is missing
   const coSplit = annual ? allocOutFor(budget.inputs, budget.property_code) : null;
   const typedCo = companionNoiOf(budget.inputs);
+  // THE COMPANION BOOK (TPNDC on TPND, Troy 2026-12-04): built from this budget's lines on every read, so it never goes stale;
+  // its NOI is what cash on cash counts unless a figure is typed on the split
+  const companion = coSplit ? await companionOf(budget.inputs, coSplit, lines, Number(budget.year)) : null;
   const companionNoi: LoadedBudget['companionNoi'] = !coSplit ? null
     : typedCo ? { amount: typedCo, from: 'typed', to: coSplit.to }
+    : companion ? { amount: companion.build.noiTotal, from: 'built', to: companion.code }
     : await companionT12Noi(coSplit.to);
-  return { budget, lines, coa, coaMap, uw, comps, catShapes, payrollWages, leases, companionNoi, rollAsOf, rollMarket, sellerUtil, charges, sellerRows, defaultRules, timingDefaults, savePoints, payrollTpl, rosterLink, acquisition, y1Plan, uwBasisLatest, burdenSrc, burdenGlSrc, shapeGlSrc, guidance, refKey,
+  return { budget, lines, coa, coaMap, uw, comps, catShapes, payrollWages, leases, companionNoi, companion, rollAsOf, rollMarket, sellerUtil, charges, sellerRows, defaultRules, timingDefaults, savePoints, payrollTpl, rosterLink, acquisition, y1Plan, uwBasisLatest, burdenSrc, burdenGlSrc, shapeGlSrc, guidance, refKey,
            annual, stmtActual, stmtBudget, template, actualCal, budgetCal, budgetRefCal, fyBudget, lastMonth, t12Missing, t12Dead, t12Live, t12Startup, t12Early, noiTrend, t12End, t12Basis, ref, refLabel, refs, priorT12, calc };
 }
 
@@ -1749,7 +1758,9 @@ function summaryOf(lb: LoadedBudget, lines: BudgetLine[]) {
       const qs = (q: number, f: (i: number) => number) => f(q * 3) + f(q * 3 + 1) + f(q * 3 + 2);
       const glSum = (lo: number, hi: number) => (i: number) => { let a = 0; for (const [g, m] of monthsMap) { const n = parseInt(g, 10); if (n >= lo && n <= hi) a += m[i] || 0; } return a; };
       const prin = (i: number) => (monthsMap.get('3080')?.[i] || 0) + (monthsMap.get('3090')?.[i] || 0) + (monthsMap.get('3091')?.[i] || 0);
-      return [0, 1, 2, 3].map((q) => ((qs(q, (i) => noi[i] || 0) - qs(q, glSum(7300, 7314)) - Math.abs(qs(q, prin))) + co / 4) * 4 / cap);
+      // a built companion's NOI by its own quarters (TPNDC's rent steps in August), else a quarter of the year's
+      const coM = lb.companionNoi?.from === 'built' && lb.companion ? lb.companion.build.noi : null;
+      return [0, 1, 2, 3].map((q) => ((qs(q, (i) => noi[i] || 0) - qs(q, glSum(7300, 7314)) - Math.abs(qs(q, prin))) + (coM ? qs(q, (i) => coM[i] || 0) : co / 4)) * 4 / cap);
     })(),
   };
 }
@@ -1941,6 +1952,11 @@ function budgetView(lb: LoadedBudget) {
     // the site's own UW insurance $/unit (the insurance target when above the guidance rate)
     uwInsurance: uwInsuranceRate(lb),
     allocOutSite: lb.annual ? ALLOC_OUT_DEFAULTS[String(lb.budget.property_code || '').toLowerCase()] || null : null,
+    // the companion book built on this budget (TPNDC on TPND): its lines, checks and billing block; else what setting one
+    // up would start from (only where a journal split is in force)
+    companionBook: companionView(lb),
+    companionSetup: lb.annual && !lb.companion && allocOutFor(lb.budget.inputs, lb.budget.property_code)
+      ? { defaults: companionDefaults(String(allocOutFor(lb.budget.inputs, lb.budget.property_code)!.to).toLowerCase(), Number(lb.budget.inputs?.startMonth) || 1), typedNoi: companionNoiOf(lb.budget.inputs) || null } : null,
     t12Missing: lb.annual ? lb.t12Missing : [],
     t12Dead: lb.annual ? lb.t12Dead : [],
     // new acquisition: start-up month(s) left out of the history, and months 2-3 of operations still in it
@@ -2318,17 +2334,8 @@ export function buildLines(lb: LoadedBudget, inputs: BudgetInputs, existing?: Bu
   // the fee on the final income (Troy 2026-11-16: "Management fee needs to be adjusted to prior month income"): the plan,
   // the DQ chain and the ties above all move income after the generator built the fee
   if (lb.annual) {
-    const startMonth = Number(inputs.startMonth) || 1;
-    const feePct = inputs.mgmtPct || (lb.template as any)?.mgmtFee?.actualPct || 0;
-    if (feePct) {
-      const fy = { pct: inputs.mgmtFirstYear?.pct !== undefined ? inputs.mgmtFirstYear.pct : lb.acquisition?.firstYearPct, start: inputs.mgmtFirstYear?.start || lb.acquisition?.start };
-      // the rates the engine set month by month (quarterly returns, the first year) stand; else the fee % (+ first year)
-      const dr = (lines.find((l) => l.gl_code === '6112')?.driver || {}) as any;
-      const rates = Array.isArray(dr.rates) && dr.rates.length === 12 ? dr.rates.map((v: any) => Number(v) || 0) : mgmtFeeRates(Number(inputs.year), startMonth, feePct, fy).rates;
-      const budInc = lb.budgetCal && Object.keys(lb.budgetCal).length ? rollup(new Map(Object.entries(lb.budgetCal) as [string, Months][])).get('5500') : null;
-      const prevCal = (startMonth + 10) % 12;
-      lines = mgmtFeeOnIncome(lines, rates, budInc && budInc[prevCal] ? budInc[prevCal] : null);
-    }
+    const fb = feeBasisOf(lb, inputs, lines);
+    if (fb) lines = mgmtFeeOnIncome(lines, fb.rates, fb.before);
   }
   // taxes never go down: at least the trailing-12 x 1.03 on every tax line (Troy 2026-11-13), the last step
   // a tax GL accepted onto a later T12 (the T12 review) floors on that T12, as the review showed it
@@ -2336,9 +2343,37 @@ export function buildLines(lb: LoadedBudget, inputs: BudgetInputs, existing?: Bu
     const floorCal = worlds.length ? { ...lb.actualCal, ...Object.fromEntries(worlds.flatMap((w) => w.gls.map((g) => [g, w.actualCal[g] || zero12()]))) } : lb.actualCal;
     lines = taxFloor(lines, floorCal);
   }
+  // THE COMPANION'S INCOME IN THE FEE BASIS (TPNDC on TPND): solved to its fixed point on the final lines — TPNDC's
+  // income carries CAM, CAM carries TPNDC's share of this fee (shared/companion.ts solveCompanionFee)
+  if (lb.annual) lines = solveFeeWithCompanion(lb, inputs, lines).lines;
   // HAP stays on its own lines (4995 / 4996): Troy 2026-11-12 asked for the separate HAP line back after the fold
   // ("Add HAP rent back in too" → "Separate 4996 line again"); foldHapLines is no longer applied
   return { lines };
+}
+
+/** The management fee's monthly rates and the first month's prior income (the CY budget's month before the year),
+    as the final fee step uses them; null when the budget has no fee %. */
+function feeBasisOf(lb: LoadedBudget, inputs: BudgetInputs, lines: BudgetLine[]): { rates: number[]; before: number | null } | null {
+  const startMonth = Number(inputs.startMonth) || 1;
+  const feePct = inputs.mgmtPct || (lb.template as any)?.mgmtFee?.actualPct || 0;
+  if (!feePct) return null;
+  const fy = { pct: inputs.mgmtFirstYear?.pct !== undefined ? inputs.mgmtFirstYear.pct : lb.acquisition?.firstYearPct, start: inputs.mgmtFirstYear?.start || lb.acquisition?.start };
+  // the rates the engine set month by month (quarterly returns, the first year) stand; else the fee % (+ first year)
+  const dr = (lines.find((l) => l.gl_code === '6112')?.driver || {}) as any;
+  const rates = Array.isArray(dr.rates) && dr.rates.length === 12 ? dr.rates.map((v: any) => Number(v) || 0) : mgmtFeeRates(Number(inputs.year), startMonth, feePct, fy).rates;
+  const budInc = lb.budgetCal && Object.keys(lb.budgetCal).length ? rollup(new Map(Object.entries(lb.budgetCal) as [string, Months][])).get('5500') : null;
+  const prevCal = (startMonth + 10) % 12;
+  return { rates, before: budInc && budInc[prevCal] ? budInc[prevCal] : null };
+}
+/** The parent's fee on its own income + the companion's, at the fixed point (only a % of income fee that is not typed). */
+function solveFeeWithCompanion(lb: LoadedBudget, inputs: BudgetInputs, lines: BudgetLine[]): { lines: BudgetLine[]; iterations: number; solved: boolean } {
+  const cfg = (inputs as any).companion as CompanionInputs | undefined;
+  const split = allocOutFor(inputs, lb.budget.property_code);
+  const fb = cfg && split && split.gls.includes('6112') ? feeBasisOf(lb, inputs, lines) : null;
+  if (!cfg || !split || !fb) return { lines, iterations: 0, solved: false };
+  const wages = lb.companion?.wages ?? null;
+  const r = solveCompanionFee(lines, (ls) => buildCompanion({ tpnd: ls, split, cfg, startMonth: Number(inputs.startMonth) || 1, wages }), (ls) => mgmtFeeOnIncome(ls, fb.rates, fb.before));
+  return r;
 }
 
 /** The property's trailing-12 window across all of its actual statements, the linked one first. */
@@ -2355,6 +2390,19 @@ export function ownT12Rows(stmt: StmtData | null, cal: Record<string, Months> | 
   for (const gl of Object.keys(cal || {})) if (!seen.has(gl)) { seen.add(gl); out.push(calRow(gl, '')); }
   return out;
 }
+
+/** The companion book on a parent's lines (inputs.companion; null when not set up). The Payroll tab's wages for the
+    companion property come with it (people ticked to TPNDC); payroll data stays server-side apart from the built lines. */
+async function companionOf(inputs: any, split: AllocOutT, lines: BudgetLine[], year: number): Promise<LoadedBudget['companion']> {
+  const cfg = inputs?.companion as CompanionInputs | undefined;
+  if (!cfg || !split) return null;
+  const code = String(cfg.code || split.to).toLowerCase();
+  const wl = cfg.payroll?.mode === 'none' ? null : await rosterWagesFor(code, year).catch(() => null);
+  const wages = wl?.monthly || null;
+  const build = buildCompanion({ tpnd: lines, split, cfg, startMonth: Number(inputs?.startMonth) || 1, wages });
+  return { cfg, build, wages, code };
+}
+type AllocOutT = NonNullable<ReturnType<typeof allocOutFor>>;
 
 /** A companion property's NOI for cash on cash: its newest actual statement on file (the trailing-12 the Data page took
     in for it — TPNDC), NOI = total income less operating expense. Null when it has none. */
@@ -3058,6 +3106,17 @@ router.put('/budgets/:id/lines/:gl', h(async (req, res) => {
         fee.months = nf;
         await query('update budget_lines set months=$3 where budget_id=$1 and gl_code=$2', [id, '6112', JSON.stringify(fee.months)]);
       }
+    }
+  }
+  // a companion book (TPNDC on TPND): the edit can move the companion's income (a split line moves its CAM), and the fee
+  // bills on both — re-solved on the saved lines now, as the fee follows an income edit above (only 6112 moves)
+  if (lb.annual && (lb.budget.inputs as any)?.companion && gl !== '6112') {
+    const cur = (await loadBudget(id))!;
+    const f0 = cur.lines.find((l) => l.gl_code === '6112');
+    const f1 = solveFeeWithCompanion(cur, cur.budget.inputs, cur.lines).lines.find((l) => l.gl_code === '6112');
+    if (f0 && f1 && f1 !== f0) {
+      await query('update budget_lines set months=$3, driver=$4 where budget_id=$1 and gl_code=$2', [id, '6112', JSON.stringify(f1.months), JSON.stringify(f1.driver)]);
+      if (JSON.stringify(f1.months) !== JSON.stringify(f0.months)) noteLineDiffs(id, diffLines([f0], [f1]));
     }
   }
   await query('update budgets set updated_at=now() where id=$1', [id]);
@@ -4320,6 +4379,7 @@ export function reviewArgs(lb: LoadedBudget, prop: any, compName: string): Revie
       : lb.template?.leaseExpirations?.some((v: number) => v) ? lb.template.leaseExpirations : null) : null,
     t12End: lb.t12End || null,
     companionNoi: lb.companionNoi,
+    companion: companionView(lb),
     // the % over T12 column needs a full year of the property's own history (an acquisition: months since closing)
     histMonths: lb.annual ? Math.min(Number(lb.t12Live) || 12, lb.acquisition?.start && lb.t12End ? (postedSinceClosing(lb.actualCal, lb.t12End, lb.acquisition.start)?.months ?? 12) : 12) : undefined,
   };
@@ -4338,6 +4398,74 @@ async function captureExportPoint(lb: LoadedBudget, user: string): Promise<void>
 
 /** The lines a Yardi CSV carries: the budget's, with HAP taken out of GPR at the last posted month when the budget's HAP
     lines are $0 (hapOutOfGpr; Troy 2026-12-03). Only the CSV: the tool and the draft workbook show the budget as built. */
+/** The companion book as the view / workbook show it: the build, its code and name, and check 4 (the fee). */
+function companionView(lb: LoadedBudget): { build: CompanionBuild; cfg: CompanionInputs; code: string; name?: string; fee: { expected: number; actual: number; diff: number } | null; solved: boolean; labels: Record<string, string> } | null {
+  if (!lb.companion) return null;
+  const fb = feeBasisOf(lb, lb.budget.inputs, lb.lines);
+  const fee = fb ? feeCheck(lb.lines, lb.companion.build, fb.rates, fb.before) : null;
+  const d: any = lb.lines.find((l) => l.gl_code === '6112')?.driver || {};
+  // the fee's basis carries the companion's income as built now (else a Recalc / save re-solves it)
+  const solved = Array.isArray(d.feeExtra) && d.feeExtra.every((v: number, i: number) => Math.abs(v - lb.companion!.build.income[i]) < 1);
+  const ml = monthLabels(lb.budget.year, Number(lb.budget.inputs?.startMonth) || 1);
+  const b = lb.companion.build;
+  const labels = Object.fromEntries(b.lines.map((l) => [l.gl_code, companionDriverLabel(l, b, (i) => ml[i] || '')]));
+  return { build: b, cfg: lb.companion.cfg, code: lb.companion.code, name: companionNames.get(lb.companion.code), fee, solved, labels };
+}
+const companionNames = new Map<string, string>([['tpndc', 'The Plaza Commercial']]);
+
+/* THE COMPANION BOOK'S SETTINGS (TPNDC on TPND, Troy 2026-12-04). Saves inputs.companion (null removes it) and nothing
+   else is rebuilt: the companion is built on read. The parent's fee carries the companion's income in its basis, so a
+   % of income fee that is not typed is re-solved on the stored lines (only 6112 moves). `replaceTypedNoi` drops a typed
+   companion NOI on the split so the return reads the built one (the setup dialog's tick). */
+router.put('/budgets/:id/companion', h(async (req, res) => {
+  const id = Number(req.params.id);
+  const lb = await loadBudget(id);
+  if (!lb) return res.status(404).json({ error: 'Not found' });
+  if (!lb.annual) return res.status(400).json({ error: 'A companion book is for annual budgets.' });
+  const split = allocOutFor(lb.budget.inputs, lb.budget.property_code);
+  if (!split) return res.status(400).json({ error: 'This budget has no journal split to a companion property.' });
+  const cfg = req.body?.companion;
+  if (cfg !== null && (typeof cfg !== 'object' || !cfg.lease || !(Number(cfg.lease.monthly) >= 0))) return res.status(400).json({ error: 'companion.lease.monthly is required' });
+  const next: any = { ...(lb.budget.inputs || {}) };
+  if (cfg === null) delete next.companion; else next.companion = { ...cfg, code: String(cfg.code || split.to).toLowerCase() };
+  if (req.body?.replaceTypedNoi && next.allocOut && next.allocOut.cocNoi != null) { const { cocNoi: _c, ...rest } = next.allocOut; next.allocOut = rest; }
+  delete next.contracts;   // the register's, loaded on read
+  await query('update budgets set inputs=$2, updated_at=now() where id=$1', [id, JSON.stringify(next)]);
+  logChange(req.session.username || '', cfg === null ? 'companion removed' : 'companion settings', { id, code: split.to }, id);
+  const lb2 = (await loadBudget(id))!;
+  const fee = lb2.lines.find((l) => l.gl_code === '6112');
+  if (fee) {
+    const solved = solveFeeWithCompanion(lb2, lb2.budget.inputs, lb2.lines);
+    const nf = solved.lines.find((l) => l.gl_code === '6112')!;
+    if (nf !== fee && (JSON.stringify(nf.months) !== JSON.stringify(fee.months) || JSON.stringify(nf.driver) !== JSON.stringify(fee.driver))) {
+      await query('update budget_lines set months=$3, driver=$4 where budget_id=$1 and gl_code=$2', [id, '6112', JSON.stringify(nf.months), JSON.stringify(nf.driver)]);
+      noteLineDiffs(id, diffLines([fee], [nf]));
+    }
+  }
+  res.json(budgetView((await loadBudget(id))!));
+}));
+
+/* The companion's Yardi budget CSV (property tpndc), the same byte-exact format as every other upload. */
+router.get('/budgets/:id/companion.csv', h(async (req, res) => {
+  const lb = await loadBudget(Number(req.params.id));
+  if (!lb) return res.status(404).json({ error: 'Not found' });
+  if (!lb.companion) return res.status(400).json({ error: 'No companion book on this budget.' });
+  const start = lb.budget.inputs?.startMonth || 1;
+  const calYear = Number(req.query.calYear) || lb.budget.year;
+  if (calYear !== lb.budget.year && calYear !== lb.budget.year + 1) return res.status(400).json({ error: `calYear must be ${lb.budget.year} or ${lb.budget.year + 1}` });
+  const cutoff = Math.max(0, Math.min(11, Number(req.query.cutoff) || 0));
+  const sliced: BudgetLine[] = lb.companion.build.lines.map((l) => ({ ...l, months: calendarSlice(l.months, lb.budget.year, start, calYear) }));
+  const stamp = mmddyyyy();
+  const ini = initialsOf(req.session.username || '');
+  const code = lb.companion.code;
+  const isRevision = cutoff > 0 || (calYear === lb.budget.year && start > 1);
+  const desc = String(req.query.desc || '') || `${code} ${calYear} Budget ${isRevision ? 'Revision' : 'Upload'} ${ini} ${stamp}`;
+  const csv = buildBudgetCsv(lb.coa, sliced, { propertyId: code, year: calYear, description: desc, cutoffMonth: cutoff });
+  res.setHeader('Content-Type', 'text/csv');
+  res.setHeader('Content-Disposition', `attachment; filename="${code.toUpperCase()} ${calYear} Budget ${isRevision ? 'Revision' : 'Upload'} ${ini} ${stamp}.csv"`);
+  res.send(csv);
+}));
+
 function csvLines(lb: LoadedBudget): BudgetLine[] {
   return hapOutOfGpr(effectiveLines(lb), lb.actualCal, lb.lastMonth).lines;
 }

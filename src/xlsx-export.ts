@@ -9,6 +9,7 @@ import ExcelJS from 'exceljs';
 import { summaryColumn, sumSummaryCols, applyT12Adjust, type SummaryCol } from '../shared/annual.js';
 import { fillSummaryPanel, fillSchedule, PANEL_ROW, type ScheduleRow } from './xlsx-summary.js';
 import { fillCachedResults, type CachedDiff } from './xlsx-calc.js';
+import { companionDriverLabel, type CompanionBuild } from '../shared/companion.js';
 import {
   CoaAccount, BudgetLine, UwSnapshotData, BudgetInputs, PCODES, PCODE_LABELS,
   sum, zero12, r2, Months, monthLabels, WAGE_GLS, rotate12, rollup,
@@ -285,7 +286,9 @@ export interface ReviewArgs {
   /** ANNUAL: the trailing-12's last month (the T12 sheet's month labels; "last month, flat" lines) */
   t12End?: { month: number; year: number } | null;
   /** the companion NOI cash on cash counts (TPNDC on TPND): typed on the split, else the companion's T12 */
-  companionNoi?: { amount: number; from: 'typed' | 't12'; to: string; period?: string } | null;
+  companionNoi?: { amount: number; from: 'typed' | 't12' | 'built'; to: string; period?: string } | null;
+  /** the companion book built on this budget (TPNDC on TPND): its own tab, with what each split line links to */
+  companion?: { build: CompanionBuild; code: string; name?: string; fee?: { expected: number; actual: number; diff: number } | null } | null;
   /** ANNUAL: months of the trailing-12 that are the property's own posted history (an acquisition: since closing); under
       12 the % over T12 column stays blank — not a year-over-year number */
   histMonths?: number;
@@ -635,7 +638,7 @@ function addReviewSheets(wb: ExcelJS.Workbook, args: ReviewArgs, prefix: string)
     if (coNoi) {
       const to = String(args.companionNoi?.to || (inputs as any).allocOut?.to || 'companion').toUpperCase();
       const l4 = ws.getCell(4, 18); l4.value = `${to} NOI -`; l4.font = { size: 8, bold: true }; l4.alignment = { horizontal: 'right' };
-      (l4 as any).note = `${to}'s NOI for the year, counted in cash on cash (the capital bought both). ${args.companionNoi?.from === 't12' ? `From ${to}'s trailing-12 statement${args.companionNoi.period ? ` (${args.companionNoi.period})` : ''}; type a figure under Journal split to override.` : 'Typed under Journal split in the tool.'}`;
+      (l4 as any).note = `${to}'s NOI for the year, counted in cash on cash (the capital bought both). ${args.companionNoi?.from === 't12' ? `From ${to}'s trailing-12 statement${args.companionNoi.period ? ` (${args.companionNoi.period})` : ''}; type a figure under Journal split to override.` : args.companionNoi?.from === 'built' ? `Built in the tool on this budget's lines (the ${to} tab).` : 'Typed under Journal split in the tool.'}`;
       const v4 = ws.getCell(4, 20); v4.value = coNoi; v4.numFmt = CUR; v4.font = INPUT_FONT;
     }
     // row 4: monthly averages under each KPI (the template's "monthly av ->")
@@ -1516,8 +1519,141 @@ function addReviewSheets(wb: ExcelJS.Workbook, args: ReviewArgs, prefix: string)
       });
     });
   }
+  if (!prefix && args.companion) addCompanionSheet(wb, args, budName, rowOf, labels);
   return payInfo;
 }
+
+/* THE COMPANION TAB (TPNDC on TPND, Troy 2026-12-04): every TPNDC line by month with how it is built; the split lines as
+   formulas on the Budget Worksheet's TPND row (TPND × pct / (1 − pct)), so the link shows in Excel; totals, NOI, the CAM
+   pool and the tenant's billing block as formulas over the rows above (org rule: show the work). */
+function addCompanionSheet(wb: ExcelJS.Workbook, args: ReviewArgs, budName: string, rowOf: Map<string, number>, labels: string[]): void {
+  const co = args.companion!;
+  const b = co.build;
+  const name = co.code.toUpperCase();
+  const ws = wb.addWorksheet(name, { properties: { tabColor: { argb: 'FFFFC000' }, defaultRowHeight: 12 }, views: [{ state: 'frozen', xSplit: 3, ySplit: 4 }] });
+  const BQ = `'${budName}'!`;
+  const coaBy = new Map(args.coa.map((a) => [a.code, a]));
+  [8, 30, 58, ...Array(12).fill(11.5), 13].forEach((w, i) => { ws.getColumn(i + 1).width = w; });
+  const M1 = 4, TOT = 16;
+  const L = (c: number): string => String.fromCharCode(64 + c);
+  const pctTxt = (v: number): string => `${Math.round(v * 10000) / 100}%`;
+  const $0 = (v: number): string => `$${Math.round(v).toLocaleString('en-US')}`;
+  ws.getCell(1, 1).value = `${name}${co.name ? ` (${co.name})` : ''} ${args.year} budget, built on the ${budName} (TPND)`;
+  ws.getCell(1, 1).font = { size: 12, bold: true };
+  ws.getCell(2, 1).value = `Split GLs are formulas on the ${budName}: TPND's line × ${pctTxt(b.pct)} / ${pctTxt(1 - b.pct)}. Blue = typed in the tool's ${name} view.`;
+  ws.getCell(2, 1).font = { size: 9, italic: true };
+  const hdr = ws.getRow(4);
+  ['GL', 'Name', 'How it is built', ...labels, 'Total'].forEach((v, i) => { const c = hdr.getCell(i + 1); c.value = v; c.font = { size: 9, bold: true }; c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: HEAD } } as any; });
+  const monthName = (i: number): string => labels[i] || `month ${i + 1}`;
+  let r = 5;
+  const rowAt = new Map<string, number>();
+  const block = (title: string, pick: (gl: number) => boolean): { first: number; last: number } | null => {
+    const ls = b.lines.filter((l) => pick(Number(l.gl_code)));
+    if (!ls.length) return null;
+    ws.getCell(r, 2).value = title; ws.getCell(r, 2).font = { size: 9, bold: true }; r++;
+    const first = r;
+    for (const l of ls) {
+      const d: any = l.driver || {};
+      rowAt.set(l.gl_code, r);
+      ws.getCell(r, 1).value = l.gl_code;
+      ws.getCell(r, 2).value = coaBy.get(l.gl_code)?.name?.trim() || '';
+      ws.getCell(r, 3).value = companionDriverLabel(l, b, monthName);
+      ws.getCell(r, 3).font = { size: 8, color: { argb: 'FF505050' } };
+      const single = !Array.isArray(d.parts);
+      const typed = single && ['own', 'sp', 'trueUp', 'lease', 'parking'].includes(d.kind);
+      const tpRow = rowOf.get(l.gl_code);
+      for (let i = 0; i < 12; i++) {
+        const cell = ws.getCell(r, M1 + i);
+        const v = l.months[i];
+        if (single && (d.kind === 'split' || d.kind === 'spSplit') && tpRow) {
+          cell.value = { formula: `ROUND(${BQ}${L(5 + i)}${tpRow}*${b.pct}/${Math.round((1 - b.pct) * 1e6) / 1e6},2)`, result: v } as any;
+        } else cell.value = v;
+        cell.numFmt = CURC;
+        cell.font = typed ? { size: 9, color: { argb: 'FF0000FF' } } : { size: 9 };
+      }
+      const t = ws.getCell(r, TOT); t.value = { formula: `SUM(${L(M1)}${r}:${L(M1 + 11)}${r})`, result: sum(l.months) } as any; t.numFmt = CURC; t.font = { size: 9, bold: true };
+      r++;
+    }
+    return { first, last: r - 1 };
+  };
+  const totalRow = (label: string, f: (c: string) => string, vals: Months): number => {
+    ws.getCell(r, 2).value = label; ws.getCell(r, 2).font = { size: 9, bold: true };
+    for (let i = 0; i <= 12; i++) {
+      const c = i < 12 ? L(M1 + i) : L(TOT);
+      const cell = ws.getCell(r, i < 12 ? M1 + i : TOT);
+      cell.value = { formula: f(c), result: i < 12 ? vals[i] : sum(vals) } as any; cell.numFmt = CURC; cell.font = { size: 9, bold: true };
+    }
+    return r++;
+  };
+  const inc = block('INCOME', (g) => g >= 4994 && g <= 5189);
+  const incRow = inc ? totalRow('TOTAL INCOME', (c) => `SUM(${c}${inc.first}:${c}${inc.last})`, b.income) : 0;
+  r++;
+  const ex = block('OPERATING EXPENSES', (g) => g >= 6101 && g <= 7069);
+  const exRow = ex ? totalRow('TOTAL OPERATING EXPENSES', (c) => `SUM(${c}${ex.first}:${c}${ex.last})`, b.opex) : 0;
+  r++;
+  totalRow(`NET OPERATING INCOME (counted in TPND's return)`, (c) => `${incRow ? `${c}${incRow}` : '0'}-${exRow ? `${c}${exRow}` : '0'}`, b.noi);
+  r++;
+  const spLines = b.lines.filter((l) => Number(l.gl_code) >= 7321 && Number(l.gl_code) <= 7499);
+  const sp = block('SPECIAL PROJECTS (below the line)', (g) => g >= 7321 && g <= 7499);
+  if (sp) totalRow('TOTAL SPECIAL PROJECTS', (c) => `SUM(${c}${sp.first}:${c}${sp.last})`, spLines.reduce((a, l) => a.map((v, i) => r2(v + l.months[i])) as Months, zero12()));
+  r += 2;
+
+  // the CAM pool: TPNDC's own recoverable rows by reference, TPND's common items on the Budget Worksheet
+  ws.getCell(r, 2).value = 'CAM POOL (recoverable opex, no RE tax)'; ws.getCell(r, 2).font = { size: 9, bold: true }; r++;
+  const poolFirst = r;
+  for (const it of b.recoverable.items) {
+    ws.getCell(r, 1).value = it.gl;
+    ws.getCell(r, 2).value = coaBy.get(it.gl)?.name?.trim() || '';
+    const tr = rowAt.get(it.gl), pr = rowOf.get(it.gl);
+    const cell = ws.getCell(r, TOT);
+    if (it.from === 'pool') {
+      const tpTot = sum((args.lines.find((l) => l.gl_code === it.gl)?.months) || zero12());
+      const sh = tpTot && b.pct ? Math.round((it.amount / b.pct / tpTot) * 10000) / 10000 : 0;
+      ws.getCell(r, 3).value = `TPND's line × ${sh !== 1 ? `${pctTxt(sh)} common × ` : ''}${pctTxt(b.pct)} (true-up pool, D1 b)`;
+      cell.value = pr ? { formula: `ROUND(${BQ}R${pr}*${sh}*${b.pct},2)`, result: it.amount } as any : it.amount;
+    } else {
+      ws.getCell(r, 3).value = it.from === 'sp' ? `${name} SP (D4)` : `${name} line`;
+      cell.value = tr ? { formula: `${L(TOT)}${tr}`, result: it.amount } as any : it.amount;
+    }
+    ws.getCell(r, 3).font = { size: 8, color: { argb: 'FF505050' } };
+    cell.numFmt = CURC; cell.font = { size: 9 };
+    r++;
+  }
+  ws.getCell(r, 2).value = 'Pool total; 5183 CAM recovery = pool ÷ 12'; ws.getCell(r, 2).font = { size: 9, bold: true };
+  { const c = ws.getCell(r, TOT); c.value = b.recoverable.items.length ? { formula: `SUM(${L(TOT)}${poolFirst}:${L(TOT)}${r - 1})`, result: b.recoverable.total } as any : 0; c.numFmt = CURC; c.font = { size: 9, bold: true }; }
+  r += 2;
+
+  // the tenant's billing block (Summary rows 8-15 of the true-up workbook): one row per run of equal months
+  ws.getCell(r, 2).value = `${args.year} TENANT BILLING (into Yardi before 1/1)`; ws.getCell(r, 2).font = { size: 9, bold: true }; r++;
+  ['Months', 'Rent', 'Parking', 'CAM estimate', 'Tax estimate', 'Monthly total'].forEach((v, i) => { const c = ws.getCell(r, i + 2); c.value = v; c.font = { size: 9, bold: true }; c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: HEAD } } as any; });
+  r++;
+  for (const s of b.billing) {
+    ws.getCell(r, 2).value = s.from === s.to ? monthName(s.from) : `${monthName(s.from)} to ${monthName(s.to)}`;
+    [s.rent, s.parking, s.cam, s.tax].forEach((v, i) => { const c = ws.getCell(r, 3 + i); c.value = v; c.numFmt = CURC; c.font = { size: 9 }; });
+    const t = ws.getCell(r, 7); t.value = { formula: `SUM(C${r}:F${r})`, result: s.total } as any; t.numFmt = CURC; t.font = { size: 9, bold: true };
+    r++;
+  }
+  r++;
+
+  // checks: each split GL's TPND + companion = gross, then the build's own checks
+  ws.getCell(r, 2).value = 'CHECKS'; ws.getCell(r, 2).font = { size: 9, bold: true }; r++;
+  for (const s of b.splits) {
+    const tr = rowAt.get(s.gl), pr = rowOf.get(s.gl);
+    ws.getCell(r, 1).value = s.gl;
+    ws.getCell(r, 2).value = `${coaBy.get(s.gl)?.name?.trim() || ''}: TPND + ${name} = gross`;
+    if (pr && tr) {
+      ws.getCell(r, 3).value = 'TPND (Budget Worksheet R)'; ws.getCell(r, 4).value = { formula: `${BQ}R${pr}`, result: s.tpnd } as any;
+      ws.getCell(r, 5).value = { formula: `${L(TOT)}${tr}`, result: s.tpndc } as any;
+      ws.getCell(r, 6).value = { formula: `D${r}+E${r}`, result: s.gross } as any;
+      [4, 5, 6].forEach((c) => { ws.getCell(r, c).numFmt = CURC; ws.getCell(r, c).font = { size: 9 }; });
+    } else ws.getCell(r, 3).value = `TPND ${$0(s.tpnd)} + ${name} ${$0(s.tpndc)} = ${$0(s.gross)}`;
+    ws.getCell(r, 2).font = { size: 9 }; ws.getCell(r, 3).font = { size: 8 };
+    r++;
+  }
+  for (const k of b.checks) { ws.getCell(r, 2).value = `${k.ok ? 'OK' : 'CHECK'}: ${k.label}`; ws.getCell(r, 3).value = k.detail; ws.getCell(r, 2).font = { size: 9, bold: !k.ok, color: k.ok ? undefined : { argb: 'FFC00000' } }; ws.getCell(r, 3).font = { size: 8 }; r++; }
+  if (co.fee) { ws.getCell(r, 2).value = `${Math.abs(co.fee.diff) < 1 ? 'OK' : 'CHECK'}: Fee, TPND + ${name} = rate × combined income`; ws.getCell(r, 3).value = `${$0(co.fee.actual)} vs ${$0(co.fee.expected)}`; ws.getCell(r, 2).font = { size: 9 }; ws.getCell(r, 3).font = { size: 8 }; r++; }
+}
+
 const STD_INPUT_FILL = 'FFFFCC99';   // the template's Input style: orange fill, navy text
 const colLetter =(n: number): string => { let s = ''; while (n > 0) { s = String.fromCharCode(65 + ((n - 1) % 26)) + s; n = Math.floor((n - 1) / 26); } return s; };
 

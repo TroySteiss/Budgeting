@@ -9142,19 +9142,159 @@ function wireSummaryLabels(root, budgetId, after) {
 }
 
 /* ---- in a budget: Grid | Summary switch ---- */
+/* ---- THE COMPANION BOOK (TPNDC on TPND; Troy 2026-12-04, HANDOFF_TPNDC_2027.md): the third view next to Grid and
+   Summary. TPNDC is built on this budget's lines every time it is read (shared/companion.ts); this view sets its lease,
+   parking, own lines, SP and the six open decisions, shows every line with how it is built, the checks, and the
+   Chevron billing block, and downloads its Yardi CSV. Nothing here changes a TPND line except the fee re-solve on Save
+   (TPND's fee bills on TPND + TPNDC income). ---- */
+const CO_SPREADS = [['flat', 'flat'], ['q', 'quarterly'], ['once', 'one month']];
+function coMonths(r, startMonth) {
+  const m = Array(12).fill(0), a = Number(r.annual) || 0, idx = (cal) => (((Number(cal) || 1) - startMonth) % 12 + 12) % 12;
+  if (!a) return m;
+  if (r.spread === 'once') m[idx(r.month || 12)] = a;
+  else if (r.spread === 'q') { const q = Math.round(a / 4 * 100) / 100; for (let k = 0; k < 4; k++) m[idx(((Number(r.month) || 2) - 1 + 3 * k) % 12 + 1)] = k === 3 ? Math.round((a - q * 3) * 100) / 100 : q; }
+  else { const f = Math.round(a / 12 * 100) / 100; for (let i = 0; i < 12; i++) m[i] = i === 11 ? Math.round((a - f * 11) * 100) / 100 : f; }
+  return m;
+}
+function renderCompanion(main) {
+  const ed = main.querySelector('.editor');
+  if (!ed) return;
+  const bv = S.bv, b = bv.budget, book = bv.companionBook, setup = bv.companionSetup;
+  const start = Number((b.inputs || {}).startMonth) || 1;
+  const lab = bv.monthLabels || MONTHS;
+  if (!S.coDraft || S.coDraft.id !== b.id) S.coDraft = { id: b.id, cfg: JSON.parse(JSON.stringify(book ? book.cfg : setup.defaults)), replace: true };
+  const c = S.coDraft.cfg;
+  c.lines = c.lines || []; c.sp = c.sp || []; c.spSplit = c.spSplit || []; c.payroll = c.payroll || { mode: 'roster' };
+  const code = String(c.code || 'tpndc').toUpperCase();
+  const dirty = !book || JSON.stringify(c) !== JSON.stringify(book.cfg);
+  const holder = document.createElement('div');
+  holder.className = 'co-holder';
+  const $0 = (v) => `$${money(v)}`;
+  const calSel = (k, v) => `<select data-co="${k}">${MONTHS.map((m, i) => `<option value="${i + 1}" ${Number(v) === i + 1 ? 'selected' : ''}>${m}</option>`).join('')}</select>`;
+  const num = (k, v, w = 90, ph = '') => `<input data-co="${k}" value="${v == null || v === '' ? '' : v}" placeholder="${ph}" style="width:${w}px; text-align:right">`;
+  const tpSp = (bv.lines || []).filter((l) => +l.gl_code >= 7321 && +l.gl_code <= 7489 && l.months.some((v) => v));
+  const lineRows = (key, rows) => rows.map((r, i) => `<tr>
+      <td><input data-cl="${key}:${i}:gl" value="${esc(r.gl)}" list="gl-dl" style="width:56px"></td><td class="muted">${esc(glName(r.gl))}</td>
+      <td>${num(`${key}:${i}:annual`, r.annual != null ? r.annual : r.months ? Math.round(r.months.reduce((a, v) => a + v, 0) * 100) / 100 : '', 90).replace('data-co=', 'data-cl=')}</td>
+      <td><select data-cl="${key}:${i}:spread">${CO_SPREADS.map(([v, t]) => `<option value="${v}" ${(r.spread || 'flat') === v ? 'selected' : ''}>${t}</option>`).join('')}</select>
+        ${(r.spread || 'flat') !== 'flat' ? `${r.spread === 'q' ? 'from' : 'in'} <select data-cl="${key}:${i}:month">${MONTHS.map((m, k) => `<option value="${k + 1}" ${Number(r.month || (r.spread === 'q' ? 2 : 12)) === k + 1 ? 'selected' : ''}>${m}</option>`).join('')}</select>` : ''}</td>
+      ${key === 'lines' ? `<td><label title="In the CAM pool (admin and marketing never are)"><input type="checkbox" data-cl="${key}:${i}:recoverable" ${r.recoverable === false ? '' : 'checked'}> recoverable</label></td>` : '<td></td>'}
+      <td><input data-cl="${key}:${i}:note" value="${esc(r.note || '')}" style="width:260px"></td>
+      <td><button class="btn sub" data-cldel="${key}:${i}" title="Remove">×</button></td></tr>`).join('');
+  const L = book ? book.build.lines : [];
+  const grid = () => {
+    const blk = (title, lo, hi, tot) => {
+      const ls = L.filter((l) => +l.gl_code >= lo && +l.gl_code <= hi);
+      if (!ls.length) return '';
+      return `<tr class="co-sec"><td colspan="16">${title}</td></tr>${ls.map((l) => `<tr><td>${l.gl_code}</td><td>${esc(glName(l.gl_code))}</td><td class="co-how">${esc(book.labels[l.gl_code] || '')}</td>${l.months.map((v) => `<td class="n">${money(v)}</td>`).join('')}<td class="n b">${money(l.months.reduce((a, v) => a + v, 0))}</td></tr>`).join('')}
+        ${tot ? `<tr class="co-tot"><td></td><td colspan="2">${tot[0]}</td>${tot[1].map((v) => `<td class="n">${money(v)}</td>`).join('')}<td class="n">${money(tot[1].reduce((a, v) => a + v, 0))}</td></tr>` : ''}`;
+    };
+    const B = book.build;
+    return `<table class="co-grid"><tr><th>GL</th><th>Name</th><th>How it is built</th>${lab.map((m) => `<th class="n">${esc(m)}</th>`).join('')}<th class="n">Total</th></tr>
+      ${blk('INCOME', 4994, 5189, ['Total income', B.income])}${blk('OPERATING EXPENSES', 6101, 7069, ['Total operating expenses', B.opex])}
+      <tr class="co-tot co-noi"><td></td><td colspan="2">NOI (counted in TPND's return)</td>${B.noi.map((v) => `<td class="n">${money(v)}</td>`).join('')}<td class="n">${money(B.noiTotal)}</td></tr>
+      ${blk('SPECIAL PROJECTS (below the line)', 7321, 7499, null)}</table>`;
+  };
+  const checks = () => {
+    const B = book.build;
+    const rows = B.checks.map((k) => `<li class="${k.ok ? 'ok' : 'warn'}"><b>${k.ok ? '✓' : '⚠'} ${esc(k.label)}</b> · ${esc(k.detail)}</li>`);
+    if (book.fee) rows.push(`<li class="${Math.abs(book.fee.diff) < 1 ? 'ok' : 'warn'}"><b>${Math.abs(book.fee.diff) < 1 ? '✓' : '⚠'} Fee: TPND + ${code} = rate × combined income</b> · ${$0(book.fee.actual)} vs ${$0(book.fee.expected)}${Math.abs(book.fee.diff) < 1 ? '' : book.solved ? ' (TPND\'s fee is typed or not a % of income)' : '. TPND\'s fee basis is behind TPNDC\'s income: Save here or Recalc re-solves it.'}</li>`);
+    return `<ul class="co-checks">${rows.join('')}</ul>`;
+  };
+  const billing = () => `<table class="co-bill"><tr><th>${b.year} billing</th><th class="n">Rent</th><th class="n">Parking</th><th class="n">CAM estimate</th><th class="n">Tax estimate</th><th class="n">Monthly total</th></tr>
+    ${book.build.billing.map((s) => `<tr><td>${esc(lab[s.from])}${s.to !== s.from ? ` – ${esc(lab[s.to])}` : ''}</td>${[s.rent, s.parking, s.cam, s.tax, s.total].map((v) => `<td class="n">${money2(v)}</td>`).join('')}</tr>`).join('')}</table>`;
+  holder.innerHTML = `${glDatalist()}
+    <div class="co-head"><h2 style="margin:0">${code}${book && book.name ? ` · ${esc(book.name)}` : ''} <span class="muted" style="font-size:13px; font-weight:400">built on this ${esc(String(b.property_code).toUpperCase())} budget, live</span></h2>
+      ${book ? `<span class="co-kpi">NOI <b>${$0(book.build.noiTotal)}</b>${bv.companionNoi && bv.companionNoi.from === 'typed' ? ` · <span class="warn">the return still counts the typed ${$0(bv.companionNoi.amount)} (Journal split…)</span>` : ' · counted in the return'}</span>
+        <button class="btn sub" id="co-csv" title="Yardi budget upload for ${code}, the same format as every other upload">⇩ ${code} Yardi CSV</button>` : ''}</div>
+    <div class="co-set">
+      <div class="co-row"><b>Lease (5118)</b> ${num('lease.monthly', c.lease.monthly, 100)}/mo, steps to ${num('lease.stepTo', c.lease.stepTo, 100)}/mo from ${calSel('lease.stepMonth', c.lease.stepMonth || 8)}
+        <b style="margin-left:14px">Parking</b> <select data-co="parking.gl">${['5160', '5161'].map((g) => `<option ${c.parking && c.parking.gl === g ? 'selected' : ''}>${g}</option>`).join('')}</select> ${num('parking.monthly', c.parking ? c.parking.monthly : '', 70)}/mo</div>
+      <div class="co-row">
+        <label title="D1. Kara's basis: TPNDC's own GL. The true-up pool adds ${Math.round(((bv.allocOut || {}).pct || 0) * 10000) / 100}% of TPND's common contracts nothing journals (fire, garage door, windows, plumbing, electrical, snow, inspections, exterminating, 15% of janitorial).">CAM basis <select data-co="camBasis"><option value="gl" ${c.camBasis !== 'pool' ? 'selected' : ''}>TPNDC GL only</option><option value="pool" ${c.camBasis === 'pool' ? 'selected' : ''}>true-up pool</option></select></label>
+        <label title="D2. Blank = TPND's 6116 line grossed up (TPND's share stays its line). A typed Plaza total sets TPNDC at its share and shows TPND's gap; TPND's line is not changed.">RE tax for the Plaza ${num('reTaxTotal', c.reTaxTotal, 100, 'TPND\'s line')}</label>
+        <label title="D3. The prior year's true-up on 7490 (SP OTHER INCOME, below the line): + = refund paid to Chevron, − = received. Blank = left out (Kara).">True-up ${num('trueUp.amount', c.trueUp ? c.trueUp.amount : '', 80, 'left out')} in ${calSel('trueUp.month', c.trueUp ? c.trueUp.month : 2)}</label>
+        <label title="D4. Allocable SP in the CAM pool (it was in the 2025 true-up)."><input type="checkbox" data-co="spInCam" ${c.spInCam ? 'checked' : ''}> SP in CAM</label>
+        <label title="D5. The Payroll tab's people ticked to TPNDC, or a share of the Plaza's payroll (the 2025 true-up shows about 29%).">Payroll <select data-co="payroll.mode"><option value="roster" ${c.payroll.mode === 'roster' ? 'selected' : ''}>Payroll tab ticks</option><option value="share" ${c.payroll.mode === 'share' ? 'selected' : ''}>share of the Plaza</option><option value="none" ${c.payroll.mode === 'none' ? 'selected' : ''}>none</option></select>${c.payroll.mode === 'share' ? ` ${num('payroll.pct', c.payroll.pct != null ? Math.round(c.payroll.pct * 10000) / 100 : 29, 46)}%` : ''}</label>
+        <label title="D6. $10K concrete (7430) / $10K asphalt (7338) / $5K general (7325), in December.">SP minimums <select data-co="spMinimums"><option value="plaza" ${c.spMinimums !== 'own' ? 'selected' : ''}>Plaza is one site</option><option value="own" ${c.spMinimums === 'own' ? 'selected' : ''}>TPNDC on its own</option></select></label>
+      </div>
+      ${tpSp.length ? `<div class="co-row"><b>TPND SP with a ${code} share</b> ${tpSp.map((l) => `<label title="${code} carries TPND's line × ${Math.round(((bv.allocOut || {}).pct || 0) * 10000) / 100}/${Math.round((1 - ((bv.allocOut || {}).pct || 0)) * 10000) / 100} (TPND's line is its own share)"><input type="checkbox" data-spsplit="${l.gl_code}" ${c.spSplit.includes(l.gl_code) ? 'checked' : ''}> ${l.gl_code} ${esc(glName(l.gl_code))} ${$0(l.months.reduce((a, v) => a + v, 0))}</label>`).join(' ')}</div>` : ''}
+      <details ${c.lines.length || c.sp.length ? 'open' : ''}><summary><b>${code}'s own lines and SP</b> <span class="muted">(${c.lines.length + c.sp.length})</span></summary>
+        <table class="co-own"><tr><th>GL</th><th></th><th>Annual</th><th>Spread</th><th></th><th>Note</th><th></th></tr>${lineRows('lines', c.lines)}${lineRows('sp', c.sp)}</table>
+        <button class="btn sub" id="co-add">+ line</button> <button class="btn sub" id="co-addsp">+ SP line</button></details>
+      <div class="co-row">${setup && setup.typedNoi ? `<label><input type="checkbox" id="co-repl" ${S.coDraft.replace ? 'checked' : ''}> Count the built NOI in the return instead of the typed ${$0(setup.typedNoi)}</label>` : ''}
+        <button class="btn" id="co-save" ${dirty ? '' : 'disabled'}>${book ? 'Save' : `Build ${code}`}</button>${dirty && book ? ' <button class="btn sub" id="co-undo">Discard changes</button>' : ''}
+        ${book ? `<button class="btn sub" id="co-off" style="margin-left:auto" title="Remove the ${code} book from this budget (the return goes back to ${code}'s T12)">Remove ${code}</button>` : ''}</div>
+    </div>
+    ${book ? `<div class="co-cols"><div>${checks()}</div><div>${billing()}<p class="muted" style="font-size:11.5px; margin:4px 0 0">Kara and Marian enter the comcam / comtax charges from this before 1/1 (2026's reached Yardi 4/1).</p></div></div>${grid()}` : '<p class="muted">Nothing is built until you press Build. TPND\'s lines are not changed; its fee re-solves on TPND + TPNDC income.</p>'}`;
+  ed.replaceWith(holder);
+  main.querySelectorAll('.legend').forEach((x) => { x.style.display = 'none'; });
+  const setPath = (obj, path, v) => { const ks = path.split('.'); let o = obj; ks.slice(0, -1).forEach((k) => { if (!o[k] || typeof o[k] !== 'object') o[k] = {}; o = o[k]; }); o[ks[ks.length - 1]] = v; };
+  const numOf = (v) => { const n = Number(String(v).replace(/[$,\s]/g, '')); return String(v).trim() === '' || !Number.isFinite(n) ? null : n; };
+  holder.querySelectorAll('[data-co]').forEach((el) => el.addEventListener('change', () => {
+    const k = el.dataset.co;
+    let v = el.type === 'checkbox' ? el.checked : el.value;
+    if (['lease.monthly', 'lease.stepTo', 'parking.monthly', 'reTaxTotal', 'trueUp.amount'].includes(k)) v = numOf(v);
+    if (['lease.stepMonth', 'trueUp.month'].includes(k)) v = Number(v);
+    if (k === 'payroll.pct') v = numOf(v) == null ? null : numOf(v) / 100;
+    if (k === 'payroll.mode' && v === 'share' && c.payroll.pct == null) c.payroll.pct = 0.29;
+    if (k.startsWith('parking.') && !c.parking) c.parking = { gl: '5161', monthly: 0 };
+    if (k === 'trueUp.amount' && v == null) { c.trueUp = null; render(); return; }
+    if (k === 'trueUp.month' && !c.trueUp) return;
+    if (k.startsWith('trueUp.') && !c.trueUp) c.trueUp = { amount: 0, month: 2 };
+    setPath(c, k, v);
+    render();
+  }));
+  holder.querySelectorAll('[data-spsplit]').forEach((el) => el.addEventListener('change', () => {
+    const g = el.dataset.spsplit; c.spSplit = el.checked ? [...new Set([...c.spSplit, g])] : c.spSplit.filter((x) => x !== g); render();
+  }));
+  holder.querySelectorAll('[data-cl]').forEach((el) => el.addEventListener('change', () => {
+    const [key, i, f] = el.dataset.cl.split(':');
+    const r = c[key][Number(i)];
+    if (f === 'annual') r.annual = numOf(el.value) || 0;
+    else if (f === 'month') r.month = Number(el.value);
+    else if (f === 'recoverable') { if (el.checked) delete r.recoverable; else r.recoverable = false; }
+    else r[f] = el.value;
+    if (f === 'spread' && r.spread !== 'flat' && !r.month) r.month = r.spread === 'q' ? 2 : 12;
+    r.months = coMonths(r, start);
+    render();
+  }));
+  holder.querySelectorAll('[data-cldel]').forEach((el) => el.addEventListener('click', () => { const [key, i] = el.dataset.cldel.split(':'); c[key].splice(Number(i), 1); render(); }));
+  const add = (key, gl) => { c[key].push({ gl, annual: 0, spread: 'flat', months: Array(12).fill(0), note: '' }); render(); };
+  holder.querySelector('#co-add').addEventListener('click', () => add('lines', ''));
+  holder.querySelector('#co-addsp').addEventListener('click', () => add('sp', '7325'));
+  { const r = holder.querySelector('#co-repl'); if (r) r.addEventListener('change', () => { S.coDraft.replace = r.checked; }); }
+  { const u = holder.querySelector('#co-undo'); if (u) u.addEventListener('click', () => { S.coDraft = null; render(); }); }
+  holder.querySelector('#co-save').addEventListener('click', async () => {
+    pushUndo();
+    S.bv = await PUT(`/budgets/${b.id}/companion`, { companion: c, replaceTypedNoi: !book && !!(setup && setup.typedNoi) && S.coDraft.replace });
+    S.coDraft = null; render();
+  });
+  { const o = holder.querySelector('#co-off'); if (o) o.addEventListener('click', async () => {
+    if (!confirm(`Remove the ${code} book from this budget? Its settings are deleted; TPND's lines stay as they are.`)) return;
+    pushUndo(); S.bv = await PUT(`/budgets/${b.id}/companion`, { companion: null }); S.coDraft = null; render();
+  }); }
+  { const x = holder.querySelector('#co-csv'); if (x) x.addEventListener('click', () => {
+    if (dirty) { toastMsg('Save first: the CSV is built from the saved settings.'); return; }
+    window.open(rUrl(`/api/budgets/${b.id}/companion.csv?calYear=${b.year}`), '_blank');
+  }); }
+}
+
 function editorViewToggle(main) {
   if (!S.bv) return;
   if (!S.edView) S.edView = localStorage.getItem('bt-edview') || 'grid';
+  if (S.edView === 'companion' && !(S.bv.companionBook || S.bv.companionSetup)) S.edView = 'grid';
   const bar = main.querySelector('#undo-btn');
   // its own class: the import and T12 reviews' Accept / Flag / Deny buttons are .edseg too, and while a review showed
   // the switch was never added (Troy 2026-12-02: "If review shows I cant switch")
   if (bar && !main.querySelector('.edseg.edview')) {
     const seg = document.createElement('span');
     seg.className = 'edseg edview';
-    seg.innerHTML = `<button data-ev="grid" class="${S.edView === 'grid' ? 'on' : ''}" title="The month-by-month budget grid">Grid</button><button data-ev="summary" class="${S.edView === 'summary' ? 'on' : ''}" title="The budget-comps summary: T12, T4 annualized and this budget side by side">Summary</button>`;
+    seg.innerHTML = `<button data-ev="grid" class="${S.edView === 'grid' ? 'on' : ''}" title="The month-by-month budget grid">Grid</button><button data-ev="summary" class="${S.edView === 'summary' ? 'on' : ''}" title="The budget-comps summary: T12, T4 annualized and this budget side by side">Summary</button>${S.bv.companionBook || S.bv.companionSetup ? `<button data-ev="companion" class="${S.edView === 'companion' ? 'on' : ''}" title="The companion book built on this budget (${esc(String(((S.bv.allocOut || {}).to) || '').toUpperCase())}): lease, recoveries, the split lines, its Yardi CSV">${esc(String(((S.bv.allocOut || {}).to) || 'companion').toUpperCase())}</button>` : ''}`;
     bar.parentElement.insertBefore(seg, bar);
     seg.querySelectorAll('button').forEach((b) => b.addEventListener('click', () => { S.edView = b.dataset.ev; localStorage.setItem('bt-edview', S.edView); render(); }));
   }
+  if (S.edView === 'companion') { if (S.bv.companionBook || S.bv.companionSetup) renderCompanion(main); return; }
   if (S.edView !== 'summary') return;
   const ed = main.querySelector('.editor');
   if (!ed) return;

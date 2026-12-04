@@ -2,7 +2,8 @@
 
 > Structural map so a new session can orient without re-exploring.
 > **Keep this updated when the architecture changes.**
-> Last updated: 2026-12-04, latest — **T12 picks never recalculate; Nov is the default, Oct lines are one-offs** (Troy: "I have complete budgets based on Nov financials ... correcting it forces an entire recalc that is changing finalized budgets"; "Just make it so that all labels default to Nov T12, and it should not be forcing a recalc when changed"). Every label, the email and the exports read the T12 shown (`valuesOnOf` is null). Values on / Compared to (PUT /budgets/:id with only T12 keys) re-store each GL's T12 against the new base (`rebaseT12`, shared/annual.ts) and save; no line is rebuilt, and a later rebuild gives the same numbers (checked both directions on budget 1, with full recalcs after). Only the whole-basis picker (`recalc: true`) rebuilds. A month import stores the lines as one-offs on the new month (`rebasedInputs`) instead of setting `t12CalcThrough`. `calc.prior` is the older T12 still in play (the base when behind, else the latest end a GL was left on); `t12Basis.onPrior` lists the GLs on it, and the chips, section toggle (now every line on the prior T12 in the section, % lines included), row menu and review read that. The review compares each GL to the window its own line is on (`linesCalOf`).
+> Last updated: 2026-12-04, latest — **TPNDC built as an add-on to TPND** (HANDOFF_TPNDC_2027.md; Troy: "I would rather we do a pass off ... into the budget tool as an add on to TPND, that way we can link anything we need to"). `inputs.companion` on the TPND budget (no budget row of its own) and `shared/companion.ts` `buildCompanion`: TPNDC is rebuilt from TPND's saved lines on every read (`companionOf` in loadBudget), so nothing it links to goes stale. The editor's third view (Grid / Summary / **TPNDC**, `renderCompanion` in app.js) sets the lease, parking, own lines, SP and decisions D1–D6, and shows every line with how it is built, the checks and the Chevron billing block. Cash on cash, the summary list, the snapshot, the email and the quarters read the built NOI (`companionNoi.from = 'built'`; a typed `cocNoi` still wins, and the setup tick drops it). TPND's fee carries TPNDC's income at its fixed point (`solveCompanionFee`, on Recalc, on Save in the view and after a line edit; only 6112 moves). New: `PUT /budgets/:id/companion`, `GET /budgets/:id/companion.csv`, and the Excel TPNDC tab (split lines as formulas on the Budget Worksheet). See Journal split → Companion book.
+> Before that, 2026-12-04 — **T12 picks never recalculate; Nov is the default, Oct lines are one-offs** (Troy: "I have complete budgets based on Nov financials ... correcting it forces an entire recalc that is changing finalized budgets"; "Just make it so that all labels default to Nov T12, and it should not be forcing a recalc when changed"). Every label, the email and the exports read the T12 shown (`valuesOnOf` is null). Values on / Compared to (PUT /budgets/:id with only T12 keys) re-store each GL's T12 against the new base (`rebaseT12`, shared/annual.ts) and save; no line is rebuilt, and a later rebuild gives the same numbers (checked both directions on budget 1, with full recalcs after). Only the whole-basis picker (`recalc: true`) rebuilds. A month import stores the lines as one-offs on the new month (`rebasedInputs`) instead of setting `t12CalcThrough`. `calc.prior` is the older T12 still in play (the base when behind, else the latest end a GL was left on); `t12Basis.onPrior` lists the GLs on it, and the chips, section toggle (now every line on the prior T12 in the section, % lines included), row menu and review read that. The review compares each GL to the window its own line is on (`linesCalOf`).
 > Before that, 2026-12-04 — **Imported lines read as their closest formula** (Troy: "When I take an import line, It should get rid of all chips that are no longer applicable ... if it was flatlined in the excel file over a WAVG, it ideally shows Import chip and flatline. Also, if I adjust the total from an import line, I dont want it to show that it is hard coded"). `importShapeOf` (shared/domain.ts) reads a line's open months against flat, the formula the import replaced (`driver.imported.formula`, its months saved at Accept), the GL's T12 month by month and 1-2-1 weighted, within 2% of the average month. `budgetView.importShapes` lists it for each imported line the import took over (a fit, or no open month left from the formula = 'own'), read live from the months. The grid swaps the formula chip for that shape (FLATLINE / ZERO / SAME MO / WAVG / the formula's own tag without *) beside IMPORT, or IMPORT alone, and drops the chips about how the formula made the months (fit, smoothing, borrowed shape, timing, floors, T12 adjustments, the FIT button). A new year total on an imported line goes through `importScale` (line PUT): the months scale in shape and stay import cells.
 > Before that, 2026-12-03 — **Summary heat follows the sort order** (Troy: "Why doesn't shading match the sort order?? ... It should not be all over the place in terms of colors when sorted"). `heatFig` is the one figure both read ($ / unit / year, % of GPR on LTL / concessions / vacancy). The shading measures it against ONE benchmark per column (`groupFig`, self included): all the properties when sorted across every property, else the region. So a sorted column runs as one gradient; checked monotone on every column in the Δ %, Δ $ and T12 $ views, across all and by region. Also a unit-count sort ("· Units" in the Property header, high → low → off; Troy: "Add in a sort by unit count as well").
 > Before that, 2026-12-03 — **Summary heat: every tile shaded; sort = the heat figure** (Troy: "The heat map is supposed to be tied to the per unit number. Everything should be shaded ... And thus why that is what it should sort by"). No plain 2% band: every property tile is shaded by its per-unit gap; a line the rest of the region doesn't carry compares with every other property, one they carry at $0 reads as fully off; SP $ is shaded per unit too (more = worse). Sorting reads exactly the heat figure in every view: $ / unit / year (the budget's; the T12's in the T12 $ view), % of GPR for LTL / concessions / vacancy.
@@ -89,6 +90,7 @@ Express (src/server.ts) ── static: public/
 shared/domain.ts          ALL business math (pure, unit-tested): rollup, curves, allocation,
                           generation, regenerate, rebalance, tie-out
 shared/review.ts          budget review checklist rules + their check (pure, test/review.test.ts)
+shared/companion.ts       the companion book built on its parent (TPNDC on TPND): lines, recoveries, billing, fee fixed point (pure, test/companion*.test.ts)
 ```
 
 ## Regions — ND and KC East (Troy 2026-11-11)
@@ -249,7 +251,32 @@ all in `shared/annual.ts` (pure, tested in `test/annual.test.ts` "2027 notes pas
   TPND / TPNDC comparison: 6108 6112 6116 6604 6614 6622 6924 split exactly 58.89 / 41.11).
   `feeIncome` {monthly, stepMonth, stepTo} (`allocFeeIncome`): the companion's income in the 6112 basis
   (driver `feeExtra` / `feeExtraFrom`), only when 6112 is a split GL; the fee % is then the agreement rate. Driver `allocOut` {to, pct, gross, out}, second chip.
-  `inputs.allocOut: null` turns it off. TPNDC's own budget is not generated. Editor: More → Journal split….
+  `inputs.allocOut: null` turns it off. Editor: More → Journal split….
+- **Companion book (TPNDC on TPND, 2026-12-04, HANDOFF_TPNDC_2027.md)**: `inputs.companion` (`CompanionInputs`,
+  shared/companion.ts) on the TPND budget; `buildCompanion` builds TPNDC from TPND's saved lines on every read
+  (`companionOf`, routes.ts; the Payroll tab's TPNDC wages from `rosterWagesFor('tpndc')`). Pure, nothing stored but the settings.
+  - 5118 = the lease (`monthly`, `stepTo` from calendar `stepMonth`; 2027 = $1,099,093.71, step in Aug); 4994 = rent and
+    5003 = −rent (Kara's template); parking flat on 5160 or 5161 (accounting moved it to 5161 in Oct-26; default 5161).
+  - Split GLs: TPNDC month = TPND month × pct / (1 − pct), engine- or history-built alike (TPND's line is what TPND keeps),
+    so TPND + TPNDC = gross by construction. An engine-built TPND line typed over after its split is flagged with its
+    formula's gross. Confirmed on TPND's 2026 Yardi budget: 6116 $157,006.11 → $109,603 = the $9,133.58/mo tax estimate.
+  - Payroll (D5): the Payroll tab's people ticked to TPNDC (`payroll_splits`), the non-wage payroll lines at TPND's
+    ratio to wages; or `share` = a % of the Plaza's payroll (TPND + TPNDC), TPND's gap shown, never changed; or none.
+  - Own lines (`lines`, typed in the view: annual + flat / quarterly / one month). The default 6920 is the handoff's
+    clean run rate (Kevin's PM $7,137.50/qtr + 3%, $5K heat-pump allowance, $2.4K Butler), visible before Build.
+  - 5183 CAM = recoverable opex without RE tax ÷ 12, flat; 5185 = 6116 ÷ 12, flat. Not recoverable: admin 6301–6398,
+    marketing 6501–6569, a line ticked off. D1 `camBasis` 'gl' (Kara) | 'pool' (+ pct × TPND's `COMPANION_POOL_DEFAULT`:
+    6914 6917 6918 6919 6921 6928 6936 6818 6934, 15% of 6922). D4 `spInCam`: TPNDC SP (not 7490) in the pool.
+  - D2 `reTaxTotal`: TPNDC 6116 = pct × the Plaza total, flat; the check names TPND's share and its line's gap.
+  - SP below the line: typed `sp`, `spSplit` (TPND SP GLs × pct / (1 − pct)), D6 `spMinimums` 'own' (`SP_MINIMUMS`
+    7430 $10K, 7338 $10K, 7325 $5K, topped up in December) | 'plaza'; D3 `trueUp` on 7490 (+ refund paid).
+  - Fee: TPND 6112 = rate × (TPND + TPNDC prior-month income); TPNDC's CAM carries its share of that fee, so
+    `solveCompanionFee` iterates `mgmtFeeOnIncome` with `driver.feeExtra` = TPNDC's income until the fee moves < $1
+    (2–4 passes). Runs last in the build (after taxFloor), on Save in the view, and after any line edit; a typed fee is
+    left alone. `feeCheck` = check 4 (TPND + TPNDC fee vs rate × combined income).
+  - Outputs: `companionNoi {from: 'built'}` → CoC everywhere; `budgetView.companionBook` {build, cfg, labels, fee, solved}
+    and `companionSetup` {defaults, typedNoi}; the Excel TPNDC tab (`addCompanionSheet`); `companion.csv`; the billing
+    block (runs of equal months). Labels: `companionDriverLabel` (server-side for both the view and Excel).
 - **Required lines** (`app_meta.required_lines`, per region, migration 016; ND seeded with 6917 annual
   fire inspection): `/state.requiredLines`, admin `PUT /required-lines`, Settings card. A zero line
   shows under Defaults in use and in the pre-export check (`missingRequired`).
@@ -983,7 +1010,7 @@ annualized, % change). Tests: `test/annual.test.ts`.
 `POST /uploads/apply` (mappings → snapshots), `POST /budgets` (create+generate),
 `GET/PUT /budgets/:id` (PUT inputs ⇒ regenerate), `PUT /budgets/:id/lines/:gl`,
 `POST /budgets/:id/recalc { dryRun? } | /rebalance {pcode}` (dryRun = the Recalc review, nothing saved), `DELETE /budgets/:id` (admin),
-`GET /budgets/:id/export.csv?cutoff= | export.xlsx`,
+`GET /budgets/:id/export.csv?cutoff= | export.xlsx`, `PUT /budgets/:id/companion {companion | null, replaceTypedNoi?}` (saves `inputs.companion`, re-solves only the fee), `GET /budgets/:id/companion.csv?calYear=&cutoff=` (the companion's Yardi upload),
 `POST /budgets/:id/actualize` (multer: one-period Property Comparison → inputs.actuals), `DELETE /budgets/:id/actualize/:key` (release),
 `POST /actualize-csv` (bulk; property from each CSV header → revised CSVs + recorded months),
 `POST /budgets/:id/import-draft` (multer), `POST /import-drafts` (multer `files`; several drafts / a zip / an all-sites workbook → each budget's import review; `dryRun`, `assign`), `POST /properties` (admin upsert), `PUT /gl/:code` (admin: pcode/curve/active),
@@ -1001,7 +1028,9 @@ still will, as "lines saved"). A route that writes `budget_lines` without `saveL
 Real-file fixtures in test/fixtures (gitignored): Bismarck UW must parse to portfolio
 EGI 11,918,258.14 / TOE 4,612,425.47 / NOI 7,305,832.67 (+ per-property, + offset Cottonwood);
 Jamestown NOI 2,945,260.70; rent roll → 6 properties, 848 units, cwnd 433,530/mo;
-Minot 4 comparison → clnd/spnd/tcnd/tpnd/tpndc; CSV byte round-trip; domain: penny-exact
+Minot 4 comparison → clnd/spnd/tcnd/tpnd/tpndc; CSV byte round-trip; domain: penny-exact.
+Companion book: test/companion.test.ts (lease step, split identity, recoveries, D1–D6, fee fixed point, 2026 real
+figures), test/companion-export.test.ts (TPNDC CSV layout, Excel TPNDC tab formulas)
 allocation, rollup chain, category tie-outs, rebalance-preserves-overrides, startMonth zeroing.
 
 **Commercial-rent contamination (2026-08-21 PM)**: the Minot comp set carries **$1.07M
