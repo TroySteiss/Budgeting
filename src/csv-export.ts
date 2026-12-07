@@ -31,8 +31,29 @@ export function fmtAmount(v: number): string {
   return String(r);
 }
 
-export function buildBudgetCsv(coa: CoaAccount[], lines: BudgetLine[], opts: CsvOptions): string {
+/* GLs FOLDED ON EXPORT (Troy 2026-12-07: "Upon CSV Export, please consolidate all income from 5160 and 5161 into 5161.
+   ... Old 5160 and Old 5161 should equal New 5161 upon export"): the first GL's months are added into the second's,
+   month by month, and its own row goes out at zero. The row stays in the file (the full chart, every time), so the
+   layout is unchanged. Only the export: the budget keeps both lines. */
+export const CSV_FOLD: Record<string, string> = { '5160': '5161' };
+/** Lines with the CSV_FOLD GLs moved into their target (target = target + source, source = 0). Pure. */
+export function foldForCsv(lines: BudgetLine[]): BudgetLine[] {
   const byGl = new Map(lines.map((l) => [l.gl_code, l]));
+  let out = lines;
+  for (const [from, to] of Object.entries(CSV_FOLD)) {
+    const src = byGl.get(from);
+    if (!src || !src.months.some((v) => v)) continue;
+    const dst = byGl.get(to);
+    const add = (a: number, b: number) => Math.round(((Number(a) || 0) + (Number(b) || 0)) * 10000) / 10000;
+    const merged = Array.from({ length: 12 }, (_, i) => add(dst?.months[i] ?? 0, src.months[i])) as BudgetLine['months'];
+    out = out.map((l) => (l.gl_code === from ? { ...l, months: Array(12).fill(0) as BudgetLine['months'] } : l.gl_code === to ? { ...l, months: merged } : l));
+    if (!dst) out = [...out, { gl_code: to, months: merged, driver: { method: 'manual' } as any, override: false, note: '' } as BudgetLine];
+  }
+  return out;
+}
+
+export function buildBudgetCsv(coa: CoaAccount[], lines: BudgetLine[], opts: CsvOptions): string {
+  const byGl = new Map(foldForCsv(lines).map((l) => [l.gl_code, l]));
   const uploadable = coa
     .filter((a) => a.csv_order != null)
     .sort((a, b) => (a.csv_order! - b.csv_order!));

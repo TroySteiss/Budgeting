@@ -38,7 +38,25 @@ describe('buildBudgetCsv round-trip vs the real PHND revision file', () => {
       propertyId: 'phnd', year: 2026, description, cutoffMonth: 0,
     });
     const norm = (s: string) => s.replace(/\r\n/g, '\n').replace(/\n+$/, '');
-    expect(norm(out)).toBe(norm(fixture));
+    // the real file with 5160 folded into 5161 (Troy 2026-12-07): every other byte as uploaded
+    const folded = fixture
+      .replace('59,5160,,,,0,1/1/2026,,1/1/2026,,0,,0,0,0,0,472.87,472.87,472.87,472.87,472.87,472.87,472.87,472.87', '59,5160,,,,0,1/1/2026,,1/1/2026,,0,,0,0,0,0,0,0,0,0,0,0,0,0')
+      .replace('60,5161,,,,0,1/1/2026,,1/1/2026,,0,,0,0,0,150,0,0,0,0,0,0,0,0', '60,5161,,,,0,1/1/2026,,1/1/2026,,0,,0,0,0,150,472.87,472.87,472.87,472.87,472.87,472.87,472.87,472.87');
+    expect(folded).not.toBe(fixture);
+    expect(norm(out)).toBe(norm(folded));
+  });
+
+  it('folds 5160 into 5161: old 5160 + old 5161 = new 5161, 5160 at zero, every other row as it was', () => {
+    const row = (csv: string, gl: string) => csv.split(/\r?\n/).find((r) => r.split(',')[1] === gl)!.split(',').slice(12).map(Number);
+    const ln = (gl: string, v: number[]): BudgetLine => ({ gl_code: gl, months: v as any, driver: { method: 'manual' } as any, override: false, note: '' });
+    const out = buildBudgetCsv(coaList, [ln('5160', Array(12).fill(100.5)), ln('5161', [10, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0.25]), ln('5165', Array(12).fill(7))], { propertyId: 'clnd', year: 2027, description: 'x' });
+    expect(row(out, '5160')).toEqual(Array(12).fill(0));
+    expect(row(out, '5161')).toEqual([110.5, 100.5, 100.5, 100.5, 100.5, 100.5, 100.5, 100.5, 100.5, 100.5, 100.5, 100.75]);
+    expect(row(out, '5165')).toEqual(Array(12).fill(7));
+    // no 5161 line on the budget: the 5161 row still carries 5160's months
+    const only = buildBudgetCsv(coaList, [ln('5160', Array(12).fill(40))], { propertyId: 'clnd', year: 2027, description: 'x' });
+    expect(row(only, '5161')).toEqual(Array(12).fill(40));
+    expect(row(only, '5160')).toEqual(Array(12).fill(0));
   });
 
   it('revision cutoff zeroes the early months', () => {
