@@ -901,6 +901,7 @@ table.co-grid td.b { font-weight: 600; }
 table.co-grid tr.co-sec td { font-weight: 700; padding-top: 8px; }
 table.co-grid tr.co-tot td { font-weight: 700; border-top: 1px solid #999; }
 table.co-grid tr.co-noi td { background: #fff7e0; }
+.co-hmiss { margin: 8px 0; padding: 6px 10px; border: 1px solid #e6c36a; background: #fff7e0; border-radius: 6px; font-size: 12.5px; }
 .co-hbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 14px 0 6px; font-size: 12px; }
 .co-hbar .np-seg button { font-size: 12px; padding: 3px 9px; }
 .co-hbar .np-seg button:disabled { opacity: .45; cursor: not-allowed; }

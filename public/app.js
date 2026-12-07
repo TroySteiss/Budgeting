@@ -9390,7 +9390,7 @@ function renderCompanion(main) {
   const hmode = HC && S.coHist !== 'off' && HC[S.coHist] ? S.coHist : (HC && S.coHist !== 'off' ? 'keep' : 'off');
   const cmp = hmode !== 'off' ? HC[hmode] : null;
   const histBar = () => {
-    if (!HC) return `<p class="muted co-hbar">To compare with history, load ${code}'s T12 (12 Month Statement) on the Data page.</p>`;
+    if (!HC) return '';   // the note is at the top of the tab (Troy 2026-12-07: easy to miss down here)
     const k = HC.keep;
     const decYr = (HC.drop && (HC.drop.histLabel.match(/no Dec (\d{4})/) || [])[1]) || '';
     const opt = (m, label, title, dis) => `<button class="${hmode === m ? 'on' : ''}" data-cohist="${m}" ${dis ? 'disabled' : ''} title="${esc(title)}">${label}</button>`;
@@ -9541,6 +9541,7 @@ function renderCompanion(main) {
       ${book ? `<button class="btn sub" id="co-csv" title="Yardi budget upload for ${code}, the same format as every other upload">⇩ ${code} Yardi CSV</button>` : ''}</div>
     ${dirty ? `<div class="co-dirty">${stale ? '<span class="co-busy">Updating…</span> ' : ''}<b>Unsaved changes</b> — everything below shows them${book ? '' : ` (${code} is not built yet)`}. ${setup && setup.typedNoi ? `<label><input type="checkbox" id="co-repl" ${S.coDraft.replace ? 'checked' : ''}> Count the built NOI in the return instead of the typed ${$0(setup.typedNoi)}</label>` : ''}
       <button class="btn" id="co-save">${book ? 'Save' : `Build ${code}`}</button>${book ? ' <button class="btn sub" id="co-undo">Discard changes</button>' : ''}</div>` : ''}
+    ${shown && !shown.histCompare ? `<p class="co-hmiss"><b>No ${code} history to compare with.</b> Load ${code}'s T12 (the 12 Month Statement) on the Data page: the statement grid below then shows the T12 / T11 beside each line, before you ${book ? 'save' : `build ${code}`}.</p>` : ''}
     <div class="co-set">
       <div class="co-row"><b>Lease (5118)</b> ${num('lease.monthly', c.lease.monthly, 100)}/mo, steps to ${num('lease.stepTo', c.lease.stepTo, 100)}/mo from ${calSel('lease.stepMonth', c.lease.stepMonth || 8)}
         <b style="margin-left:14px">Parking</b> <select data-co="parking.gl">${['5160', '5161'].map((g) => `<option ${c.parking && c.parking.gl === g ? 'selected' : ''}>${g}</option>`).join('')}</select> ${num('parking.monthly', c.parking ? c.parking.monthly : '', 70)}/mo</div>
