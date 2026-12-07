@@ -4657,8 +4657,11 @@ async function openChangeLog(b) {
 
 /* ---- calculated on older formulas? ---- */
 function staleCalc(bv) { return !!bv.engineVersion && bv.budget.calc_version !== bv.engineVersion; }
+/* a Submitted or Approved budget says nothing about older formulas (Troy 2026-12-07: "I dont want it to show in a banner for
+   approved or submitted ... I dont want the summary to show a caution symbol either"): no bar, no export nag, no Summary ⚠ */
+const staleShown = (bv) => staleCalc(bv) && !FINAL_STATUSES.includes(bv.budget.status);
 function staleBannerHtml(bv) {
-  if (!staleCalc(bv)) return '';
+  if (!staleShown(bv)) return '';
   const when = bv.budget.calc_at ? `last calculated ${new Date(bv.budget.calc_at).toLocaleString()}` : 'calculated before formula versions were tracked';
   return `<div class="stalebar" title="Stored lines only move when a budget is recalculated. Formulas or defaults have changed since this one was built, so some lines would come out different today.">
     ⚠ This budget was ${when}, on older formulas. Overrides are kept. <button class="btn sm" id="stale-recalc">↻ Review &amp; recalc</button></div>`;
@@ -5649,7 +5652,7 @@ async function openReviewFix(rule, list, done) {
 /* ---- before a Yardi export: say what is unfinished ---- */
 function exportIssues(bv) {
   const issues = [];
-  if (staleCalc(bv)) issues.push('It was calculated on older formulas (Recalc first).');
+  if (staleShown(bv)) issues.push('It was calculated on older formulas (Recalc first).');
   if ((bv.lines || []).some((l) => l.driver && l.driver.draft)) issues.push('Wages use raise entries that are NOT finalized on the Payroll tab.');
   if (bv.annual && bv.guide) for (const it of bv.guide.items) if (it.must && (it.status === 'bad' || it.status === 'check')) issues.push(`Guidance — ${it.label}: ${it.value} (target ${it.target}).`);
   if (bv.annual) {
@@ -10080,7 +10083,7 @@ function renderSummary(el) {
     const ov = c.overrides || 0;
     const annual = p.type === 'annual';
     return `<tr class="click" data-sumopen="${p.id}">
-      <td class="l stick sumprop" title="Open the budget · ${esc(sm)} ${annual ? 'annual' : 'acquisition (UW Y1)'} · ${ov ? `${ov} override${ov === 1 ? '' : 's'}` : 'no overrides'}${c.savePoints ? ` · ${c.savePoints} save pt${c.savePoints === 1 ? '' : 's'}` : ''}"><div class="sumpropin">${bstPick(p.id, p.status)}<div><b class="plink">${esc(p.code)}</b> · <span class="plink">${esc(p.name || '')}</span>${p.stale ? ' <span class="sch-stale" title="Calculated on older formulas: recalc it">⚠</span>' : ''}<div class="muted" style="font-size:10.5px">${p.units ? `${xsNum(p.units)} units` : ''}${p.region ? ` · ${esc(p.region)}` : ''}${annual ? '' : ' · acquisition'}</div></div></div></td>
+      <td class="l stick sumprop" title="Open the budget · ${esc(sm)} ${annual ? 'annual' : 'acquisition (UW Y1)'} · ${ov ? `${ov} override${ov === 1 ? '' : 's'}` : 'no overrides'}${c.savePoints ? ` · ${c.savePoints} save pt${c.savePoints === 1 ? '' : 's'}` : ''}"><div class="sumpropin">${bstPick(p.id, p.status)}<div><b class="plink">${esc(p.code)}</b> · <span class="plink">${esc(p.name || '')}</span>${p.stale && !FINAL_STATUSES.includes(p.status) ? ' <span class="sch-stale" title="Calculated on older formulas: recalc it">⚠</span>' : ''}<div class="muted" style="font-size:10.5px">${p.units ? `${xsNum(p.units)} units` : ''}${p.region ? ` · ${esc(p.region)}` : ''}${annual ? '' : ' · acquisition'}</div></div></div></td>
       ${annual && c.guide && c.guide.kind === 'uw' ? guideDashCell(c.guide).replace('class="gdash', 'class="l gdash') : annual ? guideCell(r) : '<td class="muted">—</td>'}
       ${cmpCells(r, annual && r.kind === 'T12', p, peers)}
       ${spCell(c.sp, c.spRef, r.units, p, peers)}
