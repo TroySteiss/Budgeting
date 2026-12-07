@@ -76,6 +76,19 @@ describe('history comparison', () => {
     expect(c.totals.income.hist).toBe(13200);
   });
 
+  it('month by month: the history in budget-month order, labelled with the month it is from', () => {
+    const k = companionHistCompare({ lines, startMonth: 1, t12, mode: 'keep' })!;
+    expect(k.histMonthLabels[0]).toBe('Jan-26');
+    expect(k.histMonthLabels[11]).toBe('Dec-25');
+    expect(row(k, '6604').histMonths).toEqual([...Array(11).fill(200), 5000]);
+    expect(k.totals.opex.histMonths![11]).toBe(5000 + 10);
+    const d = companionHistCompare({ lines, startMonth: 1, t12, mode: 'drop' })!;
+    expect(d.histMonthLabels[11]).toBe('');
+    expect(row(d, '6604').histMonths![11]).toBe(0);
+    // a fiscal year from November: budget month 1 is November's history
+    expect(companionHistCompare({ lines, startMonth: 11, t12, mode: 'keep' })!.histMonthLabels.slice(0, 3)).toEqual(['Nov-26', 'Dec-25', 'Jan-26']);
+  });
+
   it('changes no line', () => {
     const before = JSON.stringify(lines);
     companionHistCompare({ lines, startMonth: 1, t12, mode: 'drop' });

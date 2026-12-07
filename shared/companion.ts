@@ -71,6 +71,11 @@ export interface CompanionInputs {
   spSplit?: string[];
   /** TPND SP GL → its treatment at TPNDC (the SP review) */
   spProjects?: Record<string, SpProject>;
+  /** GL → growth: built from the companion's OWN T12, the same calendar month a year back × (1 + growth), in place of
+      TPND's line × the split (a split GL) or TPND's line × the wage ratio (a payroll GL). Troy 2026-12-07: "There should
+      not be nearly that much deviation from prior years without reason" — TPND's electric carries power that is not
+      journaled; TPND's bonus and commissions are residential leasing pay. Without a T12 on file the GL builds as before. */
+  ownHistory?: Record<string, number>;
 }
 
 /** Every TPND SP GL's treatment: the old `spSplit` list read as 'share', `spProjects` on top. */
@@ -146,6 +151,8 @@ export interface CompanionArgs {
   startMonth?: number;
   /** the Payroll tab's wages booked to the companion, by wage GL, CALENDAR month order (RosterLink.monthly) */
   wages?: Record<string, number[]> | null;
+  /** the companion's own T12 on file: calendar months (Jan..Dec) by GL, and the year each calendar month is from */
+  ownT12?: { cal: Record<string, Months>; years?: (number | null)[]; period?: string } | null;
 }
 
 /** The companion's lines, totals, recoveries, the tenant billing block and the checks. Pure. */
@@ -165,6 +172,14 @@ export function buildCompanion(a: CompanionArgs): CompanionBuild {
   };
   const checks: CompanionCheck[] = [];
   const money = (v: number): string => `$${Math.round(v).toLocaleString('en-US')}`;
+  // the companion's own T12, budget-month order, × (1 + growth) for a GL in cfg.ownHistory (null = build it as before)
+  const ownH = cfg.ownHistory || {}, ownUsed = new Set<string>();
+  const fromOwn = (gl: string): Months | null => {
+    if (!(gl in ownH) || !a.ownT12) return null;
+    const c = a.ownT12.cal[gl] || zero12(), g = 1 + (Number(ownH[gl]) || 0);
+    ownUsed.add(gl);
+    return Array.from({ length: 12 }, (_, i) => r2((Number(c[(sm - 1 + i) % 12]) || 0) * g)) as Months;
+  };
 
   /* ---- income: the lease, GPR mirror, parking ---- */
   const L = cfg.lease || ({ monthly: 0 } as CompanionInputs['lease']);
@@ -198,6 +213,12 @@ export function buildCompanion(a: CompanionArgs): CompanionBuild {
         detail: `Plaza total ${money(reTax)}: TPNDC ${money(mine)}, so TPND's share is ${money(tpndShould)}. TPND's 6116 line is ${money(sum(t))}${Math.abs(gap) < 1 ? ' — they agree.' : ` — ${money(Math.abs(gap))} ${gap > 0 ? 'more' : 'less'}. Change TPND's line to match (the tool does not change it).`}` });
       continue;
     }
+    const own = fromOwn(gl);
+    if (own) {
+      put(gl, own, { kind: 'ownHistory', growth: Number(ownH[gl]) || 0, was: 'split' });
+      splits.push({ gl, tpnd: sum(t), tpndc: sum(own), gross: r2(sum(t) + sum(own)), how: 'history' });
+      continue;
+    }
     const months = t.map((v) => r2(v * ratio)) as Months;
     const how: CompanionSplit['how'] = d.allocOut ? 'engine' : 'history';
     put(gl, months, { kind: 'split', from: 'tpnd', pct, how, ...(how === 'engine' ? { driverGross: Number(d.allocOut.gross) || 0 } : {}) });
@@ -218,7 +239,10 @@ export function buildCompanion(a: CompanionArgs): CompanionBuild {
     // the roster's TPNDC payroll: wages from the Payroll tab, every other payroll line at TPND's own ratio to wages
     const roster = new Map<string, Months>();
     for (const [gl, m] of coWage) roster.set(gl, m);
+    const ownPay = new Set<string>();
     for (const l of a.tpnd) if (isPayroll(l.gl_code) && !WAGE_GLS.includes(l.gl_code)) {
+      const own = pay.mode === 'roster' ? fromOwn(l.gl_code) : null;
+      if (own) { ownPay.add(l.gl_code); if (own.some((v) => v)) roster.set(l.gl_code, own); continue; }
       const m = l.months.map((v, i) => r2((Number(v) || 0) * r[i])) as Months;
       if (m.some((v) => v)) roster.set(l.gl_code, m);
     }
@@ -236,11 +260,39 @@ export function buildCompanion(a: CompanionArgs): CompanionBuild {
       checks.push({ key: 'payroll', ok: Math.abs(gap) < 1, label: `Payroll: ${Math.round(s * 10000) / 100}% of the Plaza (D5)`,
         detail: Math.abs(gap) < 1 ? 'TPND carries the rest of the Plaza\'s payroll.' : `TPND's payroll lines carry ${money(Math.abs(gap))} ${gap > 0 ? 'more' : 'less'} than ${Math.round((1 - s) * 10000) / 100}% of the Plaza. Tick people to TPNDC on the Payroll tab or change TPND's lines (the tool does not change them).` });
     } else {
-      for (const [gl, m] of roster) put(gl, m, { kind: 'payroll', from: 'roster' });
+      for (const [gl, m] of roster) put(gl, m, ownPay.has(gl) ? { kind: 'ownHistory', growth: Number(ownH[gl]) || 0, was: 'payroll' } : { kind: 'payroll', from: 'roster' });
       checks.push({ key: 'payroll', ok: true, label: 'Payroll: the Payroll tab\'s TPNDC allocation (D5)',
-        detail: coWage.size ? 'Wages of the people ticked to TPNDC; the other payroll lines at TPND\'s ratio to wages.' : 'Nobody on the Payroll tab is allocated to TPNDC, so TPNDC carries no payroll.' });
+        detail: coWage.size ? `Wages of the people ticked to TPNDC; the other payroll lines at TPND's ratio to wages${ownPay.size ? ` (${[...ownPay].sort().join(', ')} from ${code.toUpperCase()}'s own T12)` : ''}.` : 'Nobody on the Payroll tab is allocated to TPNDC, so TPNDC carries no payroll.' });
+      // the Payroll tab's wages against what the companion has been charged (Troy 2026-12-07): ratios only, no pay figures
+      if (a.ownT12) {
+        const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+        const off: string[] = [];
+        for (const gl of WAGE_GLS) {
+          const h = a.ownT12.cal[gl] || zero12(), bud = sum(coWage.get(gl) || zero12());
+          const posted = h.map((v, c) => ({ v, c })).filter((x) => Math.abs(x.v) >= 0.5);
+          if (!posted.length && !bud) continue;
+          const run = posted.length ? sum(h) / posted.length * 12 : 0;
+          if (!run) { off.push(`${gl} is budgeted but ${code.toUpperCase()} was charged none in its T12`); continue; }
+          const x = bud / run;
+          if (x > 1.25 || x < 0.75) {
+            const yrs = a.ownT12.years || [];
+            const first = posted.length < 12 ? posted.slice().sort((p, q) => ((yrs[p.c] ?? 0) * 12 + p.c) - ((yrs[q.c] ?? 0) * 12 + q.c))[0] : null;
+            off.push(`${gl} is ${x.toFixed(1)}× ${code.toUpperCase()}'s posted run rate${first ? ` (charged from ${MON[first.c]}${yrs[first.c] != null ? `-${String(yrs[first.c]).slice(2)}` : ''} on, annualized)` : ''}`);
+          }
+        }
+        if (off.length) checks.push({ key: 'payrollHist', ok: false, label: `Payroll tab vs ${code.toUpperCase()}'s T12`,
+          detail: `${off.join('; ')}. Check the people ticked to ${code.toUpperCase()} on the Payroll tab (the tool does not change them).` });
+      }
     }
   }
+
+  for (const gl of Object.keys(ownH)) {
+    if (ownUsed.has(gl) || out.has(gl) || WAGE_GLS.includes(gl)) continue;
+    const own = fromOwn(gl);
+    if (own && own.some((v) => v)) put(gl, own, { kind: 'ownHistory', growth: Number(ownH[gl]) || 0 });
+  }
+  if (Object.keys(ownH).length && !a.ownT12) checks.push({ key: 'ownHistory', ok: false, label: `${code.toUpperCase()}'s own T12 not on file`,
+    detail: `${Object.keys(ownH).sort().join(', ')} build from TPND's lines until ${code.toUpperCase()}'s T12 is loaded on the Data page.` });
 
   /* ---- TPNDC's own lines ---- */
   for (const ln of cfg.lines || []) {
@@ -336,7 +388,7 @@ export function buildCompanion(a: CompanionArgs): CompanionBuild {
   // (its gross no longer the formula's): TPNDC follows TPND's line as it stands, and the gap is shown
   const off = splits.filter((s) => s.how === 'engine' && s.driverGross && Math.abs(s.gross - s.driverGross) >= 1);
   checks.push({ key: 'split', ok: !off.length, label: 'Split GLs: TPND + TPNDC = gross',
-    detail: `Every split GL, every month (TPNDC = TPND × ${Math.round(pct * 10000) / 100}/${Math.round((1 - pct) * 10000) / 100}).` + off.map((s) => ` ${s.gl}: TPND's line was changed after its split, so the gross is ${money(s.gross)} against its formula's ${money(s.driverGross!)}; TPNDC follows TPND's line (${money(s.tpndc)}).`).join('') });
+    detail: `Every split GL, every month (TPNDC = TPND × ${Math.round(pct * 10000) / 100}/${Math.round((1 - pct) * 10000) / 100})${[...ownUsed].filter((gl) => (a.split.gls || []).includes(gl)).length ? `, except ${[...ownUsed].filter((gl) => (a.split.gls || []).includes(gl)).sort().join(', ')} from ${code.toUpperCase()}'s own T12` : ''}.` + off.map((s) => ` ${s.gl}: TPND's line was changed after its split, so the gross is ${money(s.gross)} against its formula's ${money(s.driverGross!)}; TPNDC follows TPND's line (${money(s.tpndc)}).`).join('') });
   const recGap = r2(sum(g('5183')) + sum(g('5185')) - recTotal - tax);
   checks.push({ key: 'recovery', ok: Math.abs(recGap) < 1, label: 'Recoveries = recoverable opex + RE tax',
     detail: `CAM ${money(sum(g('5183')))} + tax ${money(sum(g('5185')))} vs pool ${money(recTotal)} + RE tax ${money(tax)}${Math.abs(recGap) >= 1 ? ` (off ${money(recGap)})` : ''}.` });
@@ -426,6 +478,8 @@ export function companionDefaults(code: string, startMonth = 1): CompanionInputs
       typedLine('6920', 2400, 'flat', null, 'Butler generator inspections (T12: $2,373)', startMonth),
     ],
     sp: [], spSplit: [], spProjects: {},
+    // Troy 2026-12-07 ("Fix 1", "Fix 3"): electric off TPNDC's own T12 + 3%; bonus and commissions off its own T12
+    ownHistory: { '6604': 0.03, '6408': 0, '6410': 0 },
   };
   return { code, lease: { gl: '5118', monthly: 0 }, mirrorGpr: true, parking: null, camBasis: 'gl', payroll: { mode: 'roster' }, spMinimums: 'plaza', lines: [], sp: [], spSplit: [] };
 }
@@ -445,6 +499,7 @@ export function companionDriverLabel(l: BudgetLine, b: Pick<CompanionBuild, 'pct
       case 'payroll': return WAGE_GLS.includes(l.gl_code) ? 'Payroll tab: the people ticked to TPNDC' : 'TPND\'s line × TPNDC wages ÷ TPND wages';
       case 'payrollShare': return `${Math.round(Number(d.pct) * 10000) / 100}% of the Plaza's payroll on this GL (D5)`;
       case 'own': return `typed in the TPNDC panel${d.recoverable === false ? '; not recoverable' : ''}`;
+      case 'ownHistory': return `TPNDC's own T12, the same month a year back${Number(d.growth) ? ` + ${Math.round(Number(d.growth) * 10000) / 100}%` : ''}${d.was === 'split' ? ' (not TPND × the split: TPND carries amounts the journal does not move)' : d.was === 'payroll' ? ' (not TPND × the wage ratio: TPND\'s is residential pay)' : ''}`;
       case 'sp': return 'typed SP';
       case 'spSplit': return `TPND's SP line × ${p}/${k} (TPND's line is its ${k}% share)`;
       case 'spProject': return `${p}% of a ${$(d.total)} Plaza project, in TPND's months`;
@@ -582,7 +637,7 @@ export function companionSpReview(a: {
 export type HistDecMode = 'keep' | 'drop' | 'budget';
 /** A statement on file as calendar series (Jan..Dec) by GL, and the year each calendar month's column is from. */
 export interface HistStmt { label: string; period: string; cal: Record<string, Months>; years: (number | null)[] }
-export interface HistCompareCell { budget: number; hist: number; diff: number; pct: number | null }
+export interface HistCompareCell { budget: number; hist: number; diff: number; pct: number | null; /** the history by budget month (the same calendar month a year or two back) */ histMonths?: Months }
 export interface HistCompareRow extends HistCompareCell { gl: string; inBudget: boolean; inHist: boolean; folded?: string[] }
 export interface HistCompare {
   mode: HistDecMode;
@@ -590,6 +645,8 @@ export interface HistCompare {
   histLabel: string; budgetLabel: string;
   /** budget-month indexes left out of the budget figure (drop: the budget's December) */
   budgetSkip: number[];
+  /** which month each budget month's history is, e.g. "Jan-26", "Dec-25", "Dec-26 bud" ('' = none: drop's December) */
+  histMonthLabels: string[];
   rows: HistCompareRow[];
   totals: { income: HistCompareCell; opex: HistCompareCell; noi: HistCompareCell; sp: HistCompareCell };
 }
@@ -636,11 +693,21 @@ export function companionHistCompare(a: {
     add(histMap, gl, h);
   }
   const gls = [...new Set([...budMap.keys(), ...histMap.keys()])].sort((x, y) => +x - +y);
+  // history months in budget-month order: budget month i is calendar month (start − 1 + i) % 12
+  const sm = Number(a.startMonth) || 1;
+  const byBudget = (m: Months | undefined): Months => Array.from({ length: 12 }, (_, i) => r2((m || zero12())[(sm - 1 + i) % 12])) as Months;
   const rows: HistCompareRow[] = gls.map((gl) => ({
     gl, inBudget: budMap.has(gl), inHist: histMap.has(gl), ...(folded.has(gl) ? { folded: [...folded.get(gl)!].sort() } : {}),
-    ...cell(sum(budMap.get(gl) || zero12()), sum(histMap.get(gl) || zero12())),
+    ...cell(sum(budMap.get(gl) || zero12()), sum(histMap.get(gl) || zero12())), histMonths: byBudget(histMap.get(gl)),
   })).filter((r) => Math.abs(r.budget) >= 0.005 || Math.abs(r.hist) >= 0.005);
   const rb = rollup(budMap), rh = rollup(histMap);
+  const tot = (c: string): HistCompareCell => ({ ...cell(T(rb, c), T(rh, c)), histMonths: byBudget(rh.get(c)) });
+  const budYr = a.bud?.years[11] ?? (decYear != null ? decYear + 1 : null);
+  const histMonthLabels = Array.from({ length: 12 }, (_, i) => {
+    const c = (sm - 1 + i) % 12, y = c === 11 && mode === 'budget' ? budYr : t12.years[c];
+    if (c === 11 && mode === 'drop') return '';
+    return `${MON3[c]}${y != null ? `-${String(y).slice(2)}` : ''}${c === 11 && mode === 'budget' ? ' bud' : ''}`;
+  });
   const T = (m: Map<string, Months>, c: string) => sum(m.get(c) || zero12());
   const yy = (y: number | null | undefined) => (y != null ? ` ${y}` : '');
   // the T12's first and last calendar month by year (its columns run e.g. Dec 2025 – Nov 2026)
@@ -653,13 +720,8 @@ export function companionHistCompare(a: {
     : `T11 + Dec${yy(decYear != null ? decYear + 1 : a.bud?.years[11])} budget`;
   const budgetLabel = mode === 'drop' ? 'Budget less December' : 'Budget';
   return {
-    mode, histLabel, budgetLabel, budgetSkip, rows,
-    totals: {
-      income: cell(T(rb, '5500'), T(rh, '5500')),
-      opex: cell(T(rb, '7279'), T(rh, '7279')),
-      noi: cell(T(rb, '7280'), T(rh, '7280')),
-      sp: cell(T(rb, '7500'), T(rh, '7500')),
-    },
+    mode, histLabel, budgetLabel, budgetSkip, histMonthLabels, rows,
+    totals: { income: tot('5500'), opex: tot('7279'), noi: tot('7280'), sp: tot('7500') },
   };
 }
 /** A statement's calendar series and the year of each calendar month's column (the latest column that lands on it). */

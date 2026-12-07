@@ -9352,16 +9352,18 @@ function renderCompanion(main) {
   const draftJson = JSON.stringify(c);
   let shown = book, stale = false;
   if (dirty) {
+    // keyed on the draft AND the loaded budget view: a reload (a new upload on the Data page, a line edit) builds it again
     const pv = S.coPreview && S.coPreview.id === b.id ? S.coPreview : null;
-    if (pv && pv.json === draftJson) shown = pv.book;
+    if (pv && pv.json === draftJson && pv.bv === bv) shown = pv.book;
     else {
       stale = true;
       shown = (pv && pv.book) || book;
-      if (S.coPreviewBusy !== draftJson) {
-        S.coPreviewBusy = draftJson;
+      const busy = S.coPreviewBusy;
+      if (!(busy && busy.json === draftJson && busy.bv === bv)) {
+        const req = S.coPreviewBusy = { json: draftJson, bv };
         POST(`/budgets/${b.id}/companion/preview`, { companion: c }).then((r) => {
-          S.coPreview = { id: b.id, json: draftJson, book: r.companionBook };
-          if (S.coPreviewBusy === draftJson) S.coPreviewBusy = null;
+          S.coPreview = { id: b.id, json: draftJson, bv, book: r.companionBook };
+          if (S.coPreviewBusy === req) S.coPreviewBusy = null;
           if (S.edView === 'companion' && S.bv && S.bv.budget.id === b.id) render();
         }).catch((e) => { S.coPreviewBusy = null; toastMsg('Could not preview: ' + e.message); });
       }
@@ -9399,9 +9401,15 @@ function renderCompanion(main) {
       ${opt('drop', `T11 (leave Dec${decYr ? ` '${decYr.slice(2)}` : ''} out)`, `The T12 less its December, against the budget less its December: like for like on 11 months`, !HC.drop)}
       ${opt('budget', `T11 + Dec${decYr ? ` '${String(+decYr + 1).slice(2)}` : ''} budget`, HC.budget ? `${HC.budget.histLabel}, against the budget's 12 months` : `Needs ${code}'s budget with December ${decYr ? +decYr + 1 : ''} on the Data page`, !HC.budget)}
       ${opt('off', 'Hide', 'Hide the history columns')}</span>
+      ${cmp ? `<label title="A history row under each line: the same calendar month, a year back"><input type="checkbox" data-cohm ${S.coHistMonths ? 'checked' : ''}> month by month</label>` : ''}
       ${cmp ? `<span class="muted">${esc(cmp.histLabel)} · ${esc(cmp.budgetLabel.charAt(0).toLowerCase() + cmp.budgetLabel.slice(1))}${cmp.budgetSkip.length ? ` (${esc(lab[cmp.budgetSkip[0]] || 'December')} greyed out)` : ''}. Rows with no budget are in the history only.</span>` : ''}</div>`;
   };
   const cmpBy = cmp ? Object.fromEntries(cmp.rows.map((r) => [r.gl, r])) : {};
+  // month by month (Troy 2026-12-07: "I cant see any individual month like I asked for"): a history row under each line,
+  // budget month by budget month (the same calendar month a year back; drop: no December; budget: next December's budget)
+  if (S.coHistMonths == null) S.coHistMonths = localStorage.getItem('coHistMonths') !== '0';
+  const showM = !!(cmp && S.coHistMonths);
+  const hmonths = (x) => (x && x.histMonths ? x.histMonths : Array(12).fill(0)).map((v, i) => `<td class="n${cmp.histMonthLabels[i] && /bud/.test(cmp.histMonthLabels[i]) ? ' co-hbud' : ''}">${cmp.histMonthLabels[i] === '' || !x ? '' : money(v)}</td>`).join('');
   const hvar = (x) => x && x.pct != null && Math.abs(x.pct) >= 0.1 && Math.abs(x.diff) >= 1000 ? ' co-hvar' : '';
   const cmpCells = (x) => !cmp ? '' : !x ? `${cmp.budgetSkip.length ? '<td class="n co-hc"></td>' : ''}<td class="n co-hc"></td><td class="n"></td><td class="n"></td>`
     : `${cmp.budgetSkip.length ? `<td class="n co-hc">${money(x.budget)}</td>` : ''}<td class="n co-hc">${money(x.hist)}</td><td class="n${hvar(x)}">${Math.round(x.diff) > 0 ? '+' : ''}${money(Math.round(x.diff) || 0)}</td><td class="n${hvar(x)}">${x.pct == null ? '' : (x.pct > 0 ? '+' : '') + pctf(x.pct)}</td>`;
@@ -9413,17 +9421,19 @@ function renderCompanion(main) {
       if (!ls.length && !only.length) return '';
       const rows = [...ls.map((l) => ({ gl: l.gl_code, l })), ...only.map((r) => ({ gl: r.gl, l: null }))].sort((x, y) => +x.gl - +y.gl);
       return `<tr class="co-sec"><td colspan="${ncol}">${title}</td></tr>${rows.map(({ gl, l }) => l
-        ? `<tr><td>${gl}</td><td>${esc(glName(gl))}</td><td class="co-how">${esc(shown.labels[gl] || '')}${cmpBy[gl] && cmpBy[gl].folded ? `<span class="muted"> · compared with ${cmpBy[gl].folded.join(', ')} folded in, as on the Yardi export</span>` : ''}</td>${l.months.map(mcell).join('')}<td class="n b">${money(l.months.reduce((a, v) => a + v, 0))}</td>${cmpCells(cmpBy[gl])}</tr>`
-        : `<tr class="co-honly"><td>${gl}</td><td>${esc(glName(gl))}</td><td class="co-how">In the history only: not budgeted at ${code}</td>${Array(12).fill('<td></td>').join('')}<td class="n b">—</td>${cmpCells(cmpBy[gl])}</tr>`).join('')}
-        ${tot ? `<tr class="co-tot"><td></td><td colspan="2">${tot[0]}</td>${tot[1].map(mcell).join('')}<td class="n">${money(tot[1].reduce((a, v) => a + v, 0))}</td>${cmpCells(tot[2])}</tr>` : ''}`;
+        ? `<tr${showM ? ' class="co-brow"' : ''}><td>${gl}</td><td>${esc(glName(gl))}</td><td class="co-how">${esc(shown.labels[gl] || '')}${cmpBy[gl] && cmpBy[gl].folded ? `<span class="muted"> · compared with ${cmpBy[gl].folded.join(', ')} folded in, as on the Yardi export</span>` : ''}</td>${l.months.map(mcell).join('')}<td class="n b">${money(l.months.reduce((a, v) => a + v, 0))}</td>${cmpCells(cmpBy[gl])}</tr>${hrow(cmpBy[gl])}`
+        : `<tr class="co-honly"><td>${gl}</td><td>${esc(glName(gl))}</td><td class="co-how">In the history only: not budgeted at ${code}</td>${showM ? hmonths(cmpBy[gl]) : Array(12).fill('<td></td>').join('')}<td class="n b">—</td>${cmpCells(cmpBy[gl])}</tr>`).join('')}
+        ${tot ? `<tr class="co-tot${showM ? ' co-brow' : ''}"><td></td><td colspan="2">${tot[0]}</td>${tot[1].map(mcell).join('')}<td class="n">${money(tot[1].reduce((a, v) => a + v, 0))}</td>${cmpCells(tot[2])}</tr>${hrow(tot[2])}` : ''}`;
     };
     const B = shown.build, T = cmp && cmp.totals;
     const spM = Array(12).fill(0); L.filter((l) => +l.gl_code >= 7321 && +l.gl_code <= 7499).forEach((l) => l.months.forEach((v, i) => { spM[i] += v; }));
     const ncol = 16 + (cmp ? 3 + (cmp.budgetSkip.length ? 1 : 0) : 0);
+    function hrow(x) { return !showM ? '' : `<tr class="co-hrow"><td></td><td></td><td class="co-how">history</td>${hmonths(x)}<td class="n">${x ? money(x.hist) : ''}</td>${'<td></td>'.repeat(ncol - 16)}</tr>`; }
     const hhead = !cmp ? '' : `${cmp.budgetSkip.length ? '<th class="n co-hc" title="The budget less its December">Budget less Dec</th>' : ''}<th class="n co-hc" title="${esc(cmp.histLabel)}">${esc(cmp.histLabel.replace(/ \(.*\)$/, ''))}</th><th class="n" title="${esc(cmp.budgetLabel)} less the history">$ vs history</th><th class="n">% vs history</th>`;
     return `${histBar()}<table class="co-grid"><tr><th>GL</th><th>Name</th><th>How it is built</th>${lab.map((m, i) => `<th class="n${cmp && cmp.budgetSkip.includes(i) ? ' co-skip' : ''}">${esc(m)}</th>`).join('')}<th class="n">Total</th>${hhead}</tr>
+      ${showM ? `<tr class="co-hhead"><th></th><th></th><th class="co-how">history row: the month it is from</th>${cmp.histMonthLabels.map((m) => `<th class="n">${esc(m || '—')}</th>`).join('')}<th></th>${'<th></th>'.repeat(ncol - 16)}</tr>` : ''}
       ${blk('INCOME', 4994, 5189, ['Total income', B.income, T && T.income])}${blk('OPERATING EXPENSES', 6101, 7069, ['Total operating expenses', B.opex, T && T.opex])}
-      <tr class="co-tot co-noi"><td></td><td colspan="2">NOI (counted in TPND's return)</td>${B.noi.map(mcell).join('')}<td class="n">${money(B.noiTotal)}</td>${cmpCells(T && T.noi)}</tr>
+      <tr class="co-tot co-noi"><td></td><td colspan="2">NOI (counted in TPND's return)</td>${B.noi.map(mcell).join('')}<td class="n">${money(B.noiTotal)}</td>${cmpCells(T && T.noi)}</tr>${T ? hrow(T.noi) : ''}
       ${blk('SPECIAL PROJECTS (below the line)', 7321, 7499, cmp ? ['Total special projects', spM, T.sp] : null)}</table>`;
   };
   const checks = () => {
@@ -9588,6 +9598,7 @@ function renderCompanion(main) {
     r.months = coMonths(r, start);
     render();
   }));
+  { const m = holder.querySelector('[data-cohm]'); if (m) m.addEventListener('change', () => { S.coHistMonths = m.checked; localStorage.setItem('coHistMonths', m.checked ? '1' : '0'); render(); }); }
   holder.querySelectorAll('[data-cohist]').forEach((el) => el.addEventListener('click', () => { S.coHist = el.dataset.cohist; localStorage.setItem('coHistMode', S.coHist); render(); }));
   holder.querySelectorAll('[data-cldel]').forEach((el) => el.addEventListener('click', () => { const [key, i] = el.dataset.cldel.split(':'); c[key].splice(Number(i), 1); render(); }));
   holder.querySelector('#co-add').addEventListener('click', () => { c.lines.push({ gl: '', annual: 0, spread: 'flat', months: Array(12).fill(0), note: '' }); render(); });

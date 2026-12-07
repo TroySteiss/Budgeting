@@ -1580,7 +1580,6 @@ export async function loadBudget(id: number, opts: { extraActual?: StmtData | nu
   // THE COMPANION BOOK (TPNDC on TPND, Troy 2026-12-04): built from this budget's lines on every read, so it never goes stale;
   // its NOI is what cash on cash counts unless a figure is typed on the split
   const companion = coSplit ? await companionOf(budget.inputs, coSplit, lines, Number(budget.year)) : null;
-  if (companion) companion.hist = await companionHistOf(companion.code);
   const companionNoi: LoadedBudget['companionNoi'] = !coSplit ? null
     : typedCo ? { amount: typedCo, from: 'typed', to: coSplit.to }
     : companion ? { amount: companion.build.noiTotal, from: 'built', to: companion.code }
@@ -2452,7 +2451,9 @@ function solveFeeWithCompanion(lb: LoadedBudget, inputs: BudgetInputs, lines: Bu
   const fb = cfg && split && split.gls.includes('6112') ? feeBasisOf(lb, inputs, lines) : null;
   if (!cfg || !split || !fb) return { lines, iterations: 0, solved: false };
   const wages = lb.companion?.wages ?? null;
-  const r = solveCompanionFee(lines, (ls) => buildCompanion({ tpnd: ls, split, cfg, startMonth: Number(inputs.startMonth) || 1, wages }), (ls) => mgmtFeeOnIncome(ls, fb.rates, fb.before));
+  const t12 = lb.companion?.hist?.t12Stmt;
+  const ownT12 = t12 ? { cal: t12.cal, years: t12.years, period: t12.period } : null;
+  const r = solveCompanionFee(lines, (ls) => buildCompanion({ tpnd: ls, split, cfg, startMonth: Number(inputs.startMonth) || 1, wages, ownT12 }), (ls) => mgmtFeeOnIncome(ls, fb.rates, fb.before));
   return r;
 }
 
@@ -2479,8 +2480,11 @@ async function companionOf(inputs: any, split: AllocOutT, lines: BudgetLine[], y
   const code = String(cfg.code || split.to).toLowerCase();
   const wl = cfg.payroll?.mode === 'none' ? null : await rosterWagesFor(code, year).catch(() => null);
   const wages = wl?.monthly || null;
-  const build = buildCompanion({ tpnd: lines, split, cfg, startMonth: Number(inputs?.startMonth) || 1, wages });
-  return { cfg, build, wages, code };
+  // its own statements: the T12 builds the GLs in cfg.ownHistory (Troy 2026-12-07) and feeds the history comparison
+  const hist = await companionHistOf(code);
+  const ownT12 = hist.t12Stmt ? { cal: hist.t12Stmt.cal, years: hist.t12Stmt.years, period: hist.t12Stmt.period } : null;
+  const build = buildCompanion({ tpnd: lines, split, cfg, startMonth: Number(inputs?.startMonth) || 1, wages, ownT12 });
+  return { cfg, build, wages, code, hist };
 }
 type AllocOutT = NonNullable<ReturnType<typeof allocOutFor>>;
 
@@ -4695,7 +4699,6 @@ router.post('/budgets/:id/companion/preview', h(async (req, res) => {
   const inputs = { ...(lb.budget.inputs || {}), companion: { ...cfg, code: String(cfg.code || split.to).toLowerCase() } };
   const co = await companionOf(inputs, split, lb.lines, Number(lb.budget.year));
   if (!co) return res.status(400).json({ error: 'Could not build the companion book' });
-  co.hist = lb.companion?.hist || await companionHistOf(co.code);
   res.json({ companionBook: companionView({ ...lb, companion: co }) });
 }));
 
