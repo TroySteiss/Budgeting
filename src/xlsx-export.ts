@@ -294,7 +294,7 @@ export interface ReviewArgs {
   histMonths?: number;
 }
 /** What a property's "Budget Comps" sheet holds, for the portfolio panel and the Schedule. */
-interface CompsInfo { site: ReviewArgs; sheet: string; t12: SummaryCol | null; t4: SummaryCol | null; t4n: number; bud: SummaryCol; capital: number; units: number; cyBudgetNoi: number | null; cyBudgetMonths: number; cyBudgetLabel: string | null; cyRef: string | null; trendRefs: (string | null)[] }
+interface CompsInfo { site: ReviewArgs; sheet: string; t12: SummaryCol | null; t4: SummaryCol | null; t4n: number; refName: string; bud: SummaryCol; capital: number; units: number; cyBudgetNoi: number | null; cyBudgetMonths: number; cyBudgetLabel: string | null; cyRef: string | null; trendRefs: (string | null)[] }
 const compsByWorkbook = new WeakMap<ExcelJS.Workbook, CompsInfo[]>();
 
 /** Where a property's Payroll sheet keeps its rows (the portfolio's Payroll
@@ -366,8 +366,10 @@ export async function buildPortfolioWorkbook(sites: ReviewArgs[], portfolioLabel
     const sumOf = (cell: string) => comps.map((c) => `${q(c.sheet)}${cell}`).join('+');
     const first = comps.find((c) => c.t12) || comps[0];
     const t4ns = [...new Set(comps.map((c) => c.t4n))];
+    const rns = [...new Set(comps.map((c) => c.refName))];
     fillSummaryPanel(wsCompsP, {
       title: `${portfolioLabel} Portfolio`,
+      refName: rns.length > 1 ? 'T12 / UW' : rns[0],
       t4Name: t4ns.length > 1 ? 'T4 / T3' : `T${t4ns[0]}`,
       labels: ((lab) => (t4ns.length > 1 ? { ...lab, t4: lab.t4.replace(/\bT[34]\b/, 'T4 / T3') } : lab))(first.site.summaryLabels || { t12: 'T12', t4: `T${t4ns[0]} Ann.`, draft: 'Draft #1' }),
       capital: comps.reduce((a, c) => a + c.capital, 0), units: comps.reduce((a, c) => a + c.units, 0),
@@ -1359,10 +1361,16 @@ function addReviewSheets(wb: ExcelJS.Workbook, args: ReviewArgs, prefix: string)
     };
     const bud = summaryColumn(totalsOf, (g) => sum(monthsMap.get(g) || zero12()));
     const refCol = (key: string): SummaryCol | null => { const r = refs.find((x) => x.key === key); return r ? summaryColumn((c) => r.totals[c] || 0, (g) => r.byGl[g] || 0) : null; };
-    const t12 = refCol('actual');
+    const t12a = refCol('actual');
+    // a new acquisition on its plan: the UW for the year in the first column (routes.ts uwCompareRef), the T12's debt
+    const uwR = args.annual ? refs.find((x) => x.key === 'uw' && (x as any).cat) || null : null;
+    const uwc = uwR ? refCol('uw') : null;
+    const t12 = uwc ? { ...uwc, interest: t12a?.interest || 0, mtg1: t12a?.mtg1 || 0, mtg2: t12a?.mtg2 || 0,
+      cashFlow: r2(uwc.noi - (t12a?.interest || 0) + (t12a?.mtg1 || 0) + (t12a?.mtg2 || 0)) } : t12a;
+    const refName = uwc ? 'UW' : 'T12';
     let t4 = refCol('ann4');
     const t4n = refs.find((x) => x.key === 'ann4')?.nMonths === 3 ? 3 : 4;
-    if (t4 && t12) t4 = { ...t4, interest: t12.interest, cashFlow: r2(t4.noi - t12.interest + t4.mtg1 + t4.mtg2) };
+    if (t4 && t12a) t4 = { ...t4, interest: t12a.interest, cashFlow: r2(t4.noi - t12a.interest + t4.mtg1 + t4.mtg2) };
     const capital = Number(inputs.capital) || 0;
     // the T4-annualized inputs live on the Raw Data sheet (show the work); the panel reads them from there
     const RQ = `'${prefix}Raw Data'!`;
@@ -1371,6 +1379,13 @@ function addReviewSheets(wb: ExcelJS.Workbook, args: ReviewArgs, prefix: string)
     const t4Row: Record<string, number> = {};
     const T4KEYS: [string, string][] = [['rental', '5070 Total Rental Income'], ['other', '5190 Total Other Income'], ['fixedLess', '6170 Fixed Admin less RE taxes & mgmt fee'], ['tax', '6116 Real Estate Taxes'], ['fee', '6112 Management Fee'], ['admin', '6370 + 6399 Admin'], ['payroll', '6470 Payroll'], ['marketing', '6570 Marketing'], ['utilities', '6670 Utilities'], ['inHouse', '6770 In-House'], ['exterior', '6870 Exterior / CAM'], ['contract', '6970 Contract Services'], ['rehab', '7070 Rehab / Replace']];
     for (const [k, label] of T4KEYS) { t4Row[k] = rrw; rawRow([label, t4 ? (t4 as any)[k] : 0]); }
+    // the UW for the year by summary line, when it stands in for the T12 (column C reads these)
+    const uwRow: Record<string, number> = {};
+    if (uwc) {
+      rrw += 1;
+      rawRow(['Budget Comps sheet — UW column', `${uwR!.label} = ${uwR!.period}, by summary line; in place of the T12 (debt stays the T12's)`], true);
+      for (const [k, label] of T4KEYS) { uwRow[k] = rrw; rawRow([label, (uwc as any)[k] || 0]); }
+    }
     // Schedule inputs: the current-year budget NOI and the trailing-12 NOI windows on file (the Schedule sheet reads column B)
     const cyb = args.fyBudget || refs.find((x) => x.key === 'budget');
     // spec 1.4: a CY budget covering only the months owned is annualized: NOI × 12 ÷ its months with NOI
@@ -1411,6 +1426,8 @@ function addReviewSheets(wb: ExcelJS.Workbook, args: ReviewArgs, prefix: string)
     const refT = (key: string) => refs.find((x) => x.key === key) || null;
     const spT12 = r2(refT('actual')?.totals['7500'] || 0), spT4 = r2(refT('ann4')?.totals['7500'] || 0), spBud = r2(sum((() => { const acc = zero12(); for (const [g, m] of monthsMap) { const n = parseInt(g, 10); if (n >= 7321 && n <= 7499) m.forEach((v, i) => { acc[i] += v || 0; }); } return acc as Months; })()));
     const spT4Row = rrw; rawRow([`7500 Special Projects (${t4n} months annualized)`, spT4]);
+    const spUw = uwR ? r2(uwR.totals['7500'] || 0) : 0;
+    const spUwRow = uwR ? rrw : 0; if (uwR) rawRow([`7500 Special Projects (${uwR.label})`, spUw]);
     const coNoi = Number(args.companionNoi?.amount) || Number((inputs as any).allocOut?.cocNoi) || 0;
     const coLabel = `${String(args.companionNoi?.to || (inputs as any).allocOut?.to || 'companion').toUpperCase()} NOI (counted in Return)${args.companionNoi?.from === 't12' ? ' - T12' : ''}`;
     const noiR = rowOf.get('7280'), intR = rowOf.get('7315');
@@ -1426,12 +1443,13 @@ function addReviewSheets(wb: ExcelJS.Workbook, args: ReviewArgs, prefix: string)
     fillSummaryPanel(wsPanel, {
       title: args.propertyCode.toUpperCase() + (args.propertyName && args.propertyName.toUpperCase() !== args.propertyCode.toUpperCase() ? ` — ${args.propertyName}` : ''),
       basis: args.t12Basis || '',
-      labels: args.summaryLabels || { t12: 'T12', t4: `T${t4n} Ann.`, draft: 'Draft #1' }, t4Name: `T${t4n}`,
+      labels: args.summaryLabels || { t12: uwR ? uwR.label : 'T12', t4: `T${t4n} Ann.`, draft: 'Draft #1' }, t4Name: `T${t4n}`, refName,
       capital, units, t12, t4, bud,
       src: (col, key) => {
         // capital is typed once, on the Summary (the standard sheet's Capital Contributions); the panel reads it
         if (key === 'capital' && col === 'C' && std) return `+${SQ}C${STD_ROW.capital}`;
         if (key === 'capital' || key === 'units') return col === 'C' ? null : '+C' + PANEL_ROW[key];
+        if (col === 'C' && uwc && uwRow[key]) return `+${RQ}B${uwRow[key]}`;   // the UW for the year (debt: the T12's below)
         if (col === 'C') return t12 ? fromBudget(C.uw, key) : null;
         if (col === 'E') return fromBudget(C.annual, key);
         // D: four months annualized from the Raw Data block; interest follows the T12, as in the workbook
@@ -1441,7 +1459,7 @@ function addReviewSheets(wb: ExcelJS.Workbook, args: ReviewArgs, prefix: string)
       },
       extra: template ? {
         sp: {
-          C: { formula: spRow && t12 ? `+${BQ}T${spRow}` : null, value: spT12 },
+          C: uwR ? { formula: `+${RQ}B${spUwRow}`, value: spUw } : { formula: spRow && t12 ? `+${BQ}T${spRow}` : null, value: spT12 },
           D: { formula: `+${RQ}B${spT4Row}`, value: spT4 },
           E: { formula: spRow ? `+${BQ}R${spRow}` : null, value: spBud },
         },
@@ -1450,7 +1468,7 @@ function addReviewSheets(wb: ExcelJS.Workbook, args: ReviewArgs, prefix: string)
       } : undefined,
     });
     const list = compsByWorkbook.get(wb) || [];
-    list.push({ site: args, sheet: wsPanel.name, t12, t4, t4n, bud, capital, units, cyBudgetNoi: cyNoi, cyBudgetMonths: cyN, cyBudgetLabel: cyb ? cyb.label : null, cyRef, trendRefs });
+    list.push({ site: args, sheet: wsPanel.name, t12, t4, t4n, refName, bud, capital, units, cyBudgetNoi: cyNoi, cyBudgetMonths: cyN, cyBudgetLabel: cyb ? cyb.label : null, cyRef, trendRefs });
     compsByWorkbook.set(wb, list);
   }
   /* ================= Formulas sheet: the system's value of every line, row for row with the Budget sheet ================= */

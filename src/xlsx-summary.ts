@@ -38,6 +38,8 @@ export interface PanelSpec {
   /** how the T12 column was built (spec 1.5), printed under the title */
   basis?: string;
   labels: { t12: string; t4: string; draft: string };
+  /** what the first column is called in GR% Over / the notes: "UW" at a new acquisition on its plan, else "T12" */
+  refName?: string;
   /** what the T4 column is called in the notes: "T3" at a new acquisition, "T4 / T3" on a mixed portfolio */
   t4Name?: string;
   capital: number; units: number;
@@ -120,7 +122,7 @@ export function fillSummaryPanel(ws: ExcelJS.Worksheet, spec: PanelSpec): void {
 
   // GR% Over T12 header (F6:F7 merged)
   ws.mergeCells('F6:F7');
-  const fh = ws.getCell('F6'); fh.value = 'GR% Over T12'; fh.font = bold; fh.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
+  const fh = ws.getCell('F6'); fh.value = `GR% Over ${spec.refName || 'T12'}`; fh.font = bold; fh.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
   fh.border = { top: MED, right: MED, bottom: MED };
 
   // the data rows: T12 on light blue, T4 on light green, the draft plain
@@ -185,7 +187,7 @@ export function fillSummaryPanel(ws: ExcelJS.Worksheet, spec: PanelSpec): void {
   note(22, 'Total Expense Growth net of MGMT and RE Tax', 23, 'IF(C23<>0,((E23-(E13-C13+E14-C14))-C23)/C23,"")', E && C && C.expense ? ((E.expense - (E.tax - C.tax + E.fee - C.fee)) - C.expense) / C.expense : '', GREEN, PCT1, true);
   note(25, `Total NOI Growth over ${T4}`, 26, 'IF(D26<>0,(E26-D26)/D26,"")', E && D ? gr(E.noi, D.noi) : '', GREEN);
   note(31, `NOI Growth Excluding RE Tax (${T4})`, 32, 'IF((D26+(D13-E13))<>0,(E26-(D26+(D13-E13)))/(D26+(D13-E13)),"")', E && D && (D.noi + (D.tax - E.tax)) ? (E.noi - (D.noi + (D.tax - E.tax))) / (D.noi + (D.tax - E.tax)) : '', GREEN);
-  note(33, 'NOI Growth Excluding RE Tax & MGMT FEE (T12)', 34, 'IF(C26<>0,((E26+(E13-C13+E14-C14))-C26)/C26,"")', E && C && C.noi ? ((E.noi + (E.tax - C.tax + E.fee - C.fee)) - C.noi) / C.noi : '', BLUE, PCT2);
+  note(33, `NOI Growth Excluding RE Tax & MGMT FEE (${spec.refName || 'T12'})`, 34, 'IF(C26<>0,((E26+(E13-C13+E14-C14))-C26)/C26,"")', E && C && C.noi ? ((E.noi + (E.tax - C.tax + E.fee - C.fee)) - C.noi) / C.noi : '', BLUE, PCT2);
 
   /* ---- the extra block, in the panel's own style: the three-column outline, T12 blue / T4 green, GR% in F ---- */
   const X = spec.extra;

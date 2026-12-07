@@ -23,6 +23,13 @@ describe('budget summary email (Riley\'s template)', () => {
     expect(flat).toContain('$60K is tentatively budgeted in Special Projects.');
     expect(flat).toContain('concrete ($40K), roof repairs, building 3 ($20K)');
   });
+  it('a new acquisition on its plan reads against the UW for the year, not the T12 (Troy 2026-12-07); its T3 by name', () => {
+    const flat = JSON.stringify(budgetEmailItems({ ...base, refLab: 'UW 2027', t4Name: 'T3' }));
+    expect(flat).toContain('Overall return is 11% vs. 10% UW 2027 return and 8% Q3 2026 distribution.');
+    expect(flat).toContain('Rental income is growing 4.2% over UW 2027, 2.2% over T3.');
+    expect(flat).toContain("SPND's NOI is **growing 4.7% over UW 2027**");
+    expect(flat).not.toContain('T12');
+  });
   it('a fee rate unlike the T12 says why; the cash at year end stays a yellow placeholder', () => {
     const m = budgetEmail(base);
     expect(m.subject).toBe('South Pointe 2027 Budget Summary');

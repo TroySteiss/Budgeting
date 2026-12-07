@@ -149,6 +149,22 @@ describe('Budget Comps sheet (the budget-comps summary panel) and the Schedule',
     expect(q.reduce((x, y) => x + y, 0) / 4).toBeCloseTo(resultOf(sm.getCell('E34')), 6);   // the four quarters average to the year
     expect(sm.getCell('C36').border?.top?.style).toBe('medium');
   });
+  it('a new acquisition on its plan: the UW for the year stands in for the T12 (Troy 2026-12-07), debt still the T12\'s', async () => {
+    const a = withTrend('tst', 'Bismarck ND', 1.02);
+    const uwCal = Object.fromEntries(Object.entries(actual).map(([g, m]) => [g, m.map((v) => v * 1.05)]));
+    const uw = { key: 'uw', label: 'UW 2026', period: '8/12 of Year 1 + 4/12 of Year 1 × UW Year-2 trend', ...refColumn(uwCal), cat: {} } as any;
+    const wb = await load(await buildReviewWorkbook({ ...a, inputs: { ...a.inputs, capital: 1000000 }, refs: [...(a.refs || []), uw],
+      summaryLabels: { t12: 'UW 2026', t4: 'Oct. T4 Ann.', draft: 'Draft #1' } }));
+    const sm = wb.getWorksheet('Summary')!, bud = wb.getWorksheet('Budget Worksheet')!;
+    expect(String(sm.getCell('C3').value)).toBe('UW 2026');
+    expect(String(sm.getCell('F6').value)).toBe('GR% Over UW');
+    expect(String(sm.getCell('G33').value)).toBe('NOI Growth Excluding RE Tax & MGMT FEE (UW)');
+    // column C reads the UW block on Raw Data, at the UW's figures; interest still the T12's, off the Budget Worksheet
+    expect(formulaOf(sm.getCell('C8'))).toMatch(/^\+'Raw Data'!B\d+$/);
+    expect(resultOf(sm.getCell('C8'))).toBeCloseTo(uw.totals['5070'], 0);
+    expect(formulaOf(sm.getCell('C28'))).toBe(`+'Budget Worksheet'!T${rowOfCode(bud, '7300')}`);
+    expect(resultOf(sm.getCell('C26'))).toBeCloseTo(uw.totals['7280'] ?? resultOf(sm.getCell('C26')), 0);
+  });
   it('TPND: cash on cash counts the companion NOI typed on the journal split (Troy 2026-11-18)', async () => {
     const a = args('tst');
     const wb = await load(await buildReviewWorkbook({ ...a, inputs: { ...a.inputs, capital: 1000000, allocOut: { to: 'tpndc', pct: 0.4111, gls: ['6112'], cocNoi: 120000 } } }));

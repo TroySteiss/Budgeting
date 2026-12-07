@@ -14,6 +14,8 @@ export interface BudgetEmailInput {
   /** the T12 the values are built on when earlier than the one compared to (Values on, Troy 2026-12-03): "Oct." */
   valuesMon?: string | null;
   t12: SummaryCol | null; t4: SummaryCol | null; bud: SummaryCol;
+  /** the first column when it is the UW for the year, not the T12 (a new acquisition on its plan): "UW 2027" */
+  refLab?: string | null;
   /** what the T4 column is called: "T3" at a new acquisition (its closing month left out), else "T4" */
   t4Name?: string;
   /** the budget's cash-on-cash (as the KPI tile) and the T12's */
@@ -62,7 +64,8 @@ type Item = string | { text: string; sub: Item[] };
     nests; `[[...]]` marks a placeholder to fill in, `**...**` bold. Troy 2026-11-20: NOI moves up into the top section
     with the return, its growth over the T12 in bold; no accretion bullet. */
 export function budgetEmailItems(d: BudgetEmailInput): Item[][] {
-  const t12Lab = `${d.t12Mon} T12`.trim();
+  // a new acquisition on its plan is measured against the UW for the year (Troy 2026-12-07), in every "over the T12"
+  const t12Lab = d.refLab || `${d.t12Mon} T12`.trim();
   const { bud, t12, t4 } = d;
   const T4 = d.t4Name || 'T4';
   const vsBoth = (b: number, k: (c: SummaryCol) => number): string => {
@@ -74,7 +77,7 @@ export function budgetEmailItems(d: BudgetEmailInput): Item[][] {
 
   // overall return, then NOI (the top section)
   const t12Ret = t12 && d.capital ? t12.cashFlow / d.capital : null;
-  items.push(`Overall return is ${d.coc != null ? pctTxt(d.coc, 2) : '[[return]]'}${t12Ret != null ? ` vs. ${pctTxt(t12Ret, 2)} T12 actual return` : ''}${d.dist ? `${t12Ret != null ? ' and' : ' vs.'} ${pctTxt(d.dist.pct)} ${d.dist.label} distribution` : ''}.`);
+  items.push(`Overall return is ${d.coc != null ? pctTxt(d.coc, 2) : '[[return]]'}${t12Ret != null ? ` vs. ${pctTxt(t12Ret, 2)} ${d.refLab ? `${d.refLab} return` : 'T12 actual return'}` : ''}${d.dist ? `${t12Ret != null ? ' and' : ' vs.'} ${pctTxt(d.dist.pct)} ${d.dist.label} distribution` : ''}.`);
 
   // the RE-tax-and-fee-adjusted figures tie to the Summary's right-hand boxes (Troy 2026-11-30): the tax and fee CHANGE
   // comes out of the budget and the result is measured against the T12's own NOI / expense, not against a T12 with

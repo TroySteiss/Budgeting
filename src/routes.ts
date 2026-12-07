@@ -1714,8 +1714,27 @@ const feedsNoiGl = (gl: string): boolean => { const n = parseInt(gl, 10); return
 
 /** the months in the Summary's "T4" column: 3 at a new acquisition whose closing month is one of the last four, else 4 */
 const t4n_ = (lb: LoadedBudget): number => (lb.refs.find((x) => x.key === 'ann4')?.nMonths === 3 ? 3 : 4);
-/** The Summary panel's data for one budget: the T12 column, the 4-months-annualized column and
-    the budget itself, in the workbook's rows (shared/annual.ts summaryColumn). */
+/* UW IN PLACE OF THE T12 (Troy 2026-12-07: "CWND Summary Tab and email - Both are using T12, neither is using UW
+   comparison in place of that"; Riley's Bismarck 4 email: "exactly in line with a blended Y1/Y2 UW (8 months Y1 and 4
+   months Y2)"): a new acquisition whose year runs on its acquisition plan carries the UW for the calendar year (the
+   `uw` ref), and the Summary page already compares it to that (compareOf). Its Summary panel, email and workbook panel
+   then put that UW in the T12's column: header "UW 2027", GR% over UW. Debt (interest, principal) stays the T12's, as
+   in the T4 column: the UW plan carries no debt lines. */
+const uwCompareRef = (lb: LoadedBudget) => (lb.annual ? lb.refs.find((x) => x.key === 'uw' && (x as any).cat) || null : null);
+/** the Summary panel's column headers: typed, else the T12 window's ("Nov. 26 T12"), the UW's ("UW 2027") in its place */
+function summaryLabelsOf(lb: LoadedBudget) {
+  const typed = lb.budget.inputs?.summaryLabels;
+  const l = summaryLabels(lb.t12End?.month, lb.t12End?.year, typed, t4n_(lb));
+  const uw = uwCompareRef(lb);
+  return uw && !typed?.t12 ? { ...l, t12: uw.label } : l;
+}
+/** the line under the panel's title: how its first column was built */
+function summaryBasisText(lb: LoadedBudget): string {
+  const uw = uwCompareRef(lb);
+  return uw ? `${uw.label} = ${uw.period} (the acquisition plan, in place of the T12)` : t12BasisText(lb);
+}
+/** The Summary panel's data for one budget: the T12 column (the UW at a new acquisition), the 4-months-annualized
+    column and the budget itself, in the workbook's rows (shared/annual.ts summaryColumn). */
 function summaryOf(lb: LoadedBudget, lines: BudgetLine[]) {
   const monthsMap = new Map(lines.map((l) => [l.gl_code, l.months]));
   const totals = rollup(monthsMap);
@@ -1724,11 +1743,15 @@ function summaryOf(lb: LoadedBudget, lines: BudgetLine[]) {
     const r = lb.refs.find((x) => x.key === key);
     return r ? summaryColumn((c) => r.totals[c] || 0, (g) => r.byGl[g] || 0) : null;
   };
-  const t12 = colOf('actual');
+  const t12a = colOf('actual');
+  const uwR = uwCompareRef(lb), uwc = uwR ? colOf('uw') : null;
+  // the first column: the T12, or the UW for the year at a new acquisition, with the T12's debt
+  const t12 = uwc ? { ...uwc, interest: t12a?.interest || 0, mtg1: t12a?.mtg1 || 0, mtg2: t12a?.mtg2 || 0,
+    cashFlow: r2(uwc.noi - (t12a?.interest || 0) + (t12a?.mtg1 || 0) + (t12a?.mtg2 || 0)) } : t12a;
   let t4 = colOf('ann4');
   const t4n = t4n_(lb);
   // the workbook carries the T12's interest in the T4 column (interest is not annualized off four months)
-  if (t4 && t12) t4 = { ...t4, interest: t12.interest, cashFlow: r2(t4.noi - t12.interest + t4.mtg1 + t4.mtg2) };
+  if (t4 && t12a) t4 = { ...t4, interest: t12a.interest, cashFlow: r2(t4.noi - t12a.interest + t4.mtg1 + t4.mtg2) };
   // NOI vs the FY budget (the calendar year before this budget's: Troy 2026-11-19), not a budget over the T12 window
   const fyb = lb.fyBudget;
   const fyRc = fyb ? refColumn(fyb.cal) : null;
@@ -1739,10 +1762,10 @@ function summaryOf(lb: LoadedBudget, lines: BudgetLine[]) {
   const budRef = lb.refs.find((x) => x.key === 'budget') || null;
   const cy = fyRc ? summaryColumn((c) => fyRc.totals[c] || 0, (g) => fyRc.byGl[g] || 0) : colOf('budget');
   const spOf = (rf: { totals: Record<string, number> } | null | undefined) => (rf ? r2(rf.totals['7500'] || 0) : null);
-  const sp = { t12: spOf(lb.refs.find((x) => x.key === 'actual')), t4: spOf(lb.refs.find((x) => x.key === 'ann4')), bud: r2(sum(totals.get('7500') || zero12())), cy: fyRc ? spOf(fyRc) : spOf(budRef) };
+  const sp = { t12: spOf(uwR || lb.refs.find((x) => x.key === 'actual')), t4: spOf(lb.refs.find((x) => x.key === 'ann4')), bud: r2(sum(totals.get('7500') || zero12())), cy: fyRc ? spOf(fyRc) : spOf(budRef) };
   return {
     cy, cyLabel: fyb ? fyb.label : budRef ? budRef.label : null, sp,
-    labels: summaryLabels(lb.t12End?.month, lb.t12End?.year, lb.budget.inputs?.summaryLabels, t4n), t4n,
+    labels: summaryLabelsOf(lb), t4n, refName: uwR ? 'UW' : 'T12',
     capital: Number(lb.budget.inputs?.capital) || 0,
     units: Number(lb.budget.inputs?.units) || 0,
     t12, t4, bud,
@@ -1757,7 +1780,7 @@ function summaryOf(lb: LoadedBudget, lines: BudgetLine[]) {
     // the workbook Summary's own extras, so the online panel and the email picture draw the same sheet (Troy 2026-11-30:
     // "change the formatting of all of the budget sheets to look like this"): how the T12 was built, a companion's NOI
     // counted in the return, and the draft's return by quarter (the quarter's NOI − interest − principal, × 4 ÷ capital)
-    basis: t12BasisText(lb),
+    basis: summaryBasisText(lb),
     companion: (() => {
       const amt = Number(lb.companionNoi?.amount) || Number((lb.budget.inputs as any)?.allocOut?.cocNoi) || 0;
       if (!amt) return null;
@@ -4515,10 +4538,10 @@ export function reviewArgs(lb: LoadedBudget, prop: any, compName: string): Revie
       budget: lb.budgetCal, budgetLabel: lb.refs.find((r) => r.key === 'budget')?.label || 'CY budget',
     } : null,
     // the Budget Comps sheet: its column headers, the property's region, the T12 NOI windows on file
-    summaryLabels: summaryLabels(lb.t12End?.month, lb.t12End?.year, lb.budget.inputs?.summaryLabels, t4n_(lb)),
+    summaryLabels: summaryLabelsOf(lb),
     region: String(prop?.market || '').trim() || 'Other',
     noiTrend: lb.noiTrend.map((t) => ({ label: t.label, noi: t.noi })),
-    t12Basis: t12BasisText(lb),
+    t12Basis: summaryBasisText(lb),
     fyBudget: lb.fyBudget ? { label: lb.fyBudget.label, ...refColumn(lb.fyBudget.cal), nMonths: lb.fyBudget.nMonths, period: lb.fyBudget.period,
       sameAsRef: (lb.refs.find((r) => r.key === 'budget')?.period ?? null) === lb.fyBudget.period } : null,
     // the engine's own precedence (generateAnnualLines): typed on the budget, else the UAD leases, else the template's
@@ -4754,7 +4777,7 @@ const summaryEmailRoute = h(async (req, res) => {
   const mail = budgetEmail({
     propName: String(prop.name || lb.budget.property_code.toUpperCase()), propCode: lb.budget.property_code,
     city: String(prop.market || '').replace(/,?\s+[A-Z]{2}$/, '').trim(), year, units: s.units, capital,
-    t12Mon: mon, valuesMon: valuesOnOf(lb)?.mon ?? null, t12: s.t12, t4: s.t4, t4Name: `T${s.t4n}`, bud: s.bud, coc: k.coc,
+    t12Mon: mon, valuesMon: valuesOnOf(lb)?.mon ?? null, t12: s.t12, t4: s.t4, t4Name: `T${s.t4n}`, refLab: s.refName === 'UW' ? s.labels.t12 : null, bud: s.bud, coc: k.coc,
     fy: s.cyBudgetNoi != null ? { year: year - 1, noi: s.cyBudgetNoi } : null,
     dist: distQ,
     fee: { pct: Number(inputs.mgmtPct || feeD.pct || 0), byQuarter: Array.isArray(feeD.byQuarter) ? feeD.byQuarter : null, picked: Array.isArray(feeD.picked) ? feeD.picked : null, rates: Array.isArray(feeD.rates) ? feeD.rates.map(Number) : null },

@@ -9082,6 +9082,7 @@ function setSumOpt(k, on) { const o = sumOpts(); if (on) o[k] = true; else delet
 function summaryPanelHtml(title, s, opts = {}) {
   const C = s.t12, D = s.t4, E = s.bud; const o = opts.cols || {}; const CY = o.cy && s.cy ? s.cy : null;
   const T4 = `T${s.t4n || 4}`;   // a new acquisition's is a T3: its closing month left out
+  const RN = s.refName || 'T12'; // a new acquisition on its plan compares to the UW for the year (Troy 2026-12-07)
   const cap = s.capital || 0;
   const maint = (col) => (col ? col.inHouse + col.exterior + col.contract + col.rehab : null);
   const spOf = (col) => (col === C ? s.sp?.t12 : col === D ? s.sp?.t4 : col === E ? s.sp?.bud : col === CY ? s.sp?.cy : null);
@@ -9094,7 +9095,7 @@ function summaryPanelHtml(title, s, opts = {}) {
   // the optional columns, between the draft and GR% over T12
   const ext = [];
   if (CY) { ext.push({ k: 'cy', h: s.cyLabel || 'CY Budget', cls: 'xs-x xs-cy', cell: (k) => xsAcct(v(CY, k)) }); ext.push({ k: 'cygr', h: 'GR% over CY Bud.', cls: 'xs-x xs-pct xs-cy', gr: true, cell: (k) => xsPct(E ? xsGr(v(E, k), v(CY, k)) : null) }); }
-  if (o.delta) ext.push({ k: 'delta', h: 'Δ vs T12', cls: 'xs-x', gr: true, cell: (k) => xsAcct(E && C && v(E, k) != null && v(C, k) != null ? v(E, k) - v(C, k) : null) });
+  if (o.delta) ext.push({ k: 'delta', h: `Δ vs ${RN}`, cls: 'xs-x', gr: true, cell: (k) => xsAcct(E && C && v(E, k) != null && v(C, k) != null ? v(E, k) - v(C, k) : null) });
   if (o.pu) ext.push({ k: 'pu', h: 'Per unit', cls: 'xs-x xs-pct', gr: true, cell: (k) => (E && s.units && v(E, k) != null ? `${v(E, k) < 0 ? '-' : ''}$${Math.round(Math.abs(v(E, k)) / s.units).toLocaleString('en-US')}` : '') });
   if (o.t4gr) ext.push({ k: 't4gr', h: `GR% over ${T4}`, cls: 'xs-x xs-pct xs-green', gr: true, cell: (k) => xsPct(E && D ? xsGr(v(E, k), v(D, k)) : null) });
   const xh = ext.map((x) => `<td class="${x.cls} xs-h">${esc(x.h)}</td>`).join('');
@@ -9111,7 +9112,7 @@ function summaryPanelHtml(title, s, opts = {}) {
   note(22, 'Total Expense Growth net of MGMT and RE Tax', 23, E && C && C.expense ? ((E.expense - (E.tax - C.tax + E.fee - C.fee)) - C.expense) / C.expense : null, 'xs-green');
   note(25, `Total NOI Growth over ${T4}`, 26, E && D ? xsGr(E.noi, D.noi) : null, 'xs-green');
   note(31, `NOI Growth Excluding RE Tax (${T4})`, 32, E && D && (D.noi + (D.tax - E.tax)) ? (E.noi - (D.noi + (D.tax - E.tax))) / (D.noi + (D.tax - E.tax)) : null, 'xs-green');
-  note(33, 'NOI Growth Excluding RE Tax & MGMT FEE (T12)', 34, E && C && C.noi ? ((E.noi + (E.tax - C.tax + E.fee - C.fee)) - C.noi) / C.noi : null, 'xs-blue', 2);
+  note(33, `NOI Growth Excluding RE Tax & MGMT FEE (${RN})`, 34, E && C && C.noi ? ((E.noi + (E.tax - C.tax + E.fee - C.fee)) - C.noi) / C.noi : null, 'xs-blue', 2);
   const g = (r) => G[r] || '<td class="xs-g"></td>';
   // a data row: T12 on light blue, T4 on light green, the draft plain
   const fpct = (k, extra = '') => `<td class="xs-f xs-blue ${extra}">${xsPct(E && C ? xsGr(v(E, k), v(C, k)) : null)}</td>`;
@@ -9131,7 +9132,7 @@ function summaryPanelHtml(title, s, opts = {}) {
     <tr class="xs-hrow"><td class="xs-a"></td><td class="xs-b"></td>${hdr('t12', 'xs-c')}${hdr('t4', 'xs-d2 xs-left')}${hdr('draft', 'xs-e')}${xh}<td class="xs-f0"></td><td class="xs-g"></td></tr>
     <tr class="xs-blank"><td class="xs-a"></td><td class="xs-b"></td><td class="xs-c"></td><td class="xs-d2"></td><td class="xs-e"></td>${xe}<td class="xs-f0"></td><td class="xs-g"></td></tr>
     <tr><td class="xs-a"></td><td class="xs-b">Capital Contributed</td><td class="xs-c">${xsAcct(cap || null)}</td><td class="xs-d2">${xsAcct(cap || null)}</td><td class="xs-e">${xsAcct(cap || null)}</td>${xp(() => xsAcct(cap || null))}<td class="xs-f0"></td><td class="xs-g"></td></tr>
-    <tr><td class="xs-a"></td><td class="xs-b">Unit Count</td><td class="xs-c xs-r">${xsNum(s.units)}</td><td class="xs-d2 xs-r">${xsNum(s.units)}</td><td class="xs-e xs-r">${xsNum(s.units)}</td>${xp(() => xsNum(s.units))}<td class="xs-f xs-fhead" rowspan="2">GR% Over T12</td><td class="xs-g"></td></tr>
+    <tr><td class="xs-a"></td><td class="xs-b">Unit Count</td><td class="xs-c xs-r">${xsNum(s.units)}</td><td class="xs-d2 xs-r">${xsNum(s.units)}</td><td class="xs-e xs-r">${xsNum(s.units)}</td>${xp(() => xsNum(s.units))}<td class="xs-f xs-fhead" rowspan="2">GR% Over ${esc(RN)}</td><td class="xs-g"></td></tr>
     <tr class="xs-blank"><td class="xs-a"></td><td class="xs-b"></td><td class="xs-c"></td><td class="xs-d2"></td><td class="xs-e"></td>${xe}${g(7)}</tr>
     ${line(8, '5070', 'Total Rental Income', 'rental', { f: 'xs-ftop' })}
     ${line(9, '5190', 'Total Other Income', 'other', { dbl: true, f: 'xs-fbot' })}
@@ -9228,7 +9229,7 @@ function summaryPanelPng(title, s) {
     if (o.dbl) ['c', 'd', 'e'].forEach((c) => { line(X[c], yOf(r) + RH - 1, X[c] + WD[c], yOf(r) + RH - 1, 1); line(X[c], yOf(r) + RH + 2, X[c] + WD[c], yOf(r) + RH + 2, 1); });
     if (!o.debt) { fill('f', r, BLUE); text(pct(E && C ? gr(E[k], C[k]) : null), X.f + WD.f / 2, r, { align: 'center' }); box(X.f, yOf(r), WD.f, RH, o.plain ? 2 : 1); }
   }
-  text('GR% Over', X.f + WD.f / 2, 6, { bold: true, align: 'center' }); text('T12', X.f + WD.f / 2, 7, { bold: true, align: 'center' }); box(X.f, yOf(6), WD.f, RH * 2, 2);
+  text('GR% Over', X.f + WD.f / 2, 6, { bold: true, align: 'center' }); text(s.refName || 'T12', X.f + WD.f / 2, 7, { bold: true, align: 'center' }); box(X.f, yOf(6), WD.f, RH * 2, 2);
   // the return row (a companion's NOI counts in it, as the workbook)
   text(co ? `Return (incl. ${co.short} NOI)` : 'Return', X.b, 34, { bold: true });
   [['c', C], ['d', D], ['e', E]].forEach(([c, col]) => text(pct(col && cap ? (col.cashFlow + coAmt) / cap : null, 2), X[c] + WD[c] - 8, 34, { bold: true, align: 'right' }));
@@ -9270,7 +9271,7 @@ function summaryPanelPng(title, s) {
   }
   if (E && C) {
     note(22, 'Total Expense Growth net of MGMT and RE Tax', C.expense ? ((E.expense - (E.tax - C.tax + E.fee - C.fee)) - C.expense) / C.expense : null, GREEN);
-    note(33, 'NOI Growth Excluding RE Tax & MGMT FEE (T12)', C.noi ? ((E.noi + (E.tax - C.tax + E.fee - C.fee)) - C.noi) / C.noi : null, BLUE, 2);
+    note(33, `NOI Growth Excluding RE Tax & MGMT FEE (${s.refName || 'T12'})`, C.noi ? ((E.noi + (E.tax - C.tax + E.fee - C.fee)) - C.noi) / C.noi : null, BLUE, 2);
   }
   return { png: cv.toDataURL('image/png'), width: W };
 }
