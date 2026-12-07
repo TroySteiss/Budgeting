@@ -1896,6 +1896,16 @@ describe('guidanceCheck', () => {
     expect(r.items[0].key).toBe('noi');                          // NOI first, the most important
     expect(r.items.filter((i) => i.must).map((i) => i.key)).toEqual(expect.arrayContaining(['noi', 'income', 'expense', 'spread', 'march']));
   });
+  it("names the guidance T12's own month (Troy 2026-12-07: the criteria stay on the October T12 after a Nov upload)", () => {
+    expect(normalizeGuidance({}).t12Month).toBe(10);
+    const oct = guidanceCheck({ lines, coaList, t12: actual, lastMonth: 10, units: 10, capital: 0 })!;
+    expect(oct.items.find((i) => i.key === 'income')!.label).toBe('Total income vs October T12');
+    expect(oct.items.find((i) => i.key === 'march')!.label).toBe('March rental income vs Oct actual');
+    // a guidance set on another month's T12 says so
+    const sep = guidanceCheck({ lines, coaList, t12: actual, lastMonth: 9, units: 10, capital: 0 })!;
+    expect(sep.items.find((i) => i.key === 'noi')!.label).toBe('NOI vs September T12');
+    expect(sep.items.find((i) => i.key === 'march')!.label).toBe('March rental income vs Sep actual');
+  });
   it('flags NOI below the current budget as bad, and an expense spread over 50 bps', () => {
     const cy = Object.fromEntries(Object.entries(actual).map(([g, m]) => [g, (Number(g) < 6000 ? m.map((v) => v * 1.5) : m) as Months]));
     const r = guidanceCheck({ lines, coaList, t12: actual, cyBudget: cy, lastMonth: 10, units: 10, capital: 0 })!;

@@ -1852,10 +1852,14 @@ export interface BudgetGuidance {
   payrollMax: number;
   spPctCapital: number;                         // SP as a share of capital, a starting point
   tolerance: number;                            // how close a TIE lands on its number (colours use floors / ceilings)
+  /** THE GUIDANCE'S OWN T12 (Troy 2026-12-07: a Nov T12 upload had the March check reading Nov, "But the criteria is
+      still based on Oct T12 ... Need to be able to see if we are hitting the criteria based on Oct T12"): the scorecard
+      reads the T12 through this month of the year before the budget (10 = October), whatever newer T12 is on file. */
+  t12Month: number;
 }
 export const DEFAULT_GUIDANCE: BudgetGuidance = {
   incomePct: 0.03, expensePct: 0.03, spreadMax: 0.005, noiPct: 0.025, noiVsCyBudget: true, marchVsLastPct: 0.015,
-  insurancePerUnit: 275, reTaxPct: 0.03, payrollPct: 0.035, expenseMax: 0.035, payrollMax: 0.04, spPctCapital: 0.02, tolerance: 0.0025,
+  insurancePerUnit: 275, reTaxPct: 0.03, payrollPct: 0.035, expenseMax: 0.035, payrollMax: 0.04, spPctCapital: 0.02, tolerance: 0.0025, t12Month: 10,
 };
 /** A site's own UW insurance $/unit counts only when it is ELEVATED (a flood zone, a lender-required policy): more than
     `ELEVATED_INSURANCE_FACTOR` over the guidance rate. Troy 2026-11-12: CWND / RRND ($360) keep theirs; "For new sites
@@ -1896,8 +1900,9 @@ export interface GuideResult {
 const g2 = (a: number, b: number | null | undefined): number | null => (b ? (a - b) / Math.abs(b) : null);
 const pctTxt = (v: number | null, d = 1): string => { if (v == null) return '—'; const t = (v * 100).toFixed(d); return Number(t) === 0 ? `${(0).toFixed(d)}%` : `${v > 0 ? '+' : ''}${t}%`; };
 const rng = (a: number, b: number): string => `${(a * 100).toFixed(a * 1000 % 10 ? 2 : 1)}–${(b * 100).toFixed(b * 1000 % 10 ? 2 : 1)}%`;
-/** Budget lines (budget-month order) against the October T12 (calendar), the current-year budget
-    (calendar), and the guidance ranges. Pure. */
+/** Budget lines (budget-month order) against the guidance's T12 (calendar; October by default, `t12Month`), the
+    current-year budget (calendar), and the guidance ranges. Pure. */
+const MON_LONG = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 export function guidanceCheck(a: {
   lines: BudgetLine[]; coaList: CoaAccount[]; t12: Record<string, Months> | null | undefined; cyBudget?: Record<string, Months> | null;
   lastMonth: number; startMonth?: number; units: number; capital: number; guidance?: Partial<BudgetGuidance> | null;
@@ -1930,15 +1935,15 @@ export function guidanceCheck(a: {
   const inR = (v: number | null, lo: number, hi: number): GuideStatus => (v == null ? 'info' : v >= lo - 1e-9 && v <= hi + 1e-9 ? 'ok' : 'check');
 
   // NOI first: the most important of all
-  add('noi', 'NOI vs October T12', pctTxt(noi), `${pctTxt(G.noiPct)} or better`, noi == null ? 'info' : noi < 0 ? 'bad' : noi >= G.noiPct - 1e-9 ? 'ok' : 'check', true);
+  add('noi', `NOI vs ${MON_LONG[a.lastMonth - 1] || 'October'} T12`, pctTxt(noi), `${pctTxt(G.noiPct)} or better`, noi == null ? 'info' : noi < 0 ? 'bad' : noi >= G.noiPct - 1e-9 ? 'ok' : 'check', true);
   if (G.noiVsCyBudget && cyNoi) add('noicy', `NOI vs current (2026) budget${cyMonths && cyMonths < 12 ? ` (annualized, ${cyMonths} mo)` : ''}`, pctTxt(noiVsCy), 'not lower', noiVsCy != null && noiVsCy < -1e-9 ? 'bad' : 'ok', true);
-  add('income', 'Total income vs October T12', pctTxt(income), `${pctTxt(G.incomePct)} or better`, atLeast(income, G.incomePct), true);
-  add('expense', 'Total expenses vs October T12', pctTxt(expense), `${pctTxt(expenseCeil(G))} or less`, atMost(expense, expenseCeil(G)), true);
+  add('income', `Total income vs ${MON_LONG[a.lastMonth - 1] || 'October'} T12`, pctTxt(income), `${pctTxt(G.incomePct)} or better`, atLeast(income, G.incomePct), true);
+  add('expense', `Total expenses vs ${MON_LONG[a.lastMonth - 1] || 'October'} T12`, pctTxt(expense), `${pctTxt(expenseCeil(G))} or less`, atMost(expense, expenseCeil(G)), true);
   if (income != null && expense != null) {
     const spread = expense - income;
     add('spread', 'Expense growth over income growth', `${spread > 0 ? '+' : ''}${(spread * 10000).toFixed(0)} bps`, `at most +${Math.round(G.spreadMax * 10000)} bps`, spread > G.spreadMax + 1e-9 ? 'check' : 'ok', true);
   }
-  add('rental', 'Rental income vs October T12', pctTxt(rental), 'Q1 aggressive; no hockey stick', 'info', true);
+  add('rental', `Rental income vs ${MON_LONG[a.lastMonth - 1] || 'October'} T12`, pctTxt(rental), 'Q1 aggressive; no hockey stick', 'info', true);
   // March rental income vs the last actual month's (October)
   const lastRental = (ref.get('5070') || zero12())[a.lastMonth - 1] || 0;
   const iMar = (3 - start + 12) % 12;

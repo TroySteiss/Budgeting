@@ -133,7 +133,7 @@ router.get('/state', h(async (_req, res) => {
       // the guidance scorecard always reads the October T12 and the current budget, whatever the tie reference
       const py = stmtById.get(b.py_stmt_id);
       const own = actualsByProp.get(b.property_code) || [];
-      const t12g = py ? trailing12([py, ...own.filter((r) => r.id !== b.py_stmt_id).map((r) => r.data)]) : null;
+      const t12g = py ? trailing12([py, ...own.filter((r) => r.id !== b.py_stmt_id).map((r) => r.data)], { through: guideT12Key(Number(b.year), stateGuidance) }) : null;
       const fyStmts = budStmtsByProp.get(b.property_code) || [];
       const linkedB = fyStmts.find((r) => r.id === b.cy_budget_stmt_id);
       const fyRow = linkedB && isFyBudgetStmt(linkedB.data, linkedB.period, Number(b.year) - 1) ? linkedB : fyStmts.find((r) => isFyBudgetStmt(r.data, r.period, Number(b.year) - 1));
@@ -496,6 +496,11 @@ router.post('/review-apply/apply', h(async (req, res) => {
 }));
 
 /* ---- budget guidance ranges (per region; exec team 2027 guidance by default) ---- */
+/** The month key (year × 12 + month − 1) of the T12 end the guidance reads: guidance.t12Month of the year before the budget. */
+function guideT12Key(year: number, g: BudgetGuidance): number {
+  const m = Math.min(12, Math.max(1, Math.round(Number(g.t12Month) || 10)));
+  return (year - 1) * 12 + (m - 1);
+}
 async function loadGuidance(): Promise<BudgetGuidance> {
   try {
     const v = (await query('select guidance from app_meta where id=1')).rows[0]?.guidance;
@@ -995,6 +1000,8 @@ interface LoadedBudget {
   payrollTpl: { id: number; label: string; period: string; total: number; cal: Record<string, Months> } | null;
   /** the region's budget guidance ranges (app_meta.guidance over DEFAULT_GUIDANCE) */
   guidance: BudgetGuidance;
+  /** the T12 the guidance scorecard reads, when the T12 shown runs past it (guidance.t12Month of the year before); null = the T12 shown */
+  guideT12?: { cal: Record<string, Months>; lastMonth: number; lastYear: number; period: string } | null;
 }
 
 /** A new acquisition's annual budget runs its whole year off the acquisition (Year-1) plan: on unless the
@@ -1556,6 +1563,16 @@ export async function loadBudget(id: number, opts: { extraActual?: StmtData | nu
     if (stmtActual?.rows?.length || actualCal) sellerRows = ownT12Rows(stmtActual, actualCal, (gl) => coaMap.get(gl) || null);
   }
   const guidance = await loadGuidance();
+  // THE GUIDANCE'S OWN T12 (Troy 2026-12-07): the scorecard stays on the T12 the criteria were set on (October of the
+  // year before, guidance.t12Month) after a newer T12 is uploaded; everything else reads the T12 shown
+  let guideT12: LoadedBudget['guideT12'] = null;
+  if (annual && stmtActual && t12End?.year) {
+    const gk = guideT12Key(Number(budget.year), guidance);
+    if (gk < t12End.year * 12 + t12End.month - 1) {
+      const w = await composeT12(budget.property_code, budget.py_stmt_id, stmtActual, budget.inputs?.startupExclude, 0, gk, XA);
+      if (w && w.lastYear) guideT12 = { cal: w.cal, lastMonth: w.lastMonth, lastYear: w.lastYear, period: w.period };
+    }
+  }
   // TPND COC (Troy 2026-11-18/19): the companion's NOI counted in cash on cash — typed on the journal split, else the
   // companion's own newest trailing-12 statement (TPNDC); none = the KPI tile says the commercial side is missing
   const coSplit = annual ? allocOutFor(budget.inputs, budget.property_code) : null;
@@ -1568,7 +1585,7 @@ export async function loadBudget(id: number, opts: { extraActual?: StmtData | nu
     : typedCo ? { amount: typedCo, from: 'typed', to: coSplit.to }
     : companion ? { amount: companion.build.noiTotal, from: 'built', to: companion.code }
     : await companionT12Noi(coSplit.to);
-  return { budget, lines, coa, coaMap, uw, comps, catShapes, payrollWages, leases, companionNoi, companion, rollAsOf, rollMarket, sellerUtil, charges, sellerRows, defaultRules, timingDefaults, savePoints, payrollTpl, rosterLink, acquisition, y1Plan, uwBasisLatest, burdenSrc, burdenGlSrc, shapeGlSrc, guidance, refKey,
+  return { budget, lines, coa, coaMap, uw, comps, catShapes, payrollWages, leases, companionNoi, companion, rollAsOf, rollMarket, sellerUtil, charges, sellerRows, defaultRules, timingDefaults, savePoints, payrollTpl, rosterLink, acquisition, y1Plan, uwBasisLatest, burdenSrc, burdenGlSrc, shapeGlSrc, guidance, guideT12, refKey,
            annual, stmtActual, stmtBudget, template, actualCal, budgetCal, budgetRefCal, fyBudget, lastMonth, t12Missing, t12Dead, t12Live, t12Startup, t12Early, noiTrend, t12End, t12Basis, ref, refLabel, refs, priorT12, calc };
 }
 
@@ -1638,7 +1655,7 @@ function uwReturnsOf(u: any): any {
 function budgetGuide(lb: LoadedBudget, lines: BudgetLine[]) {
   if (!lb.annual) return null;
   if (acqPlanOn(lb.budget.inputs, lb.y1Plan)) return uwGuide(lb, lines);
-  return guidanceCheck({ lines, coaList: lb.coa, t12: lb.actualCal, cyBudget: lb.fyBudget?.rawCal ?? lb.budgetCal, lastMonth: lb.lastMonth || 10,
+  return guidanceCheck({ lines, coaList: lb.coa, t12: lb.guideT12?.cal ?? lb.actualCal, cyBudget: lb.fyBudget?.rawCal ?? lb.budgetCal, lastMonth: lb.guideT12?.lastMonth ?? (lb.lastMonth || 10),
     startMonth: Number(lb.budget.inputs?.startMonth) || 1, units: Number(lb.budget.inputs?.units) || 0, capital: Number(lb.budget.inputs?.capital) || 0, guidance: lb.guidance, insurancePerUnit: uwInsuranceRate(lb) });
 }
 function uwGuide(lb: LoadedBudget, lines: BudgetLine[]) {
@@ -1859,7 +1876,7 @@ function compareOf(lb: LoadedBudget, lines: BudgetLine[]) {
     if (ng[0] || ng[11]) { cat.rent = { ref: r2(ng[0]), bud: r2(ng[11]) }; cat.rentMkt = { ref: r2(mk[0]), bud: r2(mk[11]) }; }
   }
   const k = kpis(new Map(lines.map((l) => [l.gl_code, l.months])), Number(lb.budget.inputs?.capital) || 0, lb.companionNoi?.amount || 0);
-  const gr = uwOn && lb.y1Plan ? uwGuide(lb, lines) : lb.annual && lb.actualCal ? guidanceCheck({ lines, coaList: lb.coa, t12: lb.actualCal, cyBudget: lb.fyBudget?.rawCal ?? lb.budgetCal, lastMonth: lb.lastMonth || 10,
+  const gr = uwOn && lb.y1Plan ? uwGuide(lb, lines) : lb.annual && lb.actualCal ? guidanceCheck({ lines, coaList: lb.coa, t12: lb.guideT12?.cal ?? lb.actualCal, cyBudget: lb.fyBudget?.rawCal ?? lb.budgetCal, lastMonth: lb.guideT12?.lastMonth ?? (lb.lastMonth || 10),
     startMonth: Number(lb.budget.inputs?.startMonth) || 1, units, capital: Number(lb.budget.inputs?.capital) || 0, guidance: lb.guidance, insurancePerUnit: uwInsuranceRate(lb) }) : null;
   const ovF = lb.lines.filter((l: any) => l.override && l.driver?.method && !['manual', 'setTotal', 'zero'].includes(l.driver.method)).length;
   return {

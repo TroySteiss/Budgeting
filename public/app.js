@@ -8298,6 +8298,7 @@ const GUIDANCE_FIELDS = [
   ['expenseMax', 'Expense growth, at most (green at or under)', true], ['payrollMax', 'Payroll growth, at most (green at or under)', true],
   ['spPctCapital', 'SP as a share of capital', true],
   ['tolerance', 'A tie lands within ±', true],
+  ['t12Month', 'Scored on the T12 through month (10 = Oct, the year before)', false],
 ];
 function guidanceSettingsHtml(st) {
   const g = st.guidance || {};
