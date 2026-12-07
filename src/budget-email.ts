@@ -111,7 +111,7 @@ export function budgetEmailItems(d: BudgetEmailInput): Item[][] {
       // each quarter's tier starts the month after it ends (Troy 2026-11-30), so Q4's return does not move this year
       ? `, with the fee following the projected returns, each tier starting the month after its quarter (${(d.fee.byQuarter || []).slice(0, 3).map((x, i) => (x && x.pct != null ? `Q${i + 1} ${pctTxt(x.pct)}` : `Q${i + 1} ${pctTxt(d.fee.pct)}`)).join(', ')})`
       : t12Rate != null && Math.abs(d.fee.pct - t12Rate) >= 0.0025 ? `, due to going to a ${pctTxt(d.fee.pct)} management fee for all of ${d.year}` : '';
-    ex.push(`The management fee is ${gFee == null ? `budgeted at ${pctTxt(d.fee.pct)} of income` : `${moves(gFee, 'increasing', 'decreasing')} YoY`}${why}.`);
+    ex.push(`The management fee is ${gFee == null ? `budgeted at ${pctTxt(d.fee.pct)} of income` : `${moves(gFee, 'increasing', 'decreasing')} ${d.refLab ? `over ${t12Lab}` : 'YoY'}`}${why}.`);
   }
   if (bud.tax) ex.push(`Taxes are ${moves(t12 ? growth(bud.tax, t12.tax) : null, 'increasing', 'decreasing')} over ${t12Lab}${d.taxBasis ? ` (${d.taxBasis})` : ''}.`);
   if (bud.payroll) ex.push(`Payroll is ${moves(t12 ? growth(bud.payroll, t12.payroll) : null)}${d.units ? `, budgeted around ${kTxt(bud.payroll / d.units)}/door` : ''}.`);

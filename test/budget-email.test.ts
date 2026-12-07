@@ -29,6 +29,7 @@ describe('budget summary email (Riley\'s template)', () => {
     expect(flat).toContain('Rental income is growing 4.2% over UW 2027, 2.2% over T3.');
     expect(flat).toContain("SPND's NOI is **growing 4.7% over UW 2027**");
     expect(flat).not.toContain('T12');
+    expect(flat).not.toContain('YoY');
   });
   it('a fee rate unlike the T12 says why; the cash at year end stays a yellow placeholder', () => {
     const m = budgetEmail(base);
