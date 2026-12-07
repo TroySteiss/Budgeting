@@ -570,3 +570,111 @@ export function companionSpReview(a: {
     camDefault, minimums: cfg.spMinimums === 'own' ? 'own' : 'plaza',
   };
 }
+
+/* THE HISTORY COMPARISON (Troy 2026-12-07: "I would like to be able to compare this budget draft to historical before
+   generating. Ideally, add an exclusion toggle for the December, which would move any totals to T11. If it works better,
+   we could use Dec '26 Budget instead as well."). The companion's own statement grid gets the T12 beside each line, with
+   three December choices:
+     keep   — the T12 as posted, against the budget's 12 months;
+     drop   — the T11 (the T12 less its December), against the budget's 11 months less its December (like for like);
+     budget — the T11 plus the companion's budget for the December after the T12's, against the budget's 12 months.
+   Display only: nothing here changes a line. Pure; the route layer passes the statements as calendar months by GL. */
+export type HistDecMode = 'keep' | 'drop' | 'budget';
+/** A statement on file as calendar series (Jan..Dec) by GL, and the year each calendar month's column is from. */
+export interface HistStmt { label: string; period: string; cal: Record<string, Months>; years: (number | null)[] }
+export interface HistCompareCell { budget: number; hist: number; diff: number; pct: number | null }
+export interface HistCompareRow extends HistCompareCell { gl: string; inBudget: boolean; inHist: boolean; folded?: string[] }
+export interface HistCompare {
+  mode: HistDecMode;
+  /** what the history column is (e.g. "T11 Jan–Nov 2026") and what the budget figure it is set against is */
+  histLabel: string; budgetLabel: string;
+  /** budget-month indexes left out of the budget figure (drop: the budget's December) */
+  budgetSkip: number[];
+  rows: HistCompareRow[];
+  totals: { income: HistCompareCell; opex: HistCompareCell; noi: HistCompareCell; sp: HistCompareCell };
+}
+const MON3 = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+/** The GLs a comparison carries: income, operating expense and special projects, detail lines only (no subtotals). */
+const HIST_TOTAL_CODES = new Set([...rollup(new Map()).keys()]);
+const histGlShown = (gl: string): boolean => !HIST_TOTAL_CODES.has(gl) && (inR(gl, 4994, 5189) || inR(gl, 6101, 7069) || inR(gl, 7321, 7499));
+const cell = (budget: number, hist: number): HistCompareCell => {
+  const b = r2(budget), h = r2(hist), diff = r2(b - h);
+  return { budget: b, hist: h, diff, pct: Math.abs(h) >= 0.5 ? r2((diff / Math.abs(h)) * 10000) / 10000 : null };
+};
+/** null when the mode cannot be built (budget: no companion budget on file with the December after the T12's). */
+export function companionHistCompare(a: {
+  lines: BudgetLine[]; startMonth: number; t12: HistStmt; bud?: HistStmt | null; mode: HistDecMode;
+  /** GLs compared under another (the Yardi export's fold, 5160 → 5161), on both sides */
+  fold?: Record<string, string>;
+}): HistCompare | null {
+  const { t12, mode } = a;
+  const decYear = t12.years[11];
+  if (mode === 'budget') {
+    if (!a.bud) return null;
+    const by = a.bud.years[11];
+    if (decYear != null && by != null && by !== decYear + 1) return null;
+    if (!Object.values(a.bud.cal).some((m) => Math.abs(m[11]) >= 0.005)) return null;
+  }
+  // the budget's December (its budget-month index) is left out only in drop
+  const decIdx = (11 - ((Number(a.startMonth) || 1) - 1) + 12) % 12;
+  const budgetSkip = mode === 'drop' ? [decIdx] : [];
+  const budMap = new Map<string, Months>(), histMap = new Map<string, Months>();
+  const fold = a.fold || {}, folded = new Map<string, Set<string>>();
+  const add = (map: Map<string, Months>, gl: string, m: Months) => {
+    const to = fold[gl] || gl;
+    if (to !== gl && m.some((v) => Math.abs(v) >= 0.005)) { if (!folded.has(to)) folded.set(to, new Set()); folded.get(to)!.add(gl); }
+    const cur = map.get(to);
+    map.set(to, cur ? cur.map((v, i) => r2(v + m[i])) as Months : m);
+  };
+  for (const l of a.lines) if (histGlShown(l.gl_code)) add(budMap, l.gl_code, l.months.map((v, i) => (budgetSkip.includes(i) ? 0 : v)) as Months);
+  const histGls = new Set(Object.keys(t12.cal));
+  if (mode === 'budget') for (const [gl, m] of Object.entries(a.bud!.cal)) if (Math.abs(m[11]) >= 0.005) histGls.add(gl);
+  for (const gl of histGls) {
+    if (!histGlShown(gl)) continue;
+    const h = (t12.cal[gl] || zero12()).slice() as Months;
+    if (mode !== 'keep') h[11] = mode === 'budget' ? r2(a.bud?.cal[gl]?.[11] ?? 0) : 0;
+    add(histMap, gl, h);
+  }
+  const gls = [...new Set([...budMap.keys(), ...histMap.keys()])].sort((x, y) => +x - +y);
+  const rows: HistCompareRow[] = gls.map((gl) => ({
+    gl, inBudget: budMap.has(gl), inHist: histMap.has(gl), ...(folded.has(gl) ? { folded: [...folded.get(gl)!].sort() } : {}),
+    ...cell(sum(budMap.get(gl) || zero12()), sum(histMap.get(gl) || zero12())),
+  })).filter((r) => Math.abs(r.budget) >= 0.005 || Math.abs(r.hist) >= 0.005);
+  const rb = rollup(budMap), rh = rollup(histMap);
+  const T = (m: Map<string, Months>, c: string) => sum(m.get(c) || zero12());
+  const yy = (y: number | null | undefined) => (y != null ? ` ${y}` : '');
+  // the T12's first and last calendar month by year (its columns run e.g. Dec 2025 – Nov 2026)
+  const order = t12.years.map((y, c) => ({ c, k: (y ?? 0) * 12 + c })).filter((x) => t12.years[x.c] != null).sort((p, q) => p.k - q.k);
+  const first = order[0], last = order[order.length - 1];
+  const span = (from: { c: number } | undefined, to: { c: number } | undefined) => from && to ? `${MON3[from.c]}${yy(t12.years[from.c])} – ${MON3[to.c]}${yy(t12.years[to.c])}` : t12.period;
+  const noDec = order.filter((x) => x.c !== 11);
+  const histLabel = mode === 'keep' ? `T12 ${span(first, last)}`
+    : mode === 'drop' ? `T11 ${span(noDec[0], noDec[noDec.length - 1])} (no Dec${yy(decYear)})`
+    : `T11 + Dec${yy(decYear != null ? decYear + 1 : a.bud?.years[11])} budget`;
+  const budgetLabel = mode === 'drop' ? 'Budget less December' : 'Budget';
+  return {
+    mode, histLabel, budgetLabel, budgetSkip, rows,
+    totals: {
+      income: cell(T(rb, '5500'), T(rh, '5500')),
+      opex: cell(T(rb, '7279'), T(rh, '7279')),
+      noi: cell(T(rb, '7280'), T(rh, '7280')),
+      sp: cell(T(rb, '7500'), T(rh, '7500')),
+    },
+  };
+}
+/** A statement's calendar series and the year of each calendar month's column (the latest column that lands on it). */
+export function histStmtOf(label: string, period: string, stmt: { monthCal: number[]; monthYear?: number[]; rows: { gl: string | number; months: number[] }[] }): HistStmt {
+  const cal: Record<string, Months> = {};
+  const years: (number | null)[] = Array(12).fill(null);
+  const hasData = (i: number) => stmt.rows.some((r) => Math.abs(Number(r.months?.[i]) || 0) >= 0.005);
+  stmt.monthCal.forEach((m, i) => {
+    const c = ((m || i + 1) - 1 + 12) % 12, y = stmt.monthYear?.[i];
+    if (y != null && hasData(i) && (years[c] == null || y > years[c]!)) years[c] = y;
+  });
+  for (const r of stmt.rows) {
+    const m = zero12();
+    (r.months || []).forEach((v, i) => { const c = ((stmt.monthCal?.[i] || i + 1) - 1 + 12) % 12; m[c] = r2(m[c] + (Number(v) || 0)); });
+    if (m.some((v) => v)) cal[String(r.gl)] = m;
+  }
+  return { label, period, cal, years };
+}

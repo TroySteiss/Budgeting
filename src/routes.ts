@@ -14,8 +14,8 @@ import {
 import { loadAnnualRules } from './annual-rules.js';
 import { reviewCell, normalizeReviewRules, DEFAULT_REVIEW_RULES, REVIEW_KINDS, REVIEW_FIX_KINDS, type ReviewRule, type ReviewResult } from '../shared/review.js';
 import { planApply, refileReviewLine, type ApplyRow, type ApplyPlan } from '../shared/reviewApply.js';
-import { buildBudgetCsv, reviseBudgetCsv } from './csv-export.js';
-import { buildCompanion, solveCompanionFee, feeCheck, companionDefaults, companionDriverLabel, companionSpReview, type SpHistory, type SpReview, type CompanionInputs, type CompanionBuild } from '../shared/companion.js';
+import { buildBudgetCsv, reviseBudgetCsv, CSV_FOLD } from './csv-export.js';
+import { buildCompanion, solveCompanionFee, feeCheck, companionDefaults, companionDriverLabel, companionSpReview, companionHistCompare, histStmtOf, type HistStmt, type HistCompare, type HistDecMode, type SpHistory, type SpReview, type CompanionInputs, type CompanionBuild } from '../shared/companion.js';
 import { buildReviewWorkbook, buildPortfolioWorkbook, type ReviewArgs } from './xlsx-export.js';
 import { budgetEmail, toEml, BUDGET_EMAIL_TO, BUDGET_EMAIL_CC } from './budget-email.js';
 import {
@@ -971,7 +971,7 @@ interface LoadedBudget {
   /** the companion NOI cash on cash counts (TPNDC on TPND) and where it came from */
   companionNoi: { amount: number; from: 'typed' | 't12' | 'built'; to: string; period?: string } | null;
   /** the companion book built on this budget's lines (inputs.companion: TPNDC on TPND), with the Payroll tab's wages for it */
-  companion: { cfg: CompanionInputs; build: CompanionBuild; wages: Record<string, number[]> | null; code: string; hist?: { t12: SpHistory | null; budget: SpHistory | null } } | null;
+  companion: { cfg: CompanionInputs; build: CompanionBuild; wages: Record<string, number[]> | null; code: string; hist?: CompanionHist } | null;
   /** prior-year trailing-12s (windows ending 12 / 24 / 36 months before the current one) with every month on
       file: monthly NOI by calendar month, for the trend chart's dotted lines (Troy 2026-11-11) */
   priorT12: { label: string; noi: Months; income: Months; expense: Months }[];
@@ -1580,7 +1580,7 @@ export async function loadBudget(id: number, opts: { extraActual?: StmtData | nu
   // THE COMPANION BOOK (TPNDC on TPND, Troy 2026-12-04): built from this budget's lines on every read, so it never goes stale;
   // its NOI is what cash on cash counts unless a figure is typed on the split
   const companion = coSplit ? await companionOf(budget.inputs, coSplit, lines, Number(budget.year)) : null;
-  if (companion) companion.hist = { t12: await companionStmtBy(companion.code, 'actual'), budget: await companionStmtBy(companion.code, 'budget') };
+  if (companion) companion.hist = await companionHistOf(companion.code);
   const companionNoi: LoadedBudget['companionNoi'] = !coSplit ? null
     : typedCo ? { amount: typedCo, from: 'typed', to: coSplit.to }
     : companion ? { amount: companion.build.noiTotal, from: 'built', to: companion.code }
@@ -2484,17 +2484,30 @@ async function companionOf(inputs: any, split: AllocOutT, lines: BudgetLine[], y
 }
 type AllocOutT = NonNullable<ReturnType<typeof allocOutFor>>;
 
-/** The companion property's newest statement of a kind (its T12, its budget) as annual totals by GL, for the SP review's
-    history columns. Null when none is on file. */
-async function companionStmtBy(code: string, kind: 'actual' | 'budget'): Promise<SpHistory | null> {
+/** The companion property's statements on file: its newest T12 and newest budget as SP totals by GL (the SP review's
+    history columns), the newest T12 as calendar months by GL, and the budget statement that holds the December after
+    the T12's (the history comparison's "Dec budget" choice; Troy 2026-12-07). */
+type CompanionHist = { t12: SpHistory | null; budget: SpHistory | null; t12Stmt: HistStmt | null; budStmt: HistStmt | null };
+async function companionHistOf(code: string): Promise<CompanionHist> {
+  const out: CompanionHist = { t12: null, budget: null, t12Stmt: null, budStmt: null };
   try {
-    const r = (await query(`select period, data from stmt_snapshots where property_code=$1 and kind=$2 order by created_at desc limit 1`, [String(code).toLowerCase(), kind])).rows[0];
-    if (!r?.data) return null;
-    const cal = stmtCalendar(r.data as StmtData);
-    const by: Record<string, number> = {};
-    for (const [gl, m] of Object.entries(cal)) if (+gl >= 7321 && +gl <= 7499) by[gl] = r2(sum(m));
-    return { label: `${String(code).toUpperCase()} ${kind === 'actual' ? 'T12' : 'budget'}`, period: r.period || '', by };
-  } catch { return null; }
+    const C = String(code).toUpperCase();
+    const rows = (await query(`select kind, period, data from stmt_snapshots where property_code=$1 and kind in ('actual','budget') order by created_at desc`, [String(code).toLowerCase()])).rows as { kind: string; period: string | null; data: StmtData }[];
+    const spBy = (d: StmtData) => {
+      const by: Record<string, number> = {};
+      for (const [gl, m] of Object.entries(stmtCalendar(d))) if (+gl >= 7321 && +gl <= 7499) by[gl] = r2(sum(m));
+      return by;
+    };
+    const a = rows.find((r) => r.kind === 'actual' && r.data), bud = rows.filter((r) => r.kind === 'budget' && r.data);
+    if (a) { out.t12 = { label: `${C} T12`, period: a.period || '', by: spBy(a.data) }; out.t12Stmt = histStmtOf(`${C} T12`, a.period || '', a.data as any); }
+    if (bud[0]) out.budget = { label: `${C} budget`, period: bud[0].period || '', by: spBy(bud[0].data) };
+    const decYear = out.t12Stmt?.years[11];
+    for (const r of bud) {
+      const hs = histStmtOf(`${C} budget`, r.period || '', r.data as any);
+      if (decYear == null || hs.years[11] === decYear + 1) { out.budStmt = hs; break; }
+    }
+  } catch { /* none on file */ }
+  return out;
 }
 
 /** A companion property's NOI for cash on cash: its newest actual statement on file (the trailing-12 the Data page took
@@ -4587,7 +4600,7 @@ async function captureExportPoint(lb: LoadedBudget, user: string): Promise<void>
 /** The lines a Yardi CSV carries: the budget's, with HAP taken out of GPR at the last posted month when the budget's HAP
     lines are $0 (hapOutOfGpr; Troy 2026-12-03). Only the CSV: the tool and the draft workbook show the budget as built. */
 /** The companion book as the view / workbook show it: the build, its code and name, and check 4 (the fee). */
-function companionView(lb: LoadedBudget): { build: CompanionBuild; cfg: CompanionInputs; code: string; name?: string; fee: { expected: number; actual: number; diff: number } | null; solved: boolean; labels: Record<string, string>; spReview: SpReview; spMissing: string[] } | null {
+function companionView(lb: LoadedBudget): { build: CompanionBuild; cfg: CompanionInputs; code: string; name?: string; fee: { expected: number; actual: number; diff: number } | null; solved: boolean; labels: Record<string, string>; spReview: SpReview; spMissing: string[]; histCompare: Record<HistDecMode, HistCompare | null> | null } | null {
   if (!lb.companion) return null;
   const fb = feeBasisOf(lb, lb.budget.inputs, lb.lines);
   const fee = fb ? feeCheck(lb.lines, lb.companion.build, fb.rates, fb.before) : null;
@@ -4599,7 +4612,11 @@ function companionView(lb: LoadedBudget): { build: CompanionBuild; cfg: Companio
   const labels = Object.fromEntries(b.lines.map((l) => [l.gl_code, companionDriverLabel(l, b, (i) => ml[i] || '')]));
   const { history, missing } = spHistoryOf(lb);
   const spReview = companionSpReview({ tpnd: lb.lines, build: b, cfg: lb.companion.cfg, history, about: spAboutOf(lb.lines) });
-  return { build: b, cfg: lb.companion.cfg, code: lb.companion.code, name: companionNames.get(lb.companion.code), fee, solved, labels, spReview, spMissing: missing };
+  // the statement grid's history columns (T12 / T11 / T11 + next December's budget), all three built so the toggle is instant
+  const t12 = lb.companion.hist?.t12Stmt, startMonth = Number(lb.budget.inputs?.startMonth) || 1;
+  const histCompare = t12 ? Object.fromEntries((['keep', 'drop', 'budget'] as HistDecMode[]).map((mode) =>
+    [mode, companionHistCompare({ lines: b.lines, startMonth, t12, bud: lb.companion!.hist?.budStmt, mode, fold: CSV_FOLD })])) as Record<HistDecMode, HistCompare | null> : null;
+  return { build: b, cfg: lb.companion.cfg, code: lb.companion.code, name: companionNames.get(lb.companion.code), fee, solved, labels, spReview, spMissing: missing, histCompare };
 }
 /** The SP review's history columns: the parent's T12 and last year's budget (the budget's own reference columns), the
     companion's newest T12 and budget on file; `missing` names the ones not loaded (the Data page takes them). */
@@ -4678,7 +4695,7 @@ router.post('/budgets/:id/companion/preview', h(async (req, res) => {
   const inputs = { ...(lb.budget.inputs || {}), companion: { ...cfg, code: String(cfg.code || split.to).toLowerCase() } };
   const co = await companionOf(inputs, split, lb.lines, Number(lb.budget.year));
   if (!co) return res.status(400).json({ error: 'Could not build the companion book' });
-  co.hist = lb.companion?.hist || { t12: await companionStmtBy(co.code, 'actual'), budget: await companionStmtBy(co.code, 'budget') };
+  co.hist = lb.companion?.hist || await companionHistOf(co.code);
   res.json({ companionBook: companionView({ ...lb, companion: co }) });
 }));
 

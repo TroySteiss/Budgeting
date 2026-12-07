@@ -901,6 +901,14 @@ table.co-grid td.b { font-weight: 600; }
 table.co-grid tr.co-sec td { font-weight: 700; padding-top: 8px; }
 table.co-grid tr.co-tot td { font-weight: 700; border-top: 1px solid #999; }
 table.co-grid tr.co-noi td { background: #fff7e0; }
+.co-hbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 14px 0 6px; font-size: 12px; }
+.co-hbar .np-seg button { font-size: 12px; padding: 3px 9px; }
+.co-hbar .np-seg button:disabled { opacity: .45; cursor: not-allowed; }
+table.co-grid .co-hc { border-left: 1px solid var(--line, #dde1e6); }
+table.co-grid th.co-hc, table.co-grid th.co-hc + th, table.co-grid th.co-hc + th + th { background: #eef4fb; }
+table.co-grid td.co-hvar { background: #fdeaea; font-weight: 600; }
+table.co-grid .co-skip { color: #aaa; text-decoration: line-through; }
+table.co-grid tr.co-honly td { color: #777; font-style: italic; }
 /* the companion's unsaved-changes bar and the SP review (Troy 2026-12-04) */
 .co-dirty { position: sticky; top: 0; z-index: 5; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; background: var(--pay-warn-soft, #fbf3e7); border: 1px solid var(--pay-warn, #b9792a); border-radius: 6px; padding: 6px 10px; margin-bottom: 10px; font-size: 12.5px; }
 .co-busy { color: var(--dim, #666); font-style: italic; }

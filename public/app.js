@@ -9381,18 +9381,50 @@ function renderCompanion(main) {
       <td><input data-cl="${key}:${i}:note" value="${esc(r.note || '')}" style="width:260px"></td>
       <td><button class="btn sub" data-cldel="${key}:${i}" title="Remove">×</button></td></tr>`).join('');
   const L = shown ? shown.build.lines : [];
+  /* the history comparison beside the grid (Troy 2026-12-07: "compare this budget draft to historical before generating …
+     an exclusion toggle for the December, which would move any totals to T11 … or use Dec '26 Budget instead"):
+     T12 as posted | T11 (the T12 less its December, against the budget less its December) | T11 + next December's
+     budget. Display only; the choice is remembered on this computer. */
+  if (!S.coHist) S.coHist = localStorage.getItem('coHistMode') || 'keep';
+  const HC = shown && shown.histCompare;
+  const hmode = HC && S.coHist !== 'off' && HC[S.coHist] ? S.coHist : (HC && S.coHist !== 'off' ? 'keep' : 'off');
+  const cmp = hmode !== 'off' ? HC[hmode] : null;
+  const histBar = () => {
+    if (!HC) return `<p class="muted co-hbar">To compare with history, load ${code}'s T12 (12 Month Statement) on the Data page.</p>`;
+    const k = HC.keep;
+    const decYr = (HC.drop && (HC.drop.histLabel.match(/no Dec (\d{4})/) || [])[1]) || '';
+    const opt = (m, label, title, dis) => `<button class="${hmode === m ? 'on' : ''}" data-cohist="${m}" ${dis ? 'disabled' : ''} title="${esc(title)}">${label}</button>`;
+    return `<div class="co-hbar"><b>Compare to history</b> <span class="np-seg">
+      ${opt('keep', `T12`, `${k.histLabel}, against the budget's 12 months`)}
+      ${opt('drop', `T11 (leave Dec${decYr ? ` '${decYr.slice(2)}` : ''} out)`, `The T12 less its December, against the budget less its December: like for like on 11 months`, !HC.drop)}
+      ${opt('budget', `T11 + Dec${decYr ? ` '${String(+decYr + 1).slice(2)}` : ''} budget`, HC.budget ? `${HC.budget.histLabel}, against the budget's 12 months` : `Needs ${code}'s budget with December ${decYr ? +decYr + 1 : ''} on the Data page`, !HC.budget)}
+      ${opt('off', 'Hide', 'Hide the history columns')}</span>
+      ${cmp ? `<span class="muted">${esc(cmp.histLabel)} · ${esc(cmp.budgetLabel.charAt(0).toLowerCase() + cmp.budgetLabel.slice(1))}${cmp.budgetSkip.length ? ` (${esc(lab[cmp.budgetSkip[0]] || 'December')} greyed out)` : ''}. Rows with no budget are in the history only.</span>` : ''}</div>`;
+  };
+  const cmpBy = cmp ? Object.fromEntries(cmp.rows.map((r) => [r.gl, r])) : {};
+  const hvar = (x) => x && x.pct != null && Math.abs(x.pct) >= 0.1 && Math.abs(x.diff) >= 1000 ? ' co-hvar' : '';
+  const cmpCells = (x) => !cmp ? '' : !x ? `${cmp.budgetSkip.length ? '<td class="n co-hc"></td>' : ''}<td class="n co-hc"></td><td class="n"></td><td class="n"></td>`
+    : `${cmp.budgetSkip.length ? `<td class="n co-hc">${money(x.budget)}</td>` : ''}<td class="n co-hc">${money(x.hist)}</td><td class="n${hvar(x)}">${Math.round(x.diff) > 0 ? '+' : ''}${money(Math.round(x.diff) || 0)}</td><td class="n${hvar(x)}">${x.pct == null ? '' : (x.pct > 0 ? '+' : '') + pctf(x.pct)}</td>`;
+  const mcell = (v, i) => `<td class="n${cmp && cmp.budgetSkip.includes(i) ? ' co-skip' : ''}">${money(v)}</td>`;
   const grid = () => {
     const blk = (title, lo, hi, tot) => {
       const ls = L.filter((l) => +l.gl_code >= lo && +l.gl_code <= hi);
-      if (!ls.length) return '';
-      return `<tr class="co-sec"><td colspan="16">${title}</td></tr>${ls.map((l) => `<tr><td>${l.gl_code}</td><td>${esc(glName(l.gl_code))}</td><td class="co-how">${esc(shown.labels[l.gl_code] || '')}</td>${l.months.map((v) => `<td class="n">${money(v)}</td>`).join('')}<td class="n b">${money(l.months.reduce((a, v) => a + v, 0))}</td></tr>`).join('')}
-        ${tot ? `<tr class="co-tot"><td></td><td colspan="2">${tot[0]}</td>${tot[1].map((v) => `<td class="n">${money(v)}</td>`).join('')}<td class="n">${money(tot[1].reduce((a, v) => a + v, 0))}</td></tr>` : ''}`;
+      const only = cmp ? cmp.rows.filter((r) => !r.inBudget && +r.gl >= lo && +r.gl <= hi) : [];
+      if (!ls.length && !only.length) return '';
+      const rows = [...ls.map((l) => ({ gl: l.gl_code, l })), ...only.map((r) => ({ gl: r.gl, l: null }))].sort((x, y) => +x.gl - +y.gl);
+      return `<tr class="co-sec"><td colspan="${ncol}">${title}</td></tr>${rows.map(({ gl, l }) => l
+        ? `<tr><td>${gl}</td><td>${esc(glName(gl))}</td><td class="co-how">${esc(shown.labels[gl] || '')}${cmpBy[gl] && cmpBy[gl].folded ? `<span class="muted"> · compared with ${cmpBy[gl].folded.join(', ')} folded in, as on the Yardi export</span>` : ''}</td>${l.months.map(mcell).join('')}<td class="n b">${money(l.months.reduce((a, v) => a + v, 0))}</td>${cmpCells(cmpBy[gl])}</tr>`
+        : `<tr class="co-honly"><td>${gl}</td><td>${esc(glName(gl))}</td><td class="co-how">In the history only: not budgeted at ${code}</td>${Array(12).fill('<td></td>').join('')}<td class="n b">—</td>${cmpCells(cmpBy[gl])}</tr>`).join('')}
+        ${tot ? `<tr class="co-tot"><td></td><td colspan="2">${tot[0]}</td>${tot[1].map(mcell).join('')}<td class="n">${money(tot[1].reduce((a, v) => a + v, 0))}</td>${cmpCells(tot[2])}</tr>` : ''}`;
     };
-    const B = shown.build;
-    return `<table class="co-grid"><tr><th>GL</th><th>Name</th><th>How it is built</th>${lab.map((m) => `<th class="n">${esc(m)}</th>`).join('')}<th class="n">Total</th></tr>
-      ${blk('INCOME', 4994, 5189, ['Total income', B.income])}${blk('OPERATING EXPENSES', 6101, 7069, ['Total operating expenses', B.opex])}
-      <tr class="co-tot co-noi"><td></td><td colspan="2">NOI (counted in TPND's return)</td>${B.noi.map((v) => `<td class="n">${money(v)}</td>`).join('')}<td class="n">${money(B.noiTotal)}</td></tr>
-      ${blk('SPECIAL PROJECTS (below the line)', 7321, 7499, null)}</table>`;
+    const B = shown.build, T = cmp && cmp.totals;
+    const spM = Array(12).fill(0); L.filter((l) => +l.gl_code >= 7321 && +l.gl_code <= 7499).forEach((l) => l.months.forEach((v, i) => { spM[i] += v; }));
+    const ncol = 16 + (cmp ? 3 + (cmp.budgetSkip.length ? 1 : 0) : 0);
+    const hhead = !cmp ? '' : `${cmp.budgetSkip.length ? '<th class="n co-hc" title="The budget less its December">Budget less Dec</th>' : ''}<th class="n co-hc" title="${esc(cmp.histLabel)}">${esc(cmp.histLabel.replace(/ \(.*\)$/, ''))}</th><th class="n" title="${esc(cmp.budgetLabel)} less the history">$ vs history</th><th class="n">% vs history</th>`;
+    return `${histBar()}<table class="co-grid"><tr><th>GL</th><th>Name</th><th>How it is built</th>${lab.map((m, i) => `<th class="n${cmp && cmp.budgetSkip.includes(i) ? ' co-skip' : ''}">${esc(m)}</th>`).join('')}<th class="n">Total</th>${hhead}</tr>
+      ${blk('INCOME', 4994, 5189, ['Total income', B.income, T && T.income])}${blk('OPERATING EXPENSES', 6101, 7069, ['Total operating expenses', B.opex, T && T.opex])}
+      <tr class="co-tot co-noi"><td></td><td colspan="2">NOI (counted in TPND's return)</td>${B.noi.map(mcell).join('')}<td class="n">${money(B.noiTotal)}</td>${cmpCells(T && T.noi)}</tr>
+      ${blk('SPECIAL PROJECTS (below the line)', 7321, 7499, cmp ? ['Total special projects', spM, T.sp] : null)}</table>`;
   };
   const checks = () => {
     const B = shown.build;
@@ -9555,6 +9587,7 @@ function renderCompanion(main) {
     r.months = coMonths(r, start);
     render();
   }));
+  holder.querySelectorAll('[data-cohist]').forEach((el) => el.addEventListener('click', () => { S.coHist = el.dataset.cohist; localStorage.setItem('coHistMode', S.coHist); render(); }));
   holder.querySelectorAll('[data-cldel]').forEach((el) => el.addEventListener('click', () => { const [key, i] = el.dataset.cldel.split(':'); c[key].splice(Number(i), 1); render(); }));
   holder.querySelector('#co-add').addEventListener('click', () => { c.lines.push({ gl: '', annual: 0, spread: 'flat', months: Array(12).fill(0), note: '' }); render(); });
   // the SP review's controls: a TPND project's treatment lives in spProjects (the old spSplit list moves there when touched)
