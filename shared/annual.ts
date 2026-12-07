@@ -41,11 +41,12 @@ import {
     stamped with it on every full build (budgets.calc_version); the editor flags a budget
     calculated on an older one, because stored lines only move on Recalc. Every bump adds its
     line at the top of ENGINE_CHANGES (a test holds the two together). */
-export const ENGINE_VERSION = '2026-11-30b';
+export const ENGINE_VERSION = '2026-12-07a';
 
 /** What each formula version changed, newest first, in plain words. The Recalc review lists the entries newer than the
     budget's own calc_version ("Formula updates since this budget was built"). Versions before 2026-11-12b carried no note. */
 export const ENGINE_CHANGES: { v: string; what: string }[] = [
+  { v: '2026-12-07a', what: "Management fee by quarterly return: the fee bills a month in arrears, so a quarter's tier starts the 2nd month after that quarter ends (Q2's return moves the fee from August, on July's income), as the first-year rate does at a new acquisition; January-April stay at the fee %" },
   { v: '2026-11-30b', what: "Management fee by quarterly return: a quarter's tier starts the month after that quarter ends (Q2's return moves the fee from July); January-March stay at the fee %, a Q4 return is next year's" },
   { v: '2026-11-30a', what: "Rounding: a formula set's rounding is at most $10 (no more $250), and rounded months keep the year on its growth (3% over the T12 lands at 3%, to the nearest $10)" },
   { v: '2026-11-25b', what: "Vacancy is a % of GPR + HAP (4994 + 4995 + 4996); that sum is the % row's base" },
@@ -3148,10 +3149,13 @@ export function generateAnnualLines(coaList: CoaAccount[], inputs: BudgetInputs,
     const byQ = rets && rets.some((v) => v != null) ? rets.map((r) => (r == null ? null : { ret: r, pct: mgmtFeeFromMatrix(matrix, r) })) : null;
     /* THE TIER STARTS THE MONTH AFTER ITS QUARTER (Troy 2026-11-30: "Management fees should hit the month after the
        returns increase into next tier... if I go from 11% in Q1 to 13% in Q2, then the increased management fee should
-       begin to take effect in July"): a quarter's return sets the rate from the first month after that quarter ends —
-       Q1's tier on budget months 4-6, Q2's on 7-9, Q3's on 10-12. The first three months run at the fee %; a Q4 return
-       sets next year's first quarter, so it does not move this budget. A blank quarter keeps the fee %. */
-    const regular = byQ ? Array.from({ length: 12 }, (_, i) => (i < 3 ? feePct : byQ[Math.floor(i / 3) - 1]?.pct ?? feePct)) as Months : feePct;
+       begin to take effect in July"): a quarter's return sets the rate on the INCOME from the first month after that
+       quarter ends. The fee bills a month in arrears (Troy 2026-12-07: "it is still reflecting in the first month the
+       next quarter (instead of 2nd month). This is different from new acquisitions" — the first-year rate already follows
+       the income month, mgmtFeeRates), so fee month i takes the tier of the quarter before the one its income (month
+       i - 1) falls in: Q1's tier on budget months 5-7, Q2's on 8-10, Q3's on 11-12. The first four months run at the
+       fee %; a Q4 return sets next year's, so it does not move this budget. A blank quarter keeps the fee %. */
+    const regular = byQ ? Array.from({ length: 12 }, (_, i) => { const q = i < 1 ? -1 : Math.floor((i - 1) / 3) - 1; return q < 0 ? feePct : byQ[q]?.pct ?? feePct; }) as Months : feePct;
     const fr = mgmtFeeRates(inputs.year, startMonth, regular, fy);
     // the fee picked for a quarter (Troy 2026-12-02) bills that quarter's own three months, over the automatic rate
     const picked = Array.isArray(inputs.mgmtQuarterPct) ? [0, 1, 2, 3].map((q) => { const v = Number(inputs.mgmtQuarterPct![q]); return inputs.mgmtQuarterPct![q] == null || !Number.isFinite(v) || v < 0 ? null : v; }) : null;

@@ -290,11 +290,12 @@ function drvMetaBase(l) {
       }
       const bq = Array.isArray(l.driver.byQuarter) ? l.driver.byQuarter : null;
       const qLab = quarterLabels();
-      // a quarter's tier starts the month after it ends (Troy 2026-11-30): Q1's from the 4th budget month; Q4's is next year's
+      // a quarter's tier is on the income from the month after it ends; the fee bills a month in arrears, so the 2nd
+      // month after the quarter (Troy 2026-12-07): Q1's from the 5th budget month; Q4's is next year's
       const mLab = (S.bv && S.bv.monthLabels) || MONTHS;
-      const from = (i) => (i < 3 ? `from ${String(mLab[(i + 1) * 3]).replace(/[-\s]\d+$/, '')}` : 'next year');
+      const from = (i) => (i < 3 ? `from ${String(mLab[(i + 1) * 3 + 1]).replace(/[-\s]\d+$/, '')}` : 'next year');
       const qTxt = bq ? ` · by quarter: ${bq.map((q, i) => (q ? `${qLab[i]} return ${(q.ret * 100).toFixed(1)}% → ${q.pct != null ? `${(q.pct * 100).toFixed(2)}%` : 'fee %'} ${from(i)}` : `${qLab[i]} blank → ${((l.driver.pct || 0) * 100).toFixed(2)}% ${from(i)}`)).join(', ')}${l.driver.noMatrix ? " · ⚠ the linked template has no fee matrix, so a typed return can't set the fee" : ''}` : '';
-      if (bq) return { cls: 'drv-fee', tag: fy ? '%INC·Y1·RET' : '%INC·RET', label: `Management fee on the prior month's income${fy ? `; ${((fy.pct || 0) * 100).toFixed(2)}% for the first 12 months of ownership (through ${fy.through})` : ''}${qTxt}. Each typed return reads the template's fee matrix; the new rate starts the month after that quarter ends` };
+      if (bq) return { cls: 'drv-fee', tag: fy ? '%INC·Y1·RET' : '%INC·RET', label: `Management fee on the prior month's income${fy ? `; ${((fy.pct || 0) * 100).toFixed(2)}% for the first 12 months of ownership (through ${fy.through})` : ''}${qTxt}. Each typed return reads the template's fee matrix; the new rate is on the income from the month after that quarter ends, so the fee moves the 2nd month after it (billed a month in arrears)` };
       return { cls: 'drv-fee', tag: fy ? '%INC·Y1' : '%INC', label: fy ? `Management fee: ${((fy.pct || 0) * 100).toFixed(2)}% for the first 12 months of ownership (income through ${fy.through}; ${fy.months} fee month${fy.months === 1 ? '' : 's'} of this budget), then ${((l.driver.pct || 0) * 100).toFixed(2)}% — on the prior month's income` : `${((l.driver.pct || 0) * 100).toFixed(2)}% of ${l.driver.priorMonth ? 'prior-month ' : ''}income${Array.isArray(l.driver.feeExtra) ? ` — basis includes ${String(l.driver.feeExtraFrom || 'companion').toUpperCase()} income ($${money(l.driver.feeExtra.reduce((a, b) => a + (Number(b) || 0), 0))} for the year)` : ''}` }; }
     case 'interest': return { cls: 'drv-int', tag: 'INT', label: 'Interest (loan × rate × days)' };
     case 'sellerUtil': return { cls: 'drv-t12', tag: 'SLR', label: 'Seller statement level (× growth)' };
@@ -767,9 +768,9 @@ function renderDash(el) {
       <button data-x="pf" title="One Budget Draft workbook per property — the same file each budget's own export gives. One budget downloads as its workbook; several come as a zip of separate files in one folder per region (never one combined workbook)">⬇ Budget Draft workbooks (one per property)</button>
       <button data-x="imp" title="Bring edited Budget Draft workbooks back in, several at once: pick or drop the .xlsx files (or the drafts zip). Each goes to its budget's import review, where every GL is accepted, flagged or denied — nothing changes before that.">⇪ Import edited drafts…</button>
       <button data-x="zip" title="ZIP of every export: one folder per region (Minot, Williston-Watford, Bismarck-Jamestown), each with its Yardi Uploads per year + Budget Drafts — each budget saved as an iteration">⬇ All exports (zip)</button>
-      <button data-x="recalc" title="Re-run every formula on the ticked budgets (all of the year's when none is ticked), so a changed default or formula reaches each one. Shows NOI before and after per budget first; hand-typed lines stay; each budget gets a save point.">↻ Recalculate…</button>
+      <button data-x="recalc" title="Re-run every formula on the ticked budgets (when none is ticked: all of the year's but those Submitted or Approved — tick one to include it), so a changed default or formula reaches each one. Shows NOI before and after per budget first; hand-typed lines stay; each budget gets a save point.">↻ Recalculate…</button>
       <button data-x="act" title="Partial-month rule off the budget as it sits in Yardi: upload the month-end Property Comparison (Cash) + each property's budget CSV — every CSV comes back with the closed month set 1:1 to what posted">✓ Actualize from Yardi CSVs…</button>`, (menu) => {
-      menu.querySelector('[data-x="recalc"]').addEventListener('click', () => { const ids = selectedIds(); openRecalcMany(ids.length ? ids.map(Number) : shownIds()); });
+      menu.querySelector('[data-x="recalc"]').addEventListener('click', () => { const ids = selectedIds(); if (ids.length) { openRecalcMany(ids.map(Number)); return; } const h = holdFinal(shownIds()); if (!h.ids.length && h.held.length) { alert(`Every budget shown is Submitted or Approved (${h.held.map((x) => x.label).join(', ')}), so none is recalculated. Tick one to recalculate it.`); return; } openRecalcMany(h.ids, h.held); });
       // one workbook per property (Troy 2026-11-18: "I do not want conjoined budgets like this")
       menu.querySelector('[data-x="pf"]').addEventListener('click', () => {
         const ids = selectedIds().length ? selectedIds() : shownIds();
@@ -3527,8 +3528,9 @@ async function openDefaultFormulas(focusSection) {
       await refreshState();
       dlg.close();
       const ids = (r.follow || []).map((x) => x.id);
-      if (ids.length) openRecalcMany(ids);
-      else alert('Saved. No budget is on the defaults right now; budgets started on them later will use this.');
+      const h = holdFinal(ids);
+      if (h.ids.length) openRecalcMany(h.ids, h.held);
+      else alert(h.held.length ? `Saved. The budgets on the defaults are all Submitted or Approved (${h.held.map((x) => x.label).join(', ')}): none is recalculated. Tick one on the dashboard and Recalculate… to bring it onto the new defaults.` : 'Saved. No budget is on the defaults right now; budgets started on them later will use this.');
     } catch (e) { q('#df-err').textContent = e.message; go.disabled = false; }
   });
 }
@@ -3883,9 +3885,23 @@ function openNotesPaste(opts = {}) {
   const ta = dlg.querySelector('#np-text'); if (ta) ta.focus();
 }
 
+/* SUBMITTED AND APPROVED ARE HELD (Troy 2026-12-07: "I do not want to apply any recalculations to anything in
+   'Submitted', or 'approved' yet"): a recalculation nobody aimed at one budget (the dashboard's Recalculate… with
+   nothing ticked, the follow-up to a default-formula change) leaves them out and names them; ticking one includes it. */
+const FINAL_STATUSES = ['submitted', 'approved'];
+function holdFinal(ids) {
+  const byId = new Map(((S.state && S.state.budgets) || []).map((b) => [Number(b.id), b]));
+  const held = [], keep = [];
+  for (const id of ids.map(Number)) {
+    const b = byId.get(id);
+    if (b && FINAL_STATUSES.includes(b.status)) held.push({ id, label: `${String(b.property_code || b.code || '').toUpperCase()} ${b.year} (${bstLabel(b.status)})` });
+    else keep.push(id);
+  }
+  return { ids: keep, held };
+}
 /* ---- recalculate many budgets at once (dashboard): the same review per budget (click a budget for every line it
    moves, then a line for its months), then apply ---- */
-async function openRecalcMany(ids) {
+async function openRecalcMany(ids, held = []) {
   let dlg = document.getElementById('recalc-dlg');
   if (!dlg) { dlg = document.createElement('dialog'); dlg.id = 'recalc-dlg'; document.body.appendChild(dlg); }
   dlg.style.width = 'min(1100px, 95vw)'; dlg.style.maxWidth = 'none';
@@ -3894,6 +3910,7 @@ async function openRecalcMany(ids) {
     // after saving, the save's own result has no line lists: keep the preview's
     const byId = new Map(((preview && preview.budgets) || []).map((x) => [x.id, x]));
     dlg.innerHTML = `<h2>Recalculate ${ids.length} budget${ids.length === 1 ? '' : 's'}</h2>
+      ${held.length ? `<p class="muted" style="font-size:12px; margin:0 0 6px" title="Tick a budget on the dashboard to recalculate it whatever its status">Left out, Submitted or Approved: ${esc(held.map((x) => x.label).join(', '))}.</p>` : ''}
       <p class="muted" style="font-size:12px; margin:0 0 8px">${done ? 'Done. Each budget that changed has a save point named "Before recalculating all".' : 'Preview: nothing is saved yet. Every formula is re-run on the current defaults and inputs; hand-typed lines stay as they are. Click a budget for every line it moves, then a line for its months.'}</p>
       ${r ? `<div style="max-height:60vh; overflow:auto"><table class="list rc-many"><tr><th>Budget</th><th>Lines that move</th><th>NOI before</th><th>NOI after</th><th>Change</th><th>Biggest moves</th></tr>
         ${r.budgets.map((x) => {
@@ -8585,7 +8602,7 @@ function annualInputsHtml(inp) {
       const mr = Array.isArray(inp.mgmtReturns) ? inp.mgmtReturns : [];
       const ql = quarterLabels(), proj = budgetQuarterReturns(), mx = feeMatrixText();
       return f('Returns by quarter % (annualized)', `<span class="row" style="gap:4px; flex-wrap:nowrap">${[0, 1, 2, 3].map((q) => `<input id="in-mret${q}" value="${mr[q] == null ? '' : +(mr[q] * 100).toFixed(2)}" placeholder="${esc(ql[q])}" title="${esc(`${ql[q]} return, annualized${proj && proj[q] != null ? ` · the budget projects ${(proj[q] * 100).toFixed(1)}%` : ''}`)}" style="width:58px">`).join('')}</span>`,
-        `Each typed return sets the fee's tier on the template's fee matrix${mx ? `: ${mx}` : ' (none on the linked template: the fee % stays)'}, starting the month after that quarter ends (Q1's from the 4th month, Q2's from the 7th, Q3's from the 10th; Q4's is next year's). Blank = the Mgmt fee %.${proj ? ` The budget projects ${proj.map((v, q) => `${ql[q]} ${(v * 100).toFixed(1)}%`).join(', ')}.` : ''}`, 'wide');
+        `Each typed return sets the fee's tier on the template's fee matrix${mx ? `: ${mx}` : ' (none on the linked template: the fee % stays)'}, on the income from the month after that quarter ends, so the fee moves the 2nd month after it, billed a month in arrears (Q1's from the 5th month, Q2's from the 8th, Q3's from the 11th; Q4's is next year's). Blank = the Mgmt fee %.${proj ? ` The budget projects ${proj.map((v, q) => `${ql[q]} ${(v * 100).toFixed(1)}%`).join(', ')}.` : ''}`, 'wide');
     })(),
     (() => {
       const mq = Array.isArray(inp.mgmtQuarterPct) ? inp.mgmtQuarterPct : [];

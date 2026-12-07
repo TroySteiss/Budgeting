@@ -51,7 +51,7 @@ describe('ENGINE_CHANGES', () => {
     expect(changesSince(ENGINE_VERSION)).toEqual({ list: [], older: false });
     const s = changesSince('2026-11-19c');
     expect(s.older).toBe(false);
-    expect(s.list.map((c) => c.v)).toEqual(['2026-11-30b', '2026-11-30a', '2026-11-25b', '2026-11-25a', '2026-11-19e', '2026-11-19d']);
+    expect(s.list.map((c) => c.v)).toEqual(['2026-12-07a', '2026-11-30b', '2026-11-30a', '2026-11-25b', '2026-11-25a', '2026-11-19e', '2026-11-19d']);
     expect(changesSince(null)).toMatchObject({ older: true });
     expect(changesSince(null).list.length).toBe(ENGINE_CHANGES.length);
     expect(changesSince('2026-11-10a').older).toBe(true);
