@@ -559,12 +559,13 @@ export function sumSummaryCols(cols: (SummaryCol | null | undefined)[]): Summary
   return out as SummaryCol;
 }
 /** Default column headers for the summary, from the trailing-12 window's last month: "Oct. 26 T12", "Oct. T4 Ann." */
-export function summaryLabels(lastMonth: number | null | undefined, lastYear: number | null | undefined, typed?: { t12?: string; t4?: string; draft?: string } | null): { t12: string; t4: string; draft: string } {
+export function summaryLabels(lastMonth: number | null | undefined, lastYear: number | null | undefined, typed?: { t12?: string; t4?: string; draft?: string } | null, t4n = 4): { t12: string; t4: string; draft: string } {
   const mon = lastMonth ? MON[(lastMonth - 1 + 12) % 12] : '';
   const yy = lastYear ? String(lastYear).slice(2) : '';
   return {
     t12: typed?.t12 || (mon ? `${mon}. ${yy} T12`.replace('  ', ' ') : 'T12'),
-    t4: typed?.t4 || (mon ? `${mon}. T4 Ann.` : 'T4 Ann.'),
+    // a new acquisition's column is a T3 (the closing month left out): "Nov. T3 Ann."
+    t4: typed?.t4 || (mon ? `${mon}. T${t4n} Ann.` : `T${t4n} Ann.`),
     draft: typed?.draft || 'Draft #1',
   };
 }

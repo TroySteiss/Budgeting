@@ -9074,13 +9074,14 @@ const SUM_OPTS = [
   { k: 'cy', t: 'Current-year budget', hint: 'The current-year budget beside the draft, with the draft\'s growth over it' },
   { k: 'delta', t: 'Δ vs T12 ($)', hint: 'The draft minus the trailing-12, in dollars' },
   { k: 'pu', t: 'Per unit', hint: 'The draft per unit, for the year' },
-  { k: 't4gr', t: 'GR% over T4', hint: 'The draft\'s growth over the four months annualized, every row' },
+  { k: 't4gr', t: 'GR% over T4', hint: 'The draft\'s growth over the four months annualized (three at a new acquisition: a T3), every row' },
   { k: 'maint', t: 'Maintenance subtotal', hint: 'In-House + Exterior / CAM + Contract Services + Rehab / Replace as a row, with its growth', row: true },
 ];
 function sumOpts() { try { return JSON.parse(localStorage.getItem('bt-sumopts') || '{}') || {}; } catch { return {}; } }
 function setSumOpt(k, on) { const o = sumOpts(); if (on) o[k] = true; else delete o[k]; localStorage.setItem('bt-sumopts', JSON.stringify(o)); }
 function summaryPanelHtml(title, s, opts = {}) {
   const C = s.t12, D = s.t4, E = s.bud; const o = opts.cols || {}; const CY = o.cy && s.cy ? s.cy : null;
+  const T4 = `T${s.t4n || 4}`;   // a new acquisition's is a T3: its closing month left out
   const cap = s.capital || 0;
   const maint = (col) => (col ? col.inHouse + col.exterior + col.contract + col.rehab : null);
   const spOf = (col) => (col === C ? s.sp?.t12 : col === D ? s.sp?.t4 : col === E ? s.sp?.bud : col === CY ? s.sp?.cy : null);
@@ -9095,7 +9096,7 @@ function summaryPanelHtml(title, s, opts = {}) {
   if (CY) { ext.push({ k: 'cy', h: s.cyLabel || 'CY Budget', cls: 'xs-x xs-cy', cell: (k) => xsAcct(v(CY, k)) }); ext.push({ k: 'cygr', h: 'GR% over CY Bud.', cls: 'xs-x xs-pct xs-cy', gr: true, cell: (k) => xsPct(E ? xsGr(v(E, k), v(CY, k)) : null) }); }
   if (o.delta) ext.push({ k: 'delta', h: 'Δ vs T12', cls: 'xs-x', gr: true, cell: (k) => xsAcct(E && C && v(E, k) != null && v(C, k) != null ? v(E, k) - v(C, k) : null) });
   if (o.pu) ext.push({ k: 'pu', h: 'Per unit', cls: 'xs-x xs-pct', gr: true, cell: (k) => (E && s.units && v(E, k) != null ? `${v(E, k) < 0 ? '-' : ''}$${Math.round(Math.abs(v(E, k)) / s.units).toLocaleString('en-US')}` : '') });
-  if (o.t4gr) ext.push({ k: 't4gr', h: 'GR% over T4', cls: 'xs-x xs-pct xs-green', gr: true, cell: (k) => xsPct(E && D ? xsGr(v(E, k), v(D, k)) : null) });
+  if (o.t4gr) ext.push({ k: 't4gr', h: `GR% over ${T4}`, cls: 'xs-x xs-pct xs-green', gr: true, cell: (k) => xsPct(E && D ? xsGr(v(E, k), v(D, k)) : null) });
   const xh = ext.map((x) => `<td class="${x.cls} xs-h">${esc(x.h)}</td>`).join('');
   const xe = ext.map((x) => `<td class="${x.cls}"></td>`).join('');
   const xc = (k, ro = {}) => ext.map((x) => `<td class="${x.cls}${ro.dbl ? ' xs-dbl' : ''}${ro.dtop ? ' xs-dtop' : ''}">${ro.noF && x.gr ? '' : x.cell(k)}</td>`).join('');
@@ -9103,13 +9104,13 @@ function summaryPanelHtml(title, s, opts = {}) {
   // right-hand notes: label on one row, the green / blue figure on the next (the workbook's column G)
   const G = {};
   const note = (labelRow, text, valueRow, value, cls, dp = 1) => { G[labelRow] = `<td class="xs-g xs-glabel">${esc(text)}</td>`; G[valueRow] = `<td class="xs-g xs-gval ${cls}">${xsPct(value, dp)}</td>`; };
-  note(7, 'Rental Income Growth over T4', 8, E && D ? xsGr(E.rental, D.rental) : null, 'xs-green');
-  note(9, 'Total Income Growth over T4', 10, E && D ? xsGr(E.income, D.income) : null, 'xs-green');
-  note(15, 'Payroll Growth over T4', 16, E && D ? xsGr(E.payroll, D.payroll) : null, 'xs-green');
-  note(18, 'Maintenance Expense Growth over T4', 19, E && D ? xsGr(maint(E), maint(D)) : null, 'xs-green');
+  note(7, `Rental Income Growth over ${T4}`, 8, E && D ? xsGr(E.rental, D.rental) : null, 'xs-green');
+  note(9, `Total Income Growth over ${T4}`, 10, E && D ? xsGr(E.income, D.income) : null, 'xs-green');
+  note(15, `Payroll Growth over ${T4}`, 16, E && D ? xsGr(E.payroll, D.payroll) : null, 'xs-green');
+  note(18, `Maintenance Expense Growth over ${T4}`, 19, E && D ? xsGr(maint(E), maint(D)) : null, 'xs-green');
   note(22, 'Total Expense Growth net of MGMT and RE Tax', 23, E && C && C.expense ? ((E.expense - (E.tax - C.tax + E.fee - C.fee)) - C.expense) / C.expense : null, 'xs-green');
-  note(25, 'Total NOI Growth over T4', 26, E && D ? xsGr(E.noi, D.noi) : null, 'xs-green');
-  note(31, 'NOI Growth Excluding RE Tax (T4)', 32, E && D && (D.noi + (D.tax - E.tax)) ? (E.noi - (D.noi + (D.tax - E.tax))) / (D.noi + (D.tax - E.tax)) : null, 'xs-green');
+  note(25, `Total NOI Growth over ${T4}`, 26, E && D ? xsGr(E.noi, D.noi) : null, 'xs-green');
+  note(31, `NOI Growth Excluding RE Tax (${T4})`, 32, E && D && (D.noi + (D.tax - E.tax)) ? (E.noi - (D.noi + (D.tax - E.tax))) / (D.noi + (D.tax - E.tax)) : null, 'xs-green');
   note(33, 'NOI Growth Excluding RE Tax & MGMT FEE (T12)', 34, E && C && C.noi ? ((E.noi + (E.tax - C.tax + E.fee - C.fee)) - C.noi) / C.noi : null, 'xs-blue', 2);
   const g = (r) => G[r] || '<td class="xs-g"></td>';
   // a data row: T12 on light blue, T4 on light green, the draft plain
@@ -9259,12 +9260,13 @@ function summaryPanelPng(title, s) {
     x.fillStyle = color; x.fillRect(X.g, yOf(r + 1), WD.g, RH); text(pct(v, dp), X.g + WD.g / 2, r + 1, { align: 'center' }); box(X.g, yOf(r + 1), WD.g, RH, 2);
   };
   if (E && D) {
-    note(7, 'Rental Income Growth over T4', gr(E.rental, D.rental), GREEN);
-    note(9, 'Total Income Growth over T4', gr(E.income, D.income), GREEN);
-    note(15, 'Payroll Growth over T4', gr(E.payroll, D.payroll), GREEN);
-    note(18, 'Maintenance Expense Growth over T4', gr(maint(E), maint(D)), GREEN);
-    note(25, 'Total NOI Growth over T4', gr(E.noi, D.noi), GREEN);
-    note(31, 'NOI Growth Excluding RE Tax (T4)', (D.noi + (D.tax - E.tax)) ? (E.noi - (D.noi + (D.tax - E.tax))) / (D.noi + (D.tax - E.tax)) : null, GREEN);
+    const T4 = `T${s.t4n || 4}`;
+    note(7, `Rental Income Growth over ${T4}`, gr(E.rental, D.rental), GREEN);
+    note(9, `Total Income Growth over ${T4}`, gr(E.income, D.income), GREEN);
+    note(15, `Payroll Growth over ${T4}`, gr(E.payroll, D.payroll), GREEN);
+    note(18, `Maintenance Expense Growth over ${T4}`, gr(maint(E), maint(D)), GREEN);
+    note(25, `Total NOI Growth over ${T4}`, gr(E.noi, D.noi), GREEN);
+    note(31, `NOI Growth Excluding RE Tax (${T4})`, (D.noi + (D.tax - E.tax)) ? (E.noi - (D.noi + (D.tax - E.tax))) / (D.noi + (D.tax - E.tax)) : null, GREEN);
   }
   if (E && C) {
     note(22, 'Total Expense Growth net of MGMT and RE Tax', C.expense ? ((E.expense - (E.tax - C.tax + E.fee - C.fee)) - C.expense) / C.expense : null, GREEN);
@@ -9699,7 +9701,8 @@ const SUM_COLS = [
   // TOTAL INCOME OVER THE T4 (Riley 2026-12-04: "add total income growth over T4 for the heat map"): the server's
   // cat.egi4, the budget's total income over the last four months annualized. `fig: 'growth'`: heat and sort read the
   // growth itself (a per-unit figure would only repeat Total inc), full colour 3 points off the group
-  { k: 'egi4', h: 'Inc vs T4', t: 'Total income growth over the T4 (the last four months, annualized)', refName: 'T4', fig: 'growth', span: 0.03 },
+  // A new acquisition's is a T3 (Troy 2026-12-07): its closing month is one of the last four, so it is left out (p.t4n)
+  { k: 'egi4', h: 'Inc vs T4', t: 'Total income growth over the T4 (the last four months, annualized; a T3 at a new acquisition, its closing month left out)', refName: 'T4', fig: 'growth', span: 0.03 },
   /* condensed groups (Troy 2026-11-18: "Condense sections ... with an option to break out, such as for MGMT fee,
      Insurance, and RE tax into fixed admin w option to expand into those categories. Same w Maint line items"):
      a group column (`grp` = its own key) always shows; its members (`in`) show when the group is opened */
@@ -9930,7 +9933,7 @@ function renderSummary(el) {
     const cyHas = props.filter((p) => p.cyBudgetNoi != null && p.cmp);
     const cap = sumOf((p) => p.cmp && p.cmp.capital);
     return {
-      kind, n: props.length, nRef: inc.length, cat: inc.length ? cat : null,
+      kind, n: props.length, nRef: inc.length, cat: inc.length ? cat : null, props: inc,
       ctx: { units: sumOf((p) => p.units, inc), r6: (cat['6'] || {}).ref || 0, g6108: sumOf((p) => p.cmp.ins6108, inc),
         insDollars: G ? sumOf((p) => Math.max(G.insurancePerUnit, Number(p.cmp.uwInsurance) || 0) * (p.units || 0), inc) : null },
       income: sumOf((p) => p.cmp && p.cmp.income), expense: sumOf((p) => p.cmp && p.cmp.expense), noi: sumOf((p) => p.cmp && p.cmp.noi),
@@ -10018,13 +10021,16 @@ function renderSummary(el) {
         return `<td class="${i === 0 ? 'cmp1' : ''} ${ht && ht.cls ? ht.cls : ''}"${ht && ht.style ? ` style="${ht.style}"` : ''} title="${esc(tip + (ht ? ht.tip : ''))}">${sgn$(st)}${cu ? `<div class="sumsub">${money(v.ref / cu)} → ${money(v.bud / cu)}</div>` : ''}</td>`;
       }
       const sb = c.gp ? gprShare(r.cat, c, 'bud') : null, sr = c.gp ? gprShare(r.cat, c, 'ref') : null;
-      const refName = c.refName || (r.kind === 'T12' ? 'T12' : 'UW');
+      // the T4 column: a new acquisition's is a T3; a subtotal holding both says so
+      const t4ns = c.k === 'egi4' ? [...new Set((self ? [self] : r.props || []).map((q) => q.t4n || 4))] : [];
+      const refNm = c.k === 'egi4' ? (t4ns.length > 1 ? 'T4 / T3' : `T${t4ns[0] || 4}`) : c.refName;
+      const refName = refNm || (r.kind === 'T12' ? 'T12' : 'UW');
       const shown = c.gp
         // a share of GPR: the budget's, the reference's under it; Δ $ = the change in points
         ? (mode === 'pct' ? `${gpP(sb)}<div class="sumsub">${refName} ${gpP(sr)}</div>` : mode === 'dlr' ? (sb == null || sr == null ? '—' : `${sb - sr > 0 ? '+' : ''}${((sb - sr) * 100).toFixed(2)} pts`) : mode === 'bud' ? gpP(sb) : gpP(sr))
-        : mode === 'pct' ? `${pct(g)}${cu ? `<div class="sumsub">${c.refName ? `${c.refName} ${$u(v.ref, cu)}` : $u(v.bud, cu)}</div>` : ''}` : mode === 'dlr' ? $u(v.bud - v.ref, cu) : mode === 'bud' ? $u(v.bud, cu) : $u(v.ref, cu);
+        : mode === 'pct' ? `${pct(g)}${cu ? `<div class="sumsub">${refNm ? `${refNm} ${$u(v.ref, cu)}` : $u(v.bud, cu)}</div>` : ''}` : mode === 'dlr' ? $u(v.bud - v.ref, cu) : mode === 'bud' ? $u(v.bud, cu) : $u(v.ref, cu);
       const pu = (cu ? ` (${unitTxt}: ${$u(v.ref, cu)} → ${$u(v.bud, cu)} on ${xsNum(cu)} units)` : '') + (c.gp ? ` · % of GPR: ${refName} ${gpP(sr)} → budget ${gpP(sb)}` : '');
-      const tip = `${c.t}: ${c.refName || (r.kind === 'T12' ? 'T12' : 'UW Y1')} ${money(v.ref)} → budget ${money(v.bud)} (Δ ${money(v.bud - v.ref)}, ${pct(g)})${pu}${rg ? ` · guidance: ${rg.text}, ${inn ? 'met' : 'missed'}` : ''}`;
+      const tip = `${c.t}: ${refNm || (r.kind === 'T12' ? 'T12' : 'UW Y1')} ${money(v.ref)} → budget ${money(v.bud)} (Δ ${money(v.bud - v.ref)}, ${pct(g)})${pu}${rg ? ` · guidance: ${rg.text}, ${inn ? 'met' : 'missed'}` : ''}`;
       return `<td class="${i === 0 ? 'cmp1' : ''} ${c.big ? 'big' : ''} ${c.grp ? 'sgrp' : ''} ${c.in ? 'sin' : ''} ${inn == null ? '' : inn ? 'gin' : 'gout'} ${ht && ht.cls ? ht.cls : ''}"${ht && ht.style ? ` style="${ht.style}"` : ''} title="${esc(tip + (ht ? ht.tip : ''))}">${shown}</td>`;
     }).join('');
   }
@@ -10172,7 +10178,7 @@ function renderSummary(el) {
           <th${sortAttr('cy')} title="NOI over the FY ${fyYear} budget (Jan–Dec ${fyYear}; the guidance: never below it). Hover a cell for the budget it reads · click to sort">NOI vs ${fyYear} bud${sortArrow('cy')}</th><th${sortAttr('coc')} title="Cash on cash · click to sort">CoC${sortArrow('coc')}</th><th class="l"${sortAttr('upd')} title="Click to sort">Updated${sortArrow('upd')}</th></tr>
         ${body}
       </table></div>
-      <p class="muted" style="font-size:11.5px; margin:8px 0 0">Each property's latest ${d.year} budget. The compare columns are the compare card's subtotals with the same math, always against the trailing-12 for annual budgets (the guidance is growth over the T12, whatever a budget's own compare card is set to) and against UW Year 1 for acquisitions. <span class="gin-key">Green</span> = meets the 2027 guidance memo, <span class="gout-key">red</span> = misses it${gTxt ? `: ${esc(gTxt)}` : ''}. Hover a cell for the exact target and why. The colours stay on in every view. Inc vs T4 = total income over the last four months annualized. GPR raise / Net raise (with income detail) = GPR (market rent with HAP) / net GPR (after loss to lease) per unit per month, December over January, the same in every view; the heat map reads the growth and the raise themselves, a bigger raise shading warm. Numbers typed in a budget's own target boxes are not used here. Under each growth % is the budget's dollars per unit per year (a subtotal's dollars over its units); hover a cell for the T12 / UW and budget totals.${S.sumDetail ? ' In the income detail, loss to lease, concessions and vacancy read as a share of GPR: the budget’s, with the T12 / UW share under it (Δ $: the change in points); the heat map and the sort compare that share.' : ''} Each portfolio (Minot 4, Williston 2, Basin 2, Bismarck 4, Jamestown 2) and each region opens with a subtotal (above its properties) that adds its properties' dollars, its growth on those sums; click a subtotal to collapse or open it. NOI vs ${fyYear} budget reads each property's FY ${fyYear} budget statement (Jan–Dec). Click a property to open it. Click a header to sort every property by the figure the heat map reads: its $ / unit / year (the budget’s; the T12’s in the T12 $ view), % of GPR for loss to lease, concessions and vacancy; By region ranks them inside each region.${S.sumHeat ? ` Heat map: each property's $ per unit (${mode === 'ref' ? 'the T12' : 'the budget'}; % of GPR for loss to lease, concessions and vacancy) against ${S.sumSort && S.sumSort.k && S.sumSortAll ? 'all the properties together (sorted across every property)' : 'its region together'}, the same figure the sort reads, <span class="heat-g-key">green</span> = better than that benchmark (more income / NOI, less expense per unit), <span class="heat-b-key">amber → orange → red</span> = worse, darker the further off (deepest at 30%), every property tile shaded; in the heat map the cell text is plain, the guidance stays in the tooltip, the subtotals and the Guidance column; hover a cell for both figures.` : ''}</p>`
+      <p class="muted" style="font-size:11.5px; margin:8px 0 0">Each property's latest ${d.year} budget. The compare columns are the compare card's subtotals with the same math, always against the trailing-12 for annual budgets (the guidance is growth over the T12, whatever a budget's own compare card is set to) and against UW Year 1 for acquisitions. <span class="gin-key">Green</span> = meets the 2027 guidance memo, <span class="gout-key">red</span> = misses it${gTxt ? `: ${esc(gTxt)}` : ''}. Hover a cell for the exact target and why. The colours stay on in every view. Inc vs T4 = total income over the last four months annualized (the last three at a new acquisition, whose closing month is one of the four: a T3). GPR raise / Net raise (with income detail) = GPR (market rent with HAP) / net GPR (after loss to lease) per unit per month, December over January, the same in every view; the heat map reads the growth and the raise themselves, a bigger raise shading warm. Numbers typed in a budget's own target boxes are not used here. Under each growth % is the budget's dollars per unit per year (a subtotal's dollars over its units); hover a cell for the T12 / UW and budget totals.${S.sumDetail ? ' In the income detail, loss to lease, concessions and vacancy read as a share of GPR: the budget’s, with the T12 / UW share under it (Δ $: the change in points); the heat map and the sort compare that share.' : ''} Each portfolio (Minot 4, Williston 2, Basin 2, Bismarck 4, Jamestown 2) and each region opens with a subtotal (above its properties) that adds its properties' dollars, its growth on those sums; click a subtotal to collapse or open it. NOI vs ${fyYear} budget reads each property's FY ${fyYear} budget statement (Jan–Dec). Click a property to open it. Click a header to sort every property by the figure the heat map reads: its $ / unit / year (the budget’s; the T12’s in the T12 $ view), % of GPR for loss to lease, concessions and vacancy; By region ranks them inside each region.${S.sumHeat ? ` Heat map: each property's $ per unit (${mode === 'ref' ? 'the T12' : 'the budget'}; % of GPR for loss to lease, concessions and vacancy) against ${S.sumSort && S.sumSort.k && S.sumSortAll ? 'all the properties together (sorted across every property)' : 'its region together'}, the same figure the sort reads, <span class="heat-g-key">green</span> = better than that benchmark (more income / NOI, less expense per unit), <span class="heat-b-key">amber → orange → red</span> = worse, darker the further off (deepest at 30%), every property tile shaded; in the heat map the cell text is plain, the guidance stays in the tooltip, the subtotals and the Guidance column; hover a cell for both figures.` : ''}</p>`
       : `<p class="muted">No ${d.year} budgets yet.</p>`}
     </div>`;
   el.querySelector('#sum-year').addEventListener('change', (e) => loadSummary(Number(e.target.value)));

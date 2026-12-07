@@ -1346,6 +1346,9 @@ describe('Summary panel (Troy 2026-11-10): the budget-comps rows, labels and T12
     expect(summaryLabels(10, 2026)).toEqual({ t12: 'Oct. 26 T12', t4: 'Oct. T4 Ann.', draft: 'Draft #1' });
     expect(summaryLabels(11, 2023, { t12: 'Nov. 23 T12', draft: 'Draft #2' })).toEqual({ t12: 'Nov. 23 T12', t4: 'Nov. T4 Ann.', draft: 'Draft #2' });
     expect(summaryLabels(null, null).t12).toBe('T12');
+    // a new acquisition's column is a T3 (its closing month left out); a typed header still wins
+    expect(summaryLabels(11, 2026, null, 3).t4).toBe('Nov. T3 Ann.');
+    expect(summaryLabels(11, 2026, { t4: 'Mine' }, 3).t4).toBe('Mine');
   });
   it('trailing12 { back } gives the window that ended earlier — only when every month of it is on file', () => {
     // 14 months on file: Sep 2025 .. Oct 2026, rent rising 100 a month

@@ -14,6 +14,8 @@ export interface BudgetEmailInput {
   /** the T12 the values are built on when earlier than the one compared to (Values on, Troy 2026-12-03): "Oct." */
   valuesMon?: string | null;
   t12: SummaryCol | null; t4: SummaryCol | null; bud: SummaryCol;
+  /** what the T4 column is called: "T3" at a new acquisition (its closing month left out), else "T4" */
+  t4Name?: string;
   /** the budget's cash-on-cash (as the KPI tile) and the T12's */
   coc: number | null;
   /** the FY budget (the calendar year before this one): its NOI, annualized */
@@ -62,9 +64,10 @@ type Item = string | { text: string; sub: Item[] };
 export function budgetEmailItems(d: BudgetEmailInput): Item[][] {
   const t12Lab = `${d.t12Mon} T12`.trim();
   const { bud, t12, t4 } = d;
+  const T4 = d.t4Name || 'T4';
   const vsBoth = (b: number, k: (c: SummaryCol) => number): string => {
     const g12 = t12 ? growth(b, k(t12)) : null, g4 = t4 ? growth(b, k(t4)) : null;
-    return `${moves(g12)} over ${t12Lab}${g4 != null ? `, ${pctTxt(g4)} over T4` : ''}`;
+    return `${moves(g12)} over ${t12Lab}${g4 != null ? `, ${pctTxt(g4)} over ${T4}` : ''}`;
   };
   const items: Item[] = [];
   const sections: Item[][] = [];
@@ -112,7 +115,7 @@ export function budgetEmailItems(d: BudgetEmailInput): Item[][] {
   const mnt = (c: SummaryCol) => c.inHouse + c.exterior + c.contract + c.rehab;
   if (mnt(bud)) {
     const g12 = t12 ? growth(mnt(bud), mnt(t12)) : null, g4 = t4 ? growth(mnt(bud), mnt(t4)) : null;
-    ex.push(`Total maintenance is budgeted at ${d.units ? `${kTxt(mnt(bud) / d.units)}/door` : KTXT(mnt(bud))}${g12 != null ? `, ${moves(g12, 'increasing', 'decreasing')} over ${t12Lab}` : ''}${g4 != null ? ` and ${moves(g4, 'increasing', 'decreasing')} over T4` : ''}.`);
+    ex.push(`Total maintenance is budgeted at ${d.units ? `${kTxt(mnt(bud) / d.units)}/door` : KTXT(mnt(bud))}${g12 != null ? `, ${moves(g12, 'increasing', 'decreasing')} over ${t12Lab}` : ''}${g4 != null ? ` and ${moves(g4, 'increasing', 'decreasing')} over ${T4}` : ''}.`);
   }
   sections.push([{ text: 'Expenses', sub: ex }]);
 

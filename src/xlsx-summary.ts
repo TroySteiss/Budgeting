@@ -38,6 +38,8 @@ export interface PanelSpec {
   /** how the T12 column was built (spec 1.5), printed under the title */
   basis?: string;
   labels: { t12: string; t4: string; draft: string };
+  /** what the T4 column is called in the notes: "T3" at a new acquisition, "T4 / T3" on a mixed portfolio */
+  t4Name?: string;
   capital: number; units: number;
   /** cached results */
   t12: SummaryCol | null; t4: SummaryCol | null; bud: SummaryCol | null;
@@ -170,18 +172,19 @@ export function fillSummaryPanel(ws: ExcelJS.Worksheet, spec: PanelSpec): void {
 
   // the growth notes down column G: a label, and its figure on the row below
   const C = spec.t12, D = spec.t4, E = spec.bud;
+  const T4 = spec.t4Name || 'T4';
   const maint = (c: SummaryCol) => c.inHouse + c.exterior + c.contract + c.rehab;
   const note = (lr: number, text: string, vr: number, formula: string, result: number | string, fill: string, fmt = PCT1, center = false) => {
     const l = ws.getCell(`G${lr}`); l.value = text; l.border = { top: MED, left: MED, right: MED }; if (center) l.alignment = { horizontal: 'center' };
     const v = put(`G${vr}`, formula, result, fmt); v.fill = solid(fill); v.alignment = { horizontal: 'center' }; v.border = { bottom: MED, left: MED, right: MED };
   };
-  note(7, 'Rental Income Growth over T4', 8, 'IF(D8<>0,(E8-D8)/D8,"")', E && D ? gr(E.rental, D.rental) : '', GREEN);
-  note(9, 'Total Income Growth over T4', 10, 'IF(D10<>0,(E10-D10)/D10,"")', E && D ? gr(E.income, D.income) : '', GREEN);
-  note(15, 'Payroll Growth over T4', 16, 'IF(D16<>0,(E16-D16)/D16,"")', E && D ? gr(E.payroll, D.payroll) : '', GREEN, PCT1, true);
-  note(18, 'Maintenance Expense Growth over T4', 19, 'IF(SUM(D19:D22)<>0,(SUM(E19:E22)-SUM(D19:D22))/(SUM(D19:D22)),"")', E && D ? gr(maint(E), maint(D)) : '', GREEN, PCT1, true);
+  note(7, `Rental Income Growth over ${T4}`, 8, 'IF(D8<>0,(E8-D8)/D8,"")', E && D ? gr(E.rental, D.rental) : '', GREEN);
+  note(9, `Total Income Growth over ${T4}`, 10, 'IF(D10<>0,(E10-D10)/D10,"")', E && D ? gr(E.income, D.income) : '', GREEN);
+  note(15, `Payroll Growth over ${T4}`, 16, 'IF(D16<>0,(E16-D16)/D16,"")', E && D ? gr(E.payroll, D.payroll) : '', GREEN, PCT1, true);
+  note(18, `Maintenance Expense Growth over ${T4}`, 19, 'IF(SUM(D19:D22)<>0,(SUM(E19:E22)-SUM(D19:D22))/(SUM(D19:D22)),"")', E && D ? gr(maint(E), maint(D)) : '', GREEN, PCT1, true);
   note(22, 'Total Expense Growth net of MGMT and RE Tax', 23, 'IF(C23<>0,((E23-(E13-C13+E14-C14))-C23)/C23,"")', E && C && C.expense ? ((E.expense - (E.tax - C.tax + E.fee - C.fee)) - C.expense) / C.expense : '', GREEN, PCT1, true);
-  note(25, 'Total NOI Growth over T4', 26, 'IF(D26<>0,(E26-D26)/D26,"")', E && D ? gr(E.noi, D.noi) : '', GREEN);
-  note(31, 'NOI Growth Excluding RE Tax (T4)', 32, 'IF((D26+(D13-E13))<>0,(E26-(D26+(D13-E13)))/(D26+(D13-E13)),"")', E && D && (D.noi + (D.tax - E.tax)) ? (E.noi - (D.noi + (D.tax - E.tax))) / (D.noi + (D.tax - E.tax)) : '', GREEN);
+  note(25, `Total NOI Growth over ${T4}`, 26, 'IF(D26<>0,(E26-D26)/D26,"")', E && D ? gr(E.noi, D.noi) : '', GREEN);
+  note(31, `NOI Growth Excluding RE Tax (${T4})`, 32, 'IF((D26+(D13-E13))<>0,(E26-(D26+(D13-E13)))/(D26+(D13-E13)),"")', E && D && (D.noi + (D.tax - E.tax)) ? (E.noi - (D.noi + (D.tax - E.tax))) / (D.noi + (D.tax - E.tax)) : '', GREEN);
   note(33, 'NOI Growth Excluding RE Tax & MGMT FEE (T12)', 34, 'IF(C26<>0,((E26+(E13-C13+E14-C14))-C26)/C26,"")', E && C && C.noi ? ((E.noi + (E.tax - C.tax + E.fee - C.fee)) - C.noi) / C.noi : '', BLUE, PCT2);
 
   /* ---- the extra block, in the panel's own style: the three-column outline, T12 blue / T4 green, GR% in F ---- */
@@ -265,6 +268,8 @@ export interface ScheduleRow {
   /** NOI of the trailing-12 windows on file, oldest first (null = not on file) */
   trend: (number | null)[];
   noi: number | null; cyBudgetNoi: number | null; t4Income: number | null; budIncome: number | null;
+  /** 3 when the site's "T4" is a T3 (a new acquisition, its closing month left out) */
+  t4n?: number;
   taxInc: number | null; feeInc: number | null;
   /** Raw Data cells holding the current-year budget NOI and each trend window's NOI (quoted references) */
   cyRef?: string | null; trendRefs?: (string | null)[];
@@ -291,7 +296,8 @@ export function fillSchedule(ws: ExcelJS.Worksheet, top: number, heading: string
   win.forEach((i, k) => head(col.trend[k], `${trendLabels[i]} T12 NOI Trend`));
   head(col.noi, `${year} NOI Budget`);
   win.forEach((i, k) => head(col.g[k], `${trendLabels[i]} T12 NOI Growth`));
-  head(col.overBud, cyHead); head(col.incT4, 'Income Growth over T4'); head(col.tax, 'RE Tax Increase'); head(col.fee, 'MGMT Fee Increase');
+  const t3s = rows.filter((r) => r.t4n === 3).map((r) => r.code.toUpperCase());
+  head(col.overBud, cyHead); head(col.incT4, `Income Growth over T4${t3s.length ? ` (T3: ${t3s.join(', ')})` : ''}`); head(col.tax, 'RE Tax Increase'); head(col.fee, 'MGMT Fee Increase');
   win.forEach((i, k) => head(col.adj[k], `NOI Increase Tax and MGMT Fee Adjusted ${trendLabels[i]} T12`));
 
   const first = hr + 1, last = hr + rows.length;

@@ -1511,7 +1511,17 @@ export async function loadBudget(id: number, opts: { extraActual?: StmtData | nu
       const nMonths = covered(budgetRefCal).filter(Boolean).length;
       refs.push({ key: 'budget', label: budgetRefLabel(shownBudgetPeriod), period: `${fillLabel}${shownBudgetPeriod || ''}`, ...refColumn(budgetRefCal), nMonths });
     }
-    if (actualCal && t12) { const a4 = annualizedFromCal(actualCal, t12.lastMonth, 4); if (Object.keys(a4).length) refs.push({ key: 'ann4', label: '4 mo annualized', period: '', ...refColumn(a4) }); }
+    /* T3 FOR A NEW ACQUISITION (Troy 2026-12-07: "For new acquisitions, please make the T4 column in the summary based
+       off of a T3 ... it is throwing those %'s off wildly"): when the closing month is one of the last four, the four
+       months start on that partial month (Bismarck 4 / Jamestown 2 closed Aug 2026: their T4 was Aug–Nov), so the
+       column is the last three months × 4. `nMonths` (3 or 4) names it T3 / T4 on the Summary, panel, email, workbook. */
+    if (actualCal && t12) {
+      const cl = /^(\d{4})-(\d{1,2})/.exec(acquisition?.start || '');
+      const back = cl && t12End ? (t12End.year * 12 + t12End.month) - (Number(cl[1]) * 12 + Number(cl[2])) : null;
+      const n4 = back != null && back >= 0 && back < 4 ? 3 : 4;
+      const a4 = annualizedFromCal(actualCal, t12.lastMonth, n4);
+      if (Object.keys(a4).length) refs.push({ key: 'ann4', label: `${n4} mo annualized`, period: n4 === 3 ? 'T3: the closing month left out' : '', ...refColumn(a4), nMonths: n4 });
+    }
     // UW for the calendar year (Troy 2026-11-12, a new acquisition): each category n1/12 of the Year-1 plan plus n2/12
     // of it on the UW Year-2 trend, months shaped by the property's history (acqCalendarPlan.target). The default
     // reference while the acquisition plan runs the year; the T12 / T3 / CY budget stay selectable.
@@ -1702,6 +1712,8 @@ function uwBasisView(lb: LoadedBudget): any {
 }
 const feedsNoiGl = (gl: string): boolean => { const n = parseInt(gl, 10); return Number.isFinite(n) && ((n >= 4994 && n <= 5189) || (n >= 6101 && n <= 7069)); };
 
+/** the months in the Summary's "T4" column: 3 at a new acquisition whose closing month is one of the last four, else 4 */
+const t4n_ = (lb: LoadedBudget): number => (lb.refs.find((x) => x.key === 'ann4')?.nMonths === 3 ? 3 : 4);
 /** The Summary panel's data for one budget: the T12 column, the 4-months-annualized column and
     the budget itself, in the workbook's rows (shared/annual.ts summaryColumn). */
 function summaryOf(lb: LoadedBudget, lines: BudgetLine[]) {
@@ -1714,6 +1726,7 @@ function summaryOf(lb: LoadedBudget, lines: BudgetLine[]) {
   };
   const t12 = colOf('actual');
   let t4 = colOf('ann4');
+  const t4n = t4n_(lb);
   // the workbook carries the T12's interest in the T4 column (interest is not annualized off four months)
   if (t4 && t12) t4 = { ...t4, interest: t12.interest, cashFlow: r2(t4.noi - t12.interest + t4.mtg1 + t4.mtg2) };
   // NOI vs the FY budget (the calendar year before this budget's: Troy 2026-11-19), not a budget over the T12 window
@@ -1729,7 +1742,7 @@ function summaryOf(lb: LoadedBudget, lines: BudgetLine[]) {
   const sp = { t12: spOf(lb.refs.find((x) => x.key === 'actual')), t4: spOf(lb.refs.find((x) => x.key === 'ann4')), bud: r2(sum(totals.get('7500') || zero12())), cy: fyRc ? spOf(fyRc) : spOf(budRef) };
   return {
     cy, cyLabel: fyb ? fyb.label : budRef ? budRef.label : null, sp,
-    labels: summaryLabels(lb.t12End?.month, lb.t12End?.year, lb.budget.inputs?.summaryLabels),
+    labels: summaryLabels(lb.t12End?.month, lb.t12End?.year, lb.budget.inputs?.summaryLabels, t4n), t4n,
     capital: Number(lb.budget.inputs?.capital) || 0,
     units: Number(lb.budget.inputs?.units) || 0,
     t12, t4, bud,
@@ -4502,7 +4515,7 @@ export function reviewArgs(lb: LoadedBudget, prop: any, compName: string): Revie
       budget: lb.budgetCal, budgetLabel: lb.refs.find((r) => r.key === 'budget')?.label || 'CY budget',
     } : null,
     // the Budget Comps sheet: its column headers, the property's region, the T12 NOI windows on file
-    summaryLabels: summaryLabels(lb.t12End?.month, lb.t12End?.year, lb.budget.inputs?.summaryLabels),
+    summaryLabels: summaryLabels(lb.t12End?.month, lb.t12End?.year, lb.budget.inputs?.summaryLabels, t4n_(lb)),
     region: String(prop?.market || '').trim() || 'Other',
     noiTrend: lb.noiTrend.map((t) => ({ label: t.label, noi: t.noi })),
     t12Basis: t12BasisText(lb),
@@ -4741,7 +4754,7 @@ const summaryEmailRoute = h(async (req, res) => {
   const mail = budgetEmail({
     propName: String(prop.name || lb.budget.property_code.toUpperCase()), propCode: lb.budget.property_code,
     city: String(prop.market || '').replace(/,?\s+[A-Z]{2}$/, '').trim(), year, units: s.units, capital,
-    t12Mon: mon, valuesMon: valuesOnOf(lb)?.mon ?? null, t12: s.t12, t4: s.t4, bud: s.bud, coc: k.coc,
+    t12Mon: mon, valuesMon: valuesOnOf(lb)?.mon ?? null, t12: s.t12, t4: s.t4, t4Name: `T${s.t4n}`, bud: s.bud, coc: k.coc,
     fy: s.cyBudgetNoi != null ? { year: year - 1, noi: s.cyBudgetNoi } : null,
     dist: distQ,
     fee: { pct: Number(inputs.mgmtPct || feeD.pct || 0), byQuarter: Array.isArray(feeD.byQuarter) ? feeD.byQuarter : null, picked: Array.isArray(feeD.picked) ? feeD.picked : null, rates: Array.isArray(feeD.rates) ? feeD.rates.map(Number) : null },
