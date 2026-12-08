@@ -1033,11 +1033,13 @@ select.bst option { background: var(--panel); color: var(--ink); font-weight: 40
 .bst-in_review { background-color: #fbecd0; color: #8a5a00; }
 .bst-submitted { background-color: #dde8f7; color: #1f4f8f; }
 .bst-approved { background-color: #dcefe2; color: #1f6b3a; }
+.bst-posted { background-color: #1f6b3a; color: #fff; }   /* Posted: dark green (Troy 2026-12-08) */
 [data-theme="dark"] .bst-in_review { background-color: #3d3018; color: #f0c674; }
 [data-theme="dark"] .bst-pending_revisions { background-color: #3f1f1c; color: #f0a39a; }
 [data-theme="dark"] .bst-rc_review { background-color: #2e2340; color: #c8a8f0; }
 [data-theme="dark"] .bst-submitted { background-color: #1c2c44; color: #9cc0f0; }
 [data-theme="dark"] .bst-approved { background-color: #1f3a2a; color: #9fd9b0; }
+[data-theme="dark"] .bst-posted { background-color: #2f8a4f; color: #fff; }
 /* a subtotal's counts: one small chip per status */
 .bstn { display: inline-block; min-width: 18px; text-align: center; border-radius: 9px; padding: 0 5px; margin-right: 3px; font-size: 10.5px; font-weight: 700; }
 /* Summary: the status pill sits left of the property's code and name, one width so the names line up */

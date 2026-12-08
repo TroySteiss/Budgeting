@@ -772,9 +772,9 @@ function renderDash(el) {
       <button data-x="csv" title="The Yardi budget upload CSV for each budget, the same file its own export gives (5160 folded into 5161, HAP out of GPR where its lines are $0). One budget downloads as its CSV; several come as a zip, a folder per region with its Yardi Uploads">⬇ Yardi CSVs (one per property)</button>
       <button data-x="imp" title="Bring edited Budget Draft workbooks back in, several at once: pick or drop the .xlsx files (or the drafts zip). Each goes to its budget's import review, where every GL is accepted, flagged or denied — nothing changes before that.">⇪ Import edited drafts…</button>
       <button data-x="zip" title="ZIP of every export: one folder per region (Minot, Williston-Watford, Bismarck-Jamestown), each with its Yardi Uploads per year + Budget Drafts — each budget saved as an iteration">⬇ All exports (zip)</button>
-      <button data-x="recalc" title="Re-run every formula on the ticked budgets (when none is ticked: all of the year's but those Submitted or Approved — tick one to include it), so a changed default or formula reaches each one. Shows NOI before and after per budget first; hand-typed lines stay; each budget gets a save point.">↻ Recalculate…</button>
+      <button data-x="recalc" title="Re-run every formula on the ticked budgets (when none is ticked: all of the year's but those Submitted, Approved or Posted — tick one to include it), so a changed default or formula reaches each one. Shows NOI before and after per budget first; hand-typed lines stay; each budget gets a save point.">↻ Recalculate…</button>
       <button data-x="act" title="Partial-month rule off the budget as it sits in Yardi: upload the month-end Property Comparison (Cash) + each property's budget CSV — every CSV comes back with the closed month set 1:1 to what posted">✓ Actualize from Yardi CSVs…</button>`, (menu) => {
-      menu.querySelector('[data-x="recalc"]').addEventListener('click', () => { const ids = selectedIds(); if (ids.length) { openRecalcMany(ids.map(Number)); return; } const h = holdFinal(shownIds()); if (!h.ids.length && h.held.length) { alert(`Every budget shown is Submitted or Approved (${h.held.map((x) => x.label).join(', ')}), so none is recalculated. Tick one to recalculate it.`); return; } openRecalcMany(h.ids, h.held); });
+      menu.querySelector('[data-x="recalc"]').addEventListener('click', () => { const ids = selectedIds(); if (ids.length) { openRecalcMany(ids.map(Number)); return; } const h = holdFinal(shownIds()); if (!h.ids.length && h.held.length) { alert(`Every budget shown is Submitted, Approved or Posted (${h.held.map((x) => x.label).join(', ')}), so none is recalculated. Tick one to recalculate it.`); return; } openRecalcMany(h.ids, h.held); });
       // one workbook per property (Troy 2026-11-18: "I do not want conjoined budgets like this")
       menu.querySelector('[data-x="pf"]').addEventListener('click', () => {
         const ids = selectedIds().length ? selectedIds() : shownIds();
@@ -3553,7 +3553,7 @@ async function openDefaultFormulas(focusSection) {
       const ids = (r.follow || []).map((x) => x.id);
       const h = holdFinal(ids);
       if (h.ids.length) openRecalcMany(h.ids, h.held);
-      else alert(h.held.length ? `Saved. The budgets on the defaults are all Submitted or Approved (${h.held.map((x) => x.label).join(', ')}): none is recalculated. Tick one on the dashboard and Recalculate… to bring it onto the new defaults.` : 'Saved. No budget is on the defaults right now; budgets started on them later will use this.');
+      else alert(h.held.length ? `Saved. The budgets on the defaults are all Submitted, Approved or Posted (${h.held.map((x) => x.label).join(', ')}): none is recalculated. Tick one on the dashboard and Recalculate… to bring it onto the new defaults.` : 'Saved. No budget is on the defaults right now; budgets started on them later will use this.');
     } catch (e) { q('#df-err').textContent = e.message; go.disabled = false; }
   });
 }
@@ -3911,7 +3911,7 @@ function openNotesPaste(opts = {}) {
 /* SUBMITTED AND APPROVED ARE HELD (Troy 2026-12-07: "I do not want to apply any recalculations to anything in
    'Submitted', or 'approved' yet"): a recalculation nobody aimed at one budget (the dashboard's Recalculate… with
    nothing ticked, the follow-up to a default-formula change) leaves them out and names them; ticking one includes it. */
-const FINAL_STATUSES = ['submitted', 'approved'];
+const FINAL_STATUSES = ['submitted', 'approved', 'posted'];   // Posted (2026-12-08) is past Approved, so held too
 function holdFinal(ids) {
   const byId = new Map(((S.state && S.state.budgets) || []).map((b) => [Number(b.id), b]));
   const held = [], keep = [];
@@ -3933,7 +3933,7 @@ async function openRecalcMany(ids, held = []) {
     // after saving, the save's own result has no line lists: keep the preview's
     const byId = new Map(((preview && preview.budgets) || []).map((x) => [x.id, x]));
     dlg.innerHTML = `<h2>Recalculate ${ids.length} budget${ids.length === 1 ? '' : 's'}</h2>
-      ${held.length ? `<p class="muted" style="font-size:12px; margin:0 0 6px" title="Tick a budget on the dashboard to recalculate it whatever its status">Left out, Submitted or Approved: ${esc(held.map((x) => x.label).join(', '))}.</p>` : ''}
+      ${held.length ? `<p class="muted" style="font-size:12px; margin:0 0 6px" title="Tick a budget on the dashboard to recalculate it whatever its status">Left out, Submitted, Approved or Posted: ${esc(held.map((x) => x.label).join(', '))}.</p>` : ''}
       <p class="muted" style="font-size:12px; margin:0 0 8px">${done ? 'Done. Each budget that changed has a save point named "Before recalculating all".' : 'Preview: nothing is saved yet. Every formula is re-run on the current defaults and inputs; hand-typed lines stay as they are. Click a budget for every line it moves, then a line for its months.'}</p>
       ${r ? `<div style="max-height:60vh; overflow:auto"><table class="list rc-many"><tr><th>Budget</th><th>Lines that move</th><th>NOI before</th><th>NOI after</th><th>Change</th><th>Biggest moves</th></tr>
         ${r.budgets.map((x) => {
@@ -4680,7 +4680,7 @@ async function openChangeLog(b) {
 
 /* ---- calculated on older formulas? ---- */
 function staleCalc(bv) { return !!bv.engineVersion && bv.budget.calc_version !== bv.engineVersion; }
-/* a Submitted or Approved budget says nothing about older formulas (Troy 2026-12-07: "I dont want it to show in a banner for
+/* a Submitted, Approved or Posted budget says nothing about older formulas (Troy 2026-12-07: "I dont want it to show in a banner for
    approved or submitted ... I dont want the summary to show a caution symbol either"): no bar, no export nag, no Summary ⚠ */
 const staleShown = (bv) => staleCalc(bv) && !FINAL_STATUSES.includes(bv.budget.status);
 function staleBannerHtml(bv) {
@@ -9764,7 +9764,7 @@ function editorViewToggle(main) {
 // a budget's workflow status (Troy 2026-12-01: "make the summary page include a status indicator"); keep in step with
 // BUDGET_STATUSES in src/routes.ts. Set by hand only: nothing moves a budget along on its own.
 // (Troy 2026-12-01: Pending revisions before Draft; In review renamed TS Review, its key kept so saved budgets keep it; RC Review after it)
-const BUDGET_STATUSES = [['pending_revisions', 'Pending revisions'], ['draft', 'Draft'], ['in_review', 'TS Review'], ['rc_review', 'RC Review'], ['submitted', 'Submitted'], ['approved', 'Approved']];
+const BUDGET_STATUSES = [['pending_revisions', 'Pending revisions'], ['draft', 'Draft'], ['in_review', 'TS Review'], ['rc_review', 'RC Review'], ['submitted', 'Submitted'], ['approved', 'Approved'], ['posted', 'Posted']];   // Posted: Troy 2026-12-08, dark green
 const bstLabel = (v) => (BUDGET_STATUSES.find(([k]) => k === v) || [v, v || 'Draft'])[1];
 const bstPill = (v) => `<span class="bst bst-${esc(v || 'draft')}">${esc(bstLabel(v || 'draft'))}</span>`;
 // the pill as a picker: changes the budget's status in place

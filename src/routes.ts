@@ -2688,7 +2688,7 @@ async function monthActualsPreview(p: ComparisonActualsParsed, only?: string[] |
           shownNow: lb0.t12Basis?.used || null, linesOn: lb0.calc?.prior?.through || lb0.t12Basis?.used || null, t12After: lb1?.t12Basis?.used || null,
           waiting: ((b.inputs?.t12Review?.rows || []) as any[]).filter((r) => !r.follows).length,
           now, after: lb1 && B ? kOf(lb1, B) : null, lines: own, follows: rv ? rv.rows.length - own : 0, kept: rv ? rv.kept : [],
-          pick: linked && !gaps.length && own > 0 && Number(b.year) > p.calYear && !['submitted', 'approved'].includes(b.status) });
+          pick: linked && !gaps.length && own > 0 && Number(b.year) > p.calYear && !['submitted', 'approved', 'posted'].includes(b.status) });
       }
       row.action = row.budgets.some((b: any) => b.pick) ? 'apply' : 'import';
     }
@@ -3682,7 +3682,7 @@ async function loadDefaultRules(): Promise<Record<string, AnnualRule>> {
   try { return ((await query('select default_rules from app_meta where id=1')).rows[0]?.default_rules as any) || {}; } catch { return {}; }
 }
 // a budget's workflow status; keep in step with BUDGET_STATUSES in public/app.js
-const BUDGET_STATUSES = ['pending_revisions', 'draft', 'in_review', 'rc_review', 'submitted', 'approved'];   // in_review shows as "TS Review"
+const BUDGET_STATUSES = ['pending_revisions', 'draft', 'in_review', 'rc_review', 'submitted', 'approved', 'posted'];   // in_review shows as "TS Review"; posted = in Yardi (Troy 2026-12-08)
 const DEFAULT_SHAPES = new Set(['actual', 'wavg', 'flat', 'curve', 'avgnz', 'last', 'turns']);
 async function defaultFormulasView() {
   const coa = await loadCoa();
