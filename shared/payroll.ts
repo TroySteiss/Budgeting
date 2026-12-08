@@ -25,6 +25,8 @@ export interface StaffingPerson {
   gl?: string | null;
   /** a companion split ticked on the Payroll tab (payroll_splits): `pct` of the `from` allocation sits at `to` */
   split?: { from: string; to: string; pct: number } | null;
+  /** the staffing file's own share at a companion (`to`) that was put back on `from` because the person is not ticked */
+  folded?: { from: string; to: string; pct: number } | null;
 }
 
 /** One person out of the payroll DETAIL report: canonical title, the GL their
@@ -51,22 +53,43 @@ export const PAY_PERIODS_PER_YEAR = 26;
 export const RM_CORPORATE_SHARE = 0.30;
 /* COMPANION PAYROLL SPLITS (Troy 2026-11-30: "For Payroll ONLY on TPND, 41.11% of specific people get allocated to Corp
    tenant"): the property pairs a person's share can be split across, and the share that moves. Only people ticked on the
-   Payroll tab move (applyPayrollSplits); nobody is split by default. */
+   Payroll tab move (applyPayrollSplits); nobody is split by default. Troy 2026-12-08 ("It is moving all wages over, even
+   though not all employees are booked from TPND to TPNDC"): the staffing file's own TPNDC column is NOT a booking. */
 export const PAYROLL_SPLITS: { from: string; to: string; pct: number }[] = [{ from: 'tpnd', to: 'tpndc', pct: 0.4111 }];
-/** Move `pct` of each ticked person's `from` allocation to `to` (added to any `to` share they already have). The person
-    keeps the same total share; `split` records what was done. Pure on the array it is given (mutates the people). */
-export function applyPayrollSplits(people: StaffingPerson[], splits: { person_key: string; from_code: string; to_code: string; pct: number }[]): void {
+/** Only the people ticked on the Payroll tab book to a companion. For each pair (`pairs`, default PAYROLL_SPLITS) a
+    person's `from` + `to` shares are one share at the property (the staffing file's own `to` column is not a booking):
+    - not ticked: the whole share sits at `from` (`folded` records what the file had at `to`);
+    - ticked: `pct` of the whole share sits at `to`, the rest at `from`.
+    A tick for a pair not in `pairs` moves `pct` of the `from` share on top of any `to` share. The person keeps the same
+    total share; `split` records the tick. Mutates the people it is given. */
+export function applyPayrollSplits(people: StaffingPerson[], splits: { person_key: string; from_code: string; to_code: string; pct: number }[],
+  pairs: { from: string; to: string }[] = PAYROLL_SPLITS): void {
   const by = new Map(splits.map((x) => [String(x.person_key), x]));
+  const r6 = (v: number) => Math.round(v * 1e6) / 1e6;
   for (const p of people) {
+    if (!p.allocations) continue;
     const sp = by.get(String(p.key));
+    for (const pr of pairs) {
+      if (sp && sp.from_code === pr.from && sp.to_code === pr.to) continue;
+      const to = p.allocations.find((a) => a.code === pr.to);
+      if (!to || !to.pct) continue;
+      const from = p.allocations.find((a) => a.code === pr.from);
+      if (from) from.pct = r6(from.pct + to.pct);
+      else p.allocations.push({ code: pr.from, pct: to.pct });
+      p.folded = { from: pr.from, to: pr.to, pct: to.pct };
+      p.allocations = p.allocations.filter((a) => a !== to);
+    }
     if (!sp) continue;
     const pct = Math.min(1, Math.max(0, Number(sp.pct) || 0));
-    const from = (p.allocations || []).find((a) => a.code === sp.from_code);
-    if (!from || !from.pct || !pct) continue;
-    const moved = Math.round(from.pct * pct * 1e6) / 1e6;
-    from.pct = Math.round((from.pct - moved) * 1e6) / 1e6;
+    const from = p.allocations.find((a) => a.code === sp.from_code);
     const to = p.allocations.find((a) => a.code === sp.to_code);
-    if (to) to.pct = Math.round((to.pct + moved) * 1e6) / 1e6;
+    const paired = pairs.some((x) => x.from === sp.from_code && x.to === sp.to_code);
+    const base = (from?.pct || 0) + (paired ? to?.pct || 0 : 0);
+    if (!base || !pct) continue;
+    const moved = r6(base * pct);
+    const stay = r6(base - moved);
+    if (from) from.pct = stay; else p.allocations.push({ code: sp.from_code, pct: stay });
+    if (to) to.pct = paired ? moved : r6(to.pct + moved);
     else p.allocations.push({ code: sp.to_code, pct: moved });
     p.split = { from: sp.from_code, to: sp.to_code, pct };
   }

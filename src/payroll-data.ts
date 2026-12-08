@@ -15,9 +15,10 @@ export async function loadSnapshotPeople(snapshotId: number): Promise<StaffingPe
   // already loaded without any re-upload
   normalizePayBasis(people);
   normalizeRmCorporateShare(people);
-  // the companion splits ticked on the Payroll tab (TPND -> TPNDC 41.11%): wages, head counts and the tab all read them
+  // the companion splits ticked on the Payroll tab (TPND -> TPNDC 41.11%): wages, head counts and the tab all read them.
+  // Always applied: an un-ticked person's staffing-file TPNDC share goes back to TPND (Troy 2026-12-08)
   const splits = (await query('select person_key, from_code, to_code, pct from payroll_splits').catch(() => ({ rows: [] }))).rows as any[];
-  if (splits.length) applyPayrollSplits(people, splits);
+  applyPayrollSplits(people, splits);
   return people;
 }
 export const regionOf = (p: { market?: string }): string => String(p.market || '').trim() || 'Other';

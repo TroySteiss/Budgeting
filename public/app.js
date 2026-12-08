@@ -8044,12 +8044,12 @@ function paySplitHtml(p) {
     const on = !!(p.split && p.split.from === d.from);
     if (!on && !(p.allocations || []).some((a) => a.code === d.from && a.pct)) return '';
     const txt = `${d.from.toUpperCase()} ${+(d.pct * 100).toFixed(2)}% → ${d.to.toUpperCase()}`;
-    // the roster may already give this person a share of the companion (C&P techs: TPND 10% / TPNDC 7%): ticking moves
-    // the split share of what is left at TPND on top of it
-    const has = !on && (p.allocations || []).find((a) => a.code === d.to && a.pct);
-    const warn = has ? ` ⚠ The roster already puts ${+(has.pct * 100).toFixed(2)}% at ${d.to.toUpperCase()}; ticking moves ${+(d.pct * 100).toFixed(2)}% of the remaining ${d.from.toUpperCase()} share on top of it.` : '';
+    // the staffing file may give this person a share of the companion (C&P techs: TPND 10% / TPNDC 7%). It is not a
+    // booking (Troy 2026-12-08): un-ticked, the whole share sits at TPND; ticked, the split share of the whole moves
+    const has = !on && p.folded && p.folded.to === d.to ? p.folded : null;
+    const warn = has ? ` The staffing file puts ${+(has.pct * 100).toFixed(2)}% at ${d.to.toUpperCase()}; until ticked it is booked to ${d.from.toUpperCase()}.` : '';
     if (!admin) return on ? ` <span class="pay-split on" title="${esc(`${+(d.pct * 100).toFixed(2)}% of this person's ${d.from.toUpperCase()} share is allocated to ${d.to.toUpperCase()}`)}">⇢ ${esc(txt)}</span>` : '';
-    return ` <label class="pay-split${on ? ' on' : ''}" title="${esc(on ? `Ticked: ${+(d.pct * 100).toFixed(2)}% of this person's ${d.from.toUpperCase()} share sits at ${d.to.toUpperCase()} (shown in the split). Untick to put it back.` : `Tick to move ${+(d.pct * 100).toFixed(2)}% of this person's ${d.from.toUpperCase()} share to ${d.to.toUpperCase()}. Budgets pick it up on Recalc.${warn}`)}"><input type="checkbox" data-paysplit="${esc(p.key)}" data-from="${esc(d.from)}" ${on ? 'checked' : ''}> ${esc(txt)}${has ? ' ⚠' : ''}</label>`;
+    return ` <label class="pay-split${on ? ' on' : ''}" title="${esc(on ? `Ticked: ${+(d.pct * 100).toFixed(2)}% of this person's ${d.from.toUpperCase()} share sits at ${d.to.toUpperCase()} (shown in the split). Untick to put it back.` : `Tick if this person is booked to ${d.to.toUpperCase()}: ${+(d.pct * 100).toFixed(2)}% of their ${d.from.toUpperCase()} share moves there. Budgets pick it up on Recalc.${warn}`)}"><input type="checkbox" data-paysplit="${esc(p.key)}" data-from="${esc(d.from)}" ${on ? 'checked' : ''}> ${esc(txt)}${has ? ' *' : ''}</label>`;
   }).join('');
 }
 function payRowHtml(r) {

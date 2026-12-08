@@ -284,7 +284,7 @@ export function buildCompanion(a: CompanionArgs): CompanionBuild {
       for (const [gl, m] of roster) put(gl, m, ownPay.has(gl) ? { kind: 'ownHistory', growth: Number(ownH[gl]) || 0, was: 'payroll' }
         : { kind: 'payroll', from: 'roster', ...(gl in wageAdj ? { tpndAdj: wageAdj[gl] } : {}) });
       checks.push({ key: 'payroll', ok: true, label: 'Payroll: the Payroll tab\'s TPNDC allocation (D5)',
-        detail: coWage.size ? `Wages of the people ticked to TPNDC; the other payroll lines at TPND's ratio to wages${ownPay.size ? ` (${[...ownPay].sort().join(', ')} from ${code.toUpperCase()}'s own T12)` : ''}.` : 'Nobody on the Payroll tab is allocated to TPNDC, so TPNDC carries no payroll.' });
+        detail: coWage.size ? `Wages of the people ticked to TPNDC; the other payroll lines at TPND's ratio to wages${ownPay.size ? ` (${[...ownPay].sort().join(', ')} from ${code.toUpperCase()}'s own T12)` : ''}.` : "Nobody is ticked to TPNDC on the Payroll tab, so TPNDC carries no payroll (the staffing file's own TPNDC column books to TPND)." });
       // the Payroll tab's wages against what the companion has been charged (Troy 2026-12-07): ratios only, no pay figures
       if (a.ownT12) {
         const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];

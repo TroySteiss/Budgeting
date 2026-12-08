@@ -483,13 +483,36 @@ describe('companion payroll splits (Troy 2026-11-30: TPND people ticked on the P
     expect(a.split).toEqual({ from: 'tpnd', to: 'tpndc', pct: 0.4111 });
     expect(b.allocations).toEqual([{ code: 'clnd', pct: 0.83 }, { code: 'tpnd', pct: 0.17 }]);   // not ticked: untouched
   });
-  it('a TPNDC share the roster already has is added to, not replaced; the wages follow', () => {
+  /* Troy 2026-12-08: "It is moving all wages over, even though not all employees are booked from TPND to TPNDC". The
+     staffing file's own TPNDC column is not a booking: TPND + TPNDC is one Plaza share, and only a tick moves part of it. */
+  it('ticked with a staffing-file TPNDC share: 41.11% of the whole Plaza share sits at TPNDC; the wages follow', () => {
     const a = person('a', [{ code: 'tpnd', pct: 0.10 }, { code: 'tpndc', pct: 0.07 }]);
-    const before = annualWagesByGl([person('a', [{ code: 'tpnd', pct: 0.10 }, { code: 'tpndc', pct: 0.07 }])], 'tpnd', {}, '2027-01', 2027);
     applyPayrollSplits([a], [{ person_key: 'a', from_code: 'tpnd', to_code: 'tpndc', pct: 0.4111 }]);
-    expect(a.allocations.find((x) => x.code === 'tpndc')!.pct).toBeCloseTo(0.07 + 0.10 * 0.4111, 6);
-    const after = annualWagesByGl([a], 'tpnd', {}, '2027-01', 2027);
-    const gl = Object.keys(before.wages)[0];
-    expect(after.wages[gl] / before.wages[gl]).toBeCloseTo(0.5889, 3);
+    expect(a.allocations.find((x) => x.code === 'tpndc')!.pct).toBeCloseTo(0.17 * 0.4111, 6);
+    expect(a.allocations.find((x) => x.code === 'tpnd')!.pct).toBeCloseTo(0.17 * 0.5889, 6);
+    expect(a.allocations.reduce((x, y) => x + y.pct, 0)).toBeCloseTo(0.17, 6);
+    const whole = annualWagesByGl([person('a', [{ code: 'tpnd', pct: 0.17 }])], 'tpnd', {}, '2027-01', 2027);
+    const after = annualWagesByGl([a], 'tpndc', {}, '2027-01', 2027);
+    const gl = Object.keys(whole.wages)[0];
+    expect(after.wages[gl] / whole.wages[gl]).toBeCloseTo(0.4111, 3);
+  });
+  it('NOT ticked: the staffing-file TPNDC share goes back to TPND, nothing books to TPNDC, other sites untouched', () => {
+    const b = person('b', [{ code: 'clnd', pct: 0.85 }, { code: 'tpnd', pct: 0.0676 }, { code: 'tpndc', pct: 0.0819 }]);
+    const only = person('c', [{ code: 'tpndc', pct: 0.5 }, { code: 'clnd', pct: 0.5 }]);
+    applyPayrollSplits([b, only], []);
+    expect(b.allocations).toEqual([{ code: 'clnd', pct: 0.85 }, { code: 'tpnd', pct: 0.1495 }]);
+    expect(b.folded).toEqual({ from: 'tpnd', to: 'tpndc', pct: 0.0819 });
+    expect(b.split).toBeUndefined();
+    expect(only.allocations).toEqual([{ code: 'clnd', pct: 0.5 }, { code: 'tpnd', pct: 0.5 }]);
+    expect(annualWagesByGl([b, only], 'tpndc', {}, '2027-01', 2027).wages).toEqual({});
+  });
+  it('a ticked person and an un-ticked one: TPNDC gets only the ticked share; TPND + TPNDC keep the total', () => {
+    const t = person('t', [{ code: 'tpnd', pct: 0.10 }, { code: 'tpndc', pct: 0.07 }]);
+    const u = person('u', [{ code: 'tpnd', pct: 0.10 }, { code: 'tpndc', pct: 0.07 }]);
+    applyPayrollSplits([t, u], [{ person_key: 't', from_code: 'tpnd', to_code: 'tpndc', pct: 0.4111 }]);
+    const w = (c: string) => Object.values(annualWagesByGl([t, u], c, {}, '2027-01', 2027).wages).reduce((x, y) => x + y, 0);
+    const all = Object.values(annualWagesByGl([person('x', [{ code: 'tpnd', pct: 0.34 }])], 'tpnd', {}, '2027-01', 2027).wages)[0];
+    expect(w('tpndc') / all).toBeCloseTo(0.17 * 0.4111 / 0.34, 3);
+    expect((w('tpnd') + w('tpndc')) / all).toBeCloseTo(1, 3);
   });
 });
