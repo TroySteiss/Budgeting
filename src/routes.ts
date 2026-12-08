@@ -2544,11 +2544,15 @@ async function linkedCompanionLines(budget: any, stored: BudgetLine[]): Promise<
   const b = parent.companion.build;
   const notes = new Map(stored.map((l) => [l.gl_code, l.note]));
   const lines = b.lines.map((l) => ({ ...l, months: [...l.months] as Months, note: l.override ? l.note : (notes.get(l.gl_code) ?? l.note ?? null) }));
+  // the stored rows are a cache, but a typed line updates its row: every row must exist (one statement for the missing;
+  // a GL the build has no line for gets its row when first typed, as on any budget: PUT /budgets/:id/lines/:gl)
   const have = new Set(stored.map((l) => l.gl_code));
   const missing = lines.filter((l) => !have.has(l.gl_code));
-  for (const l of missing) {
-    await query(`insert into budget_lines(budget_id, gl_code, months, driver, override, note, round) values($1,$2,$3,$4,false,$5,0) on conflict do nothing`,
-      [budget.id, l.gl_code, JSON.stringify(l.months), JSON.stringify(l.driver), l.note || '']).catch((e) => console.warn('[linked budget] row', l.gl_code, (e as Error).message));
+  if (missing.length) {
+    const params: any[] = [budget.id];
+    const vals = missing.map((l) => { const k = params.length; params.push(l.gl_code, JSON.stringify(l.months), JSON.stringify(l.driver), l.note || ''); return `($1,$${k + 1},$${k + 2}::jsonb,$${k + 3}::jsonb,false,$${k + 4},0)`; });
+    await query(`insert into budget_lines(budget_id, gl_code, months, driver, override, note, round) values ${vals.join(',')} on conflict do nothing`, params)
+      .catch((e) => console.warn('[linked budget] rows', (e as Error).message));
   }
   // its lines are the parent's build on today's formulas every read: never "on older formulas" (no banner, no Summary ⚠)
   if (budget.calc_version !== ENGINE_VERSION) {
@@ -3284,7 +3288,17 @@ router.put('/budgets/:id/lines/:gl', h(async (req, res) => {
   const lb = await loadBudget(id);
   if (!lb) return res.status(404).json({ error: 'Not found' });
   const { months, note, override, driver, importFill, importScale } = req.body || {};
-  const existing = lb.lines.find((l) => l.gl_code === gl);
+  let existing = lb.lines.find((l) => l.gl_code === gl);
+  /* A ROW THE GRID SHOWS WITHOUT A LINE (Troy 2026-12-08: "Still not flowing through into SP totals or saving ... I need
+     to be able to just type it into the grid"): the grid draws every special-projects GL (and any GL with history) even
+     when the budget has no line for it, so a typed amount there was refused. A detail GL of the chart gets its line on
+     the first save, empty, and the edit lands on it like any other. */
+  if (!existing && (Array.isArray(months) || typeof note === 'string') && (lb.coa || []).some((a: any) => a.code === gl && a.kind === 'detail')) {
+    existing = { gl_code: gl, months: zero12(), driver: { method: 'manual' } as any, override: false, note: '', round: 0 } as BudgetLine;
+    await query(`insert into budget_lines(budget_id, gl_code, months, driver, override, note, round) values($1,$2,$3,$4,false,'',0) on conflict do nothing`,
+      [id, gl, JSON.stringify(existing.months), JSON.stringify(existing.driver)]);
+    lb.lines.push(existing);
+  }
   if (!existing) return res.status(404).json({ error: `No line for GL ${gl}` });
   // the change log: the lines as they were (this route writes lines one by one, not through saveLines)
   const orig = trackingChanges() ? lb.lines.map((l) => ({ gl_code: l.gl_code, months: [...l.months], note: l.note, override: l.override, method: (l.driver as any)?.method || '' })) : null;
