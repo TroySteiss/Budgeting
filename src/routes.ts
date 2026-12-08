@@ -124,7 +124,7 @@ router.get('/state', h(async (_req, res) => {
     const ls = byBudget.get(b.id) || [];
     const monthsMap = new Map(ls.map((l: any) => [l.gl_code, l.months]));
     const coSplitB = b.budget_type === 'annual' ? allocOutFor(b.inputs, b.property_code) : null;
-    const builtCo = coSplitB && !companionNoiOf(b.inputs) ? await companionOf(b.inputs, coSplitB, ls as BudgetLine[], Number(b.year)) : null;
+    const builtCo = coSplitB && !companionNoiOf(b.inputs) ? await companionOf(b.inputs, coSplitB, ls as BudgetLine[], Number(b.year), String(b.property_code)) : null;
     const k = kpis(monthsMap as any, Number(b.inputs?.capital) || 0, companionNoiOf(b.inputs) || builtCo?.build.noiTotal || (coSplitB ? (await companionT12Noi(coSplitB.to))?.amount || 0 : 0));
     let uw: any = b.uw_snapshot_id ? uwById.get(b.uw_snapshot_id) : null;
     let refLabel = 'UW';
@@ -971,7 +971,7 @@ interface LoadedBudget {
   /** the companion NOI cash on cash counts (TPNDC on TPND) and where it came from */
   companionNoi: { amount: number; from: 'typed' | 't12' | 'built'; to: string; period?: string } | null;
   /** the companion book built on this budget's lines (inputs.companion: TPNDC on TPND), with the Payroll tab's wages for it */
-  companion: { cfg: CompanionInputs; build: CompanionBuild; wages: Record<string, number[]> | null; code: string; hist?: CompanionHist } | null;
+  companion: { cfg: CompanionInputs; build: CompanionBuild; wages: Record<string, number[]> | null; code: string; hist?: CompanionHist; parentWages?: Record<string, number[]> | null } | null;
   /** prior-year trailing-12s (windows ending 12 / 24 / 36 months before the current one) with every month on
       file: monthly NOI by calendar month, for the trend chart's dotted lines (Troy 2026-11-11) */
   priorT12: { label: string; noi: Months; income: Months; expense: Months }[];
@@ -1579,7 +1579,7 @@ export async function loadBudget(id: number, opts: { extraActual?: StmtData | nu
   const typedCo = companionNoiOf(budget.inputs);
   // THE COMPANION BOOK (TPNDC on TPND, Troy 2026-12-04): built from this budget's lines on every read, so it never goes stale;
   // its NOI is what cash on cash counts unless a figure is typed on the split
-  const companion = coSplit ? await companionOf(budget.inputs, coSplit, lines, Number(budget.year)) : null;
+  const companion = coSplit ? await companionOf(budget.inputs, coSplit, lines, Number(budget.year), String(budget.property_code), rosterLink) : null;
   const companionNoi: LoadedBudget['companionNoi'] = !coSplit ? null
     : typedCo ? { amount: typedCo, from: 'typed', to: coSplit.to }
     : companion ? { amount: companion.build.noiTotal, from: 'built', to: companion.code }
@@ -2453,7 +2453,7 @@ function solveFeeWithCompanion(lb: LoadedBudget, inputs: BudgetInputs, lines: Bu
   const wages = lb.companion?.wages ?? null;
   const t12 = lb.companion?.hist?.t12Stmt;
   const ownT12 = t12 ? { cal: t12.cal, years: t12.years, period: t12.period } : null;
-  const r = solveCompanionFee(lines, (ls) => buildCompanion({ tpnd: ls, split, cfg, startMonth: Number(inputs.startMonth) || 1, wages, ownT12 }), (ls) => mgmtFeeOnIncome(ls, fb.rates, fb.before));
+  const r = solveCompanionFee(lines, (ls) => buildCompanion({ tpnd: ls, split, cfg, startMonth: Number(inputs.startMonth) || 1, wages, ownT12, parentWages: lb.companion?.parentWages ?? null }), (ls) => mgmtFeeOnIncome(ls, fb.rates, fb.before));
   return r;
 }
 
@@ -2474,17 +2474,20 @@ export function ownT12Rows(stmt: StmtData | null, cal: Record<string, Months> | 
 
 /** The companion book on a parent's lines (inputs.companion; null when not set up). The Payroll tab's wages for the
     companion property come with it (people ticked to TPNDC); payroll data stays server-side apart from the built lines. */
-async function companionOf(inputs: any, split: AllocOutT, lines: BudgetLine[], year: number): Promise<LoadedBudget['companion']> {
+async function companionOf(inputs: any, split: AllocOutT, lines: BudgetLine[], year: number, parentCode: string, parentLink?: RosterLink | null): Promise<LoadedBudget['companion']> {
   const cfg = inputs?.companion as CompanionInputs | undefined;
   if (!cfg || !split) return null;
   const code = String(cfg.code || split.to).toLowerCase();
   const wl = cfg.payroll?.mode === 'none' ? null : await rosterWagesFor(code, year).catch(() => null);
   const wages = wl?.monthly || null;
+  // the parent's Payroll-tab wages: TPNDC's wages carry TPND's budget ÷ these (Troy 2026-12-08)
+  const pl = !wages ? null : parentLink !== undefined ? parentLink : await rosterWagesFor(String(parentCode).toLowerCase(), year).catch(() => null);
+  const parentWages = pl?.monthly || null;
   // its own statements: the T12 builds the GLs in cfg.ownHistory (Troy 2026-12-07) and feeds the history comparison
   const hist = await companionHistOf(code);
   const ownT12 = hist.t12Stmt ? { cal: hist.t12Stmt.cal, years: hist.t12Stmt.years, period: hist.t12Stmt.period } : null;
-  const build = buildCompanion({ tpnd: lines, split, cfg, startMonth: Number(inputs?.startMonth) || 1, wages, ownT12 });
-  return { cfg, build, wages, code, hist };
+  const build = buildCompanion({ tpnd: lines, split, cfg, startMonth: Number(inputs?.startMonth) || 1, wages, ownT12, parentWages });
+  return { cfg, build, wages, code, hist, parentWages };
 }
 type AllocOutT = NonNullable<ReturnType<typeof allocOutFor>>;
 
@@ -4697,7 +4700,7 @@ router.post('/budgets/:id/companion/preview', h(async (req, res) => {
   const cfg = req.body?.companion;
   if (!split || !cfg || typeof cfg !== 'object' || !cfg.lease) return res.status(400).json({ error: 'companion settings and a journal split are required' });
   const inputs = { ...(lb.budget.inputs || {}), companion: { ...cfg, code: String(cfg.code || split.to).toLowerCase() } };
-  const co = await companionOf(inputs, split, lb.lines, Number(lb.budget.year));
+  const co = await companionOf(inputs, split, lb.lines, Number(lb.budget.year), String(lb.budget.property_code), lb.rosterLink);
   if (!co) return res.status(400).json({ error: 'Could not build the companion book' });
   res.json({ companionBook: companionView({ ...lb, companion: co }) });
 }));

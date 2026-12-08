@@ -153,6 +153,9 @@ export interface CompanionArgs {
   wages?: Record<string, number[]> | null;
   /** the companion's own T12 on file: calendar months (Jan..Dec) by GL, and the year each calendar month is from */
   ownT12?: { cal: Record<string, Months>; years?: (number | null)[]; period?: string } | null;
+  /** the PARENT's wages on the Payroll tab, by wage GL, CALENDAR month order (its RosterLink.monthly): TPNDC's wages
+      carry TPND's budget ÷ these, so TPND's position vacancy and typed wage lines apply to TPNDC too */
+  parentWages?: Record<string, number[]> | null;
 }
 
 /** The companion's lines, totals, recoveries, the tenant billing block and the checks. Pure. */
@@ -231,7 +234,25 @@ export function buildCompanion(a: CompanionArgs): CompanionBuild {
     const cal = a.wages || {};
     const rot = (m: number[] | undefined): Months => Array.from({ length: 12 }, (_, i) => r2(Number(m?.[(sm - 1 + i) % 12]) || 0)) as Months;
     const coWage = new Map<string, Months>();
-    for (const gl of WAGE_GLS) { const m = rot(cal[gl]); if (m.some((v) => v)) coWage.set(gl, m); }
+    /* TPND's budget, not just the Payroll tab (Troy 2026-12-08: "wages should factor in what is budgeted for TPND, not
+       just directly what is on the payroll sheet"): each wage GL's TPNDC wages × TPND's line ÷ TPND's Payroll-tab wages,
+       month by month, so TPND's position vacancy and a hand-typed TPND wage line carry to TPNDC in proportion. A month
+       where TPND has no Payroll-tab wages on the GL, or a GL TPND has no line for, keeps the Payroll tab's figure. */
+    const pw = a.parentWages || null;
+    const wageAdj: Record<string, number> = {};
+    for (const gl of WAGE_GLS) {
+      let m = rot(cal[gl]);
+      if (!m.some((v) => v)) continue;
+      // only against a TPND line that exists (a TPND budget without the GL says nothing about it)
+      if (pw && tp.has(gl)) {
+        const base = rot(pw[gl]), tl = tpm(gl);
+        const f = base.map((v, i) => (Math.abs(v) >= 0.005 ? tl[i] / v : 1));
+        const scaled = m.map((v, i) => r2(v * f[i])) as Months;
+        if (Math.abs(sum(scaled) - sum(m)) >= 0.5) wageAdj[gl] = sum(m) ? Math.round((sum(scaled) / sum(m)) * 1000) / 1000 : 1;
+        m = scaled;
+      }
+      coWage.set(gl, m);
+    }
     const wageTot = (get: (gl: string) => Months): Months => WAGE_GLS.reduce((acc, gl) => acc.map((v, i) => r2(v + get(gl)[i])) as Months, zero12());
     const tpWage = wageTot(tpm);
     const coW = wageTot((gl) => coWage.get(gl) || zero12());
@@ -260,7 +281,8 @@ export function buildCompanion(a: CompanionArgs): CompanionBuild {
       checks.push({ key: 'payroll', ok: Math.abs(gap) < 1, label: `Payroll: ${Math.round(s * 10000) / 100}% of the Plaza (D5)`,
         detail: Math.abs(gap) < 1 ? 'TPND carries the rest of the Plaza\'s payroll.' : `TPND's payroll lines carry ${money(Math.abs(gap))} ${gap > 0 ? 'more' : 'less'} than ${Math.round((1 - s) * 10000) / 100}% of the Plaza. Tick people to TPNDC on the Payroll tab or change TPND's lines (the tool does not change them).` });
     } else {
-      for (const [gl, m] of roster) put(gl, m, ownPay.has(gl) ? { kind: 'ownHistory', growth: Number(ownH[gl]) || 0, was: 'payroll' } : { kind: 'payroll', from: 'roster' });
+      for (const [gl, m] of roster) put(gl, m, ownPay.has(gl) ? { kind: 'ownHistory', growth: Number(ownH[gl]) || 0, was: 'payroll' }
+        : { kind: 'payroll', from: 'roster', ...(gl in wageAdj ? { tpndAdj: wageAdj[gl] } : {}) });
       checks.push({ key: 'payroll', ok: true, label: 'Payroll: the Payroll tab\'s TPNDC allocation (D5)',
         detail: coWage.size ? `Wages of the people ticked to TPNDC; the other payroll lines at TPND's ratio to wages${ownPay.size ? ` (${[...ownPay].sort().join(', ')} from ${code.toUpperCase()}'s own T12)` : ''}.` : 'Nobody on the Payroll tab is allocated to TPNDC, so TPNDC carries no payroll.' });
       // the Payroll tab's wages against what the companion has been charged (Troy 2026-12-07): ratios only, no pay figures
@@ -496,7 +518,7 @@ export function companionDriverLabel(l: BudgetLine, b: Pick<CompanionBuild, 'pct
       case 'parking': return `${$(d.monthly, true)}/mo flat`;
       case 'split': return `TPND's line × ${p}/${k} (${d.how === 'engine' ? 'engine-built: the split-out of the gross' : 'history-built: TPND posts net of the journal'})`;
       case 'reTaxTotal': return `${p}% of the Plaza's ${$(d.total)} RE tax, flat (D2)`;
-      case 'payroll': return WAGE_GLS.includes(l.gl_code) ? 'Payroll tab: the people ticked to TPNDC' : 'TPND\'s line × TPNDC wages ÷ TPND wages';
+      case 'payroll': return WAGE_GLS.includes(l.gl_code) ? `Payroll tab: the people ticked to TPNDC${d.tpndAdj != null ? ` × TPND's budget ÷ its Payroll-tab wages (${Number(d.tpndAdj).toFixed(2)}: TPND's position vacancy / typed line)` : ''}` : 'TPND\'s line × TPNDC wages ÷ TPND wages';
       case 'payrollShare': return `${Math.round(Number(d.pct) * 10000) / 100}% of the Plaza's payroll on this GL (D5)`;
       case 'own': return `typed in the TPNDC panel${d.recoverable === false ? '; not recoverable' : ''}`;
       case 'ownHistory': return `TPNDC's own T12, the same month a year back${Number(d.growth) ? ` + ${Math.round(Number(d.growth) * 10000) / 100}%` : ''}${d.was === 'split' ? ' (not TPND × the split: TPND carries amounts the journal does not move)' : d.was === 'payroll' ? ' (not TPND × the wage ratio: TPND\'s is residential pay)' : ''}`;

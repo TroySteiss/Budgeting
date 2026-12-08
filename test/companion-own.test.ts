@@ -51,6 +51,27 @@ describe("GLs from TPNDC's own T12", () => {
     expect(JSON.stringify(tpnd())).toBe(before);
   });
 
+  it("wages carry TPND's budget ÷ its Payroll-tab wages: position vacancy and a typed TPND line apply to TPNDC (Troy 2026-12-08)", () => {
+    // TPND's Payroll-tab wages: 6404 at 10,000/mo (TPND budgets 3% vacancy: 9,700), 6407 at 2,000/mo (TPND typed 840)
+    const parent = [line('4994', M(100000)), line('6404', M(9700)), line('6407', M(840)), line('6418', M(800))];
+    const parentWages = { '6404': Array(12).fill(10000), '6407': Array(12).fill(2000) };
+    const b = buildCompanion({ tpnd: parent, split, cfg: cfg(), startMonth: 1, wages, ownT12, parentWages });
+    expect(get(b, '6404')!.months[0]).toBe(970);
+    expect(get(b, '6407')!.months[0]).toBe(378);
+    expect(companionDriverLabel(get(b, '6407')!, b)).toMatch(/TPND's budget ÷ its Payroll-tab wages \(0\.42/);
+    // the burden lines follow the lower wages: 6418 = TPND's line × (970 + 378) ÷ (9,700 + 840)
+    expect(get(b, '6418')!.months[0]).toBeCloseTo(800 * (970 + 378) / (9700 + 840), 2);
+    // no Payroll-tab wages for the parent (or none on a GL): the Payroll tab's figure as before
+    const none = buildCompanion({ tpnd: parent, split, cfg: cfg(), startMonth: 1, wages, ownT12, parentWages: null });
+    expect(get(none, '6404')!.months[0]).toBe(1000);
+    const only6404 = buildCompanion({ tpnd: parent, split, cfg: cfg(), startMonth: 1, wages, ownT12, parentWages: { '6404': Array(12).fill(10000) } });
+    expect(get(only6404, '6407')!.months[0]).toBe(900);
+    expect(companionDriverLabel(get(only6404, '6407')!, only6404)).toBe('Payroll tab: the people ticked to TPNDC');
+    // a TPND budget with no line on the GL says nothing about it: the Payroll tab's figure, not zero
+    const noLine = buildCompanion({ tpnd: parent.filter((l) => l.gl_code !== '6407'), split, cfg: cfg(), startMonth: 1, wages, ownT12, parentWages });
+    expect(get(noLine, '6407')!.months[0]).toBe(900);
+  });
+
   it('without a T12 on file the GLs build as before and a check says so; a book saved without ownHistory is unchanged', () => {
     const b = buildCompanion({ tpnd: tpnd(), split, cfg: cfg(), startMonth: 1, wages, ownT12: null });
     expect(sum(get(b, '6604')!.months)).toBeCloseTo(5000 * 12 * 0.4111 / 0.5889, 1);
