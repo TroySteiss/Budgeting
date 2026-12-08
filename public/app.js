@@ -2999,6 +2999,20 @@ function budgetQuarterReturns() {
   if (!cap || !Array.isArray(cf)) return null;
   return [0, 1, 2, 3].map((q) => ((cf[q * 3] || 0) + (cf[q * 3 + 1] || 0) + (cf[q * 3 + 2] || 0)) * 4 / cap);
 }
+/* The template's Q4 actual fee %, said plainly. With 6112 split to a companion it is the posted fee ÷ this property's
+   OWN income, but that fee billed on both books, so it reads about double: the default is the matrix's base rate, and a
+   saved fee % equal to the actual is flagged (Troy 2026-12-08, TPND at 8.44%). Nothing is changed for him. */
+function mgmtActualHint(inp, tpl) {
+  const a = tpl && tpl.mgmtFee && tpl.mgmtFee.actualPct;
+  if (!a) return '';
+  const al = S.bv && (S.bv.allocOut || S.bv.allocOutSite);
+  if (!(al && (al.gls || []).includes('6112'))) return ` Q4 actual ${(a * 100).toFixed(2)}%.`;
+  const base = Object.values(tpl.mgmtFee.matrix || {}).map(Number).filter((v) => v > 0);
+  const b = base.length ? Math.min(...base) : null;
+  const to = String(al.to || 'companion').toUpperCase(), me = String((S.bv.budget || {}).property_code || '').toUpperCase();
+  const same = Math.abs((inp.mgmtPct || 0) - Math.round(a * 10000) / 10000) < 1e-6;
+  return ` Q4 actual ${(a * 100).toFixed(2)}% is ${me}'s posted fee ÷ ${me}'s own income, but that fee billed on ${me} + ${to} income, so it reads about double.${b ? ` The fee matrix's base rate is ${+(b * 100).toFixed(2)}%.` : ''}${same ? ' ⚠ This budget saved the Q4 actual as its fee %.' : ''}`;
+}
 /* the template's fee matrix in words, its thresholds read the template's way: "4% · 5% over 12% · 6% over 16%" */
 function feeMatrixText() {
   const mx = (S.bv && S.bv.template && S.bv.template.mgmtFee && S.bv.template.mgmtFee.matrix) || {};
@@ -8600,7 +8614,7 @@ function annualInputsHtml(inp) {
     f('Units', `<input id="in-units" value="${inp.units ?? 0}" style="width:70px">`),
     f('Capital $', `<input id="in-cap" value="${inp.capital ?? 0}" style="width:110px">`, 'The capital the cash-on-cash return is measured on.'),
     f('Ownership began', `<input id="in-acq" value="${esc(fyStart)}" placeholder="YYYY-MM" style="width:90px">`, `The first month of ownership (YYYY-MM).${acq.start ? ' On file: ' + acq.start + '.' : ''} Sets the first-year fee months and what counts as posted since closing.`),
-    f('Mgmt fee %', `<input id="in-mgmt" value="${((inp.mgmtPct || 0) * 100).toFixed(2)}" style="width:70px">`, `% of the PRIOR month's total income (billed a month in arrears).${tpl && tpl.mgmtFee && tpl.mgmtFee.actualPct ? ` Q4 actual ${(tpl.mgmtFee.actualPct * 100).toFixed(2)}%.` : ''}`),
+    f(`Mgmt fee %${/⚠/.test(mgmtActualHint(inp, tpl)) ? ' <span style="color:var(--bad)">⚠</span>' : ''}`, `<input id="in-mgmt" value="${((inp.mgmtPct || 0) * 100).toFixed(2)}" style="width:70px">`, `% of the PRIOR month's total income (billed a month in arrears).${mgmtActualHint(inp, tpl)}`),
     (() => {
       // returns by quarter (Troy 2026-11-19): the fee follows the template's fee matrix in each typed quarter
       const mr = Array.isArray(inp.mgmtReturns) ? inp.mgmtReturns : [];

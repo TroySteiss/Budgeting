@@ -1787,6 +1787,18 @@ export function allocFeeIncome(alloc: AllocOut | null | undefined, startMonth = 
   const stepIdx = sm >= 1 && sm <= 12 && to > 0 ? (sm - startMonth + 12) % 12 : 12;   // budget month the step lands in
   return Array.from({ length: 12 }, (_, i) => r2(i >= stepIdx ? to : base)) as Months;
 }
+/** The fee % a budget starts at when nobody typed one. The template's Q4 actual is the property's posted fee ÷ ITS OWN
+    income; when 6112 is split to a companion (TPND → TPNDC) that posted fee was billed on both books' income, so the
+    actual reads about double (TPND 2027: 8.44% = 4% of TPND + TPNDC). Then the fee matrix's base rate is the default
+    (Troy 2026-12-08: "What is going on with TPND's Management fee?? When reverted to default, shows as 8.44%"). */
+export function defaultMgmtPct(tpl: Pick<TemplateData, 'mgmtFee'> | null | undefined, alloc: AllocOut | null | undefined): number | null {
+  if (alloc && alloc.gls.includes('6112')) {
+    const base = Object.values(tpl?.mgmtFee?.matrix || {}).map(Number).filter((v) => Number.isFinite(v) && v > 0);
+    if (base.length) return Math.min(...base);
+  }
+  const a = tpl?.mgmtFee?.actualPct;
+  return a ? Math.round(a * 10000) / 10000 : null;
+}
 export function allocOutFor(inputs: Pick<BudgetInputs, 'allocOut'> | null | undefined, propertyCode: string | null | undefined): AllocOut | null {
   if (inputs && inputs.allocOut !== undefined) return inputs.allocOut && inputs.allocOut.pct > 0 ? inputs.allocOut : null;
   return ALLOC_OUT_DEFAULTS[String(propertyCode || '').toLowerCase()] || null;
@@ -3126,9 +3138,9 @@ export function generateAnnualLines(coaList: CoaAccount[], inputs: BudgetInputs,
   /* ---- management fee: % of the PRIOR month's total income, rounded to the dollar
      (2027 template: the fee bills a month in arrears, so January runs on December's
      budgeted income; without a current-year budget January runs on its own income) ---- */
-  const feePct = inputs.mgmtPct || tpl?.mgmtFee?.actualPct || 0;
-  const feeEngine = !isSet('6112') && !!feePct;
   const feeAlloc = allocOutFor(inputs, src.propertyCode);
+  const feePct = inputs.mgmtPct || defaultMgmtPct(tpl, feeAlloc) || 0;
+  const feeEngine = !isSet('6112') && !!feePct;
   const feeExtra = feeAlloc && feeAlloc.gls.includes('6112') ? allocFeeIncome(feeAlloc, startMonth) : null;
   const feeExtraFrom = feeAlloc ? feeAlloc.to : '';
   // rebuildable: the quarter shift below can move income between months, and the fee follows income
@@ -3963,7 +3975,7 @@ export function regenerateAnnual(existing: BudgetLine[], coaList: CoaAccount[], 
     template is linked (renewal %, burnoffs, GPR % changes, vacancy %, Q4 fee
     %, units, capital), the property's trailing-12 ratios otherwise, and the
     rent roll driving GPR when one is linked. Nothing ties. */
-export function defaultAnnualInputs(year: number, units: number, actual: Record<string, Months> | null, rent: { marketMonthly: number; inPlaceMonthly: number; gapMonthly?: number } | null, coaList: CoaAccount[], tpl?: TemplateData | null, lastMonth?: number): BudgetInputs {
+export function defaultAnnualInputs(year: number, units: number, actual: Record<string, Months> | null, rent: { marketMonthly: number; inPlaceMonthly: number; gapMonthly?: number } | null, coaList: CoaAccount[], tpl?: TemplateData | null, lastMonth?: number, alloc?: AllocOut | null): BudgetInputs {
   const cal = actual || {};
   const last = (lastMonth || tpl?.lastActual.month || 10) - 1;
   const tot = (gl: string) => sum(cal[gl] || zero12());
@@ -3992,7 +4004,7 @@ export function defaultAnnualInputs(year: number, units: number, actual: Record<
     vacancyPct: Array(12).fill(Math.round(vac * 10000) / 10000) as Months,
     concessionPct: ratio(catTot('2'), 0, 0.2),
     rentalLossPct: ratio(catTot('3'), 0, 0.5),
-    mgmtPct: tpl?.mgmtFee?.actualPct ? Math.round(tpl.mgmtFee.actualPct * 10000) / 10000 : (income > 0 && mgmt > 0 ? Math.round((mgmt / income) * 10000) / 10000 : 0.04),
+    mgmtPct: defaultMgmtPct(tpl, alloc) ?? (income > 0 && mgmt > 0 && !(alloc && alloc.gls.includes('6112')) ? Math.round((mgmt / income) * 10000) / 10000 : 0.04),
     utilities: { source: 'baseline', growthPct: 0.03, recoveryPct: null },
     // growthPct stays EMPTY: a category % is only set when the user types one (it then
     // outranks every GL's foundation factor in that category)

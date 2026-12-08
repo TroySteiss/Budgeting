@@ -10,7 +10,7 @@ import { parseUwBook, parseUad, parseComparison, parseSellerT12, parsePayrollMod
 import {
   generateAnnualLines, regenerateAnnual, defaultAnnualInputs, copyFormulas, sectionFormulaSource, applyY1Plan, clearY1Plan, y1Check, type Y1Plan, stmtCalendar, trailing12, monthKey, monthStatement, t12ReviewRows, T12_REVIEW_MIN, rebaseT12, t12EndOf, annualizedFromCal,
   acqCalendarPlan, applyPlanSlice, postedSinceClosing, type AcqHistory, sellerFillT12, dqChain, fitToT12, acqDelinquency, applyT12Adjust, FIXED_ANNUAL_GLS, y1MonthsIn, uwCheck, sinceClosing, contractLine, ACQ_FIT_DEFAULT, TURN_EXPENSE_GLS, expirationsFromLeases, lagMonths, type AcqPlan,
-  refFromCalendar, refColumn, ENGINE_VERSION, changesSince, effectiveRules, followsDefaults, builtinShape, shapeRule, ruleShapeOf, isEngineRule, CORP_RATES, type AnnualRule, budgetRefLabel, formulaSetFromBudget, applyFormulaSet, formulaOverride, formulaSetGls, corpGuidanceLine, scalePlanLines, taxFloor, uwDqBundle, fillCalMonths, mgmtFeeOnIncome, mgmtFeeRates, vacancyMonthOverride, fillDeadMonths, capUtilityRecovery, timingDefaultsFromRules, flatFeeBilling, applyShapeFrom, summaryColumn, summaryLabels, NOI_XFIX_GLS, type SummaryCol, type FormulaSet, type TemplateData, type StmtData, type AnnualSources, gprStepsForTarget, gprStepsSummary, FLAT_FEE_PROPERTIES, ALLOC_OUT_DEFAULTS, allocOutFor, guidanceCheck, DEFAULT_GUIDANCE, normalizeGuidance, elevatedInsuranceRate, type BudgetGuidance, noiQuarters, refollowMgmtFee, spikeShare, isFyBudgetStmt, clearRowFormula } from '../shared/annual.js';
+  refFromCalendar, refColumn, ENGINE_VERSION, changesSince, effectiveRules, followsDefaults, builtinShape, shapeRule, ruleShapeOf, isEngineRule, CORP_RATES, type AnnualRule, budgetRefLabel, formulaSetFromBudget, applyFormulaSet, formulaOverride, formulaSetGls, corpGuidanceLine, scalePlanLines, taxFloor, uwDqBundle, fillCalMonths, mgmtFeeOnIncome, mgmtFeeRates, vacancyMonthOverride, fillDeadMonths, capUtilityRecovery, timingDefaultsFromRules, flatFeeBilling, applyShapeFrom, summaryColumn, summaryLabels, NOI_XFIX_GLS, type SummaryCol, type FormulaSet, type TemplateData, type StmtData, type AnnualSources, gprStepsForTarget, gprStepsSummary, FLAT_FEE_PROPERTIES, ALLOC_OUT_DEFAULTS, allocOutFor, guidanceCheck, DEFAULT_GUIDANCE, normalizeGuidance, elevatedInsuranceRate, type BudgetGuidance, noiQuarters, refollowMgmtFee, spikeShare, isFyBudgetStmt, clearRowFormula, defaultMgmtPct } from '../shared/annual.js';
 import { loadAnnualRules } from './annual-rules.js';
 import { reviewCell, normalizeReviewRules, DEFAULT_REVIEW_RULES, REVIEW_KINDS, REVIEW_FIX_KINDS, type ReviewRule, type ReviewResult } from '../shared/review.js';
 import { planApply, refileReviewLine, type ApplyRow, type ApplyPlan } from '../shared/reviewApply.js';
@@ -2434,7 +2434,7 @@ export function buildLines(lb: LoadedBudget, inputs: BudgetInputs, existing?: Bu
     as the final fee step uses them; null when the budget has no fee %. */
 function feeBasisOf(lb: LoadedBudget, inputs: BudgetInputs, lines: BudgetLine[]): { rates: number[]; before: number | null } | null {
   const startMonth = Number(inputs.startMonth) || 1;
-  const feePct = inputs.mgmtPct || (lb.template as any)?.mgmtFee?.actualPct || 0;
+  const feePct = inputs.mgmtPct || defaultMgmtPct(lb.template as any, allocOutFor(inputs, lb.budget.property_code)) || 0;
   if (!feePct) return null;
   const fy = { pct: inputs.mgmtFirstYear?.pct !== undefined ? inputs.mgmtFirstYear.pct : lb.acquisition?.firstYearPct, start: inputs.mgmtFirstYear?.start || lb.acquisition?.start };
   // the rates the engine set month by month (quarterly returns, the first year) stand; else the fee % (+ first year)
@@ -2938,7 +2938,7 @@ router.post('/budgets', h(async (req, res) => {
     const sa = pyStmtId ? (await query('select data from stmt_snapshots where id=$1', [pyStmtId])).rows[0]?.data as StmtData | undefined : undefined;
     const tpl = templateId ? (await query('select data from template_snapshots where id=$1', [templateId])).rows[0]?.data as TemplateData | undefined : undefined;
     const t12 = sa ? await composeT12(propertyCode, Number(pyStmtId), sa) : null;
-    inputs = defaultAnnualInputs(Number(year), Number(prop.units) || tpl?.units || 0, t12?.cal || null, rent, coa, tpl || null, t12 ? t12.lastMonth : tpl?.lastActual?.month);
+    inputs = defaultAnnualInputs(Number(year), Number(prop.units) || tpl?.units || 0, t12?.cal || null, rent, coa, tpl || null, t12 ? t12.lastMonth : tpl?.lastActual?.month, allocOutFor(undefined, propertyCode));
     // the formula set the user PICKED for this budget (never a silent default)
     if (formulaSet != null && formulaSet !== '') inputs = await withFormulaSet(inputs, formulaSet);
   } else inputs = uw
