@@ -972,6 +972,10 @@ interface LoadedBudget {
   companionNoi: { amount: number; from: 'typed' | 't12' | 'built'; to: string; period?: string } | null;
   /** the companion book built on this budget's lines (inputs.companion: TPNDC on TPND), with the Payroll tab's wages for it */
   companion: { cfg: CompanionInputs; build: CompanionBuild; wages: Record<string, number[]> | null; code: string; hist?: CompanionHist; parentWages?: Record<string, number[]> | null } | null;
+  /** the companion's DRAFT (the TPNDC tab before Build: companionDefaults) when it is not built and 6112 is split: its
+      income goes in the parent's fee basis (Troy 2026-12-08: "you literally have income in the TPNDC tab/draft, even if
+      not generated"). Only the fee reads it; everything else still sees the companion as not built. */
+  companionDraft?: LoadedBudget['companion'];
   /** prior-year trailing-12s (windows ending 12 / 24 / 36 months before the current one) with every month on
       file: monthly NOI by calendar month, for the trend chart's dotted lines (Troy 2026-11-11) */
   priorT12: { label: string; noi: Months; income: Months; expense: Months }[];
@@ -1580,11 +1584,15 @@ export async function loadBudget(id: number, opts: { extraActual?: StmtData | nu
   // THE COMPANION BOOK (TPNDC on TPND, Troy 2026-12-04): built from this budget's lines on every read, so it never goes stale;
   // its NOI is what cash on cash counts unless a figure is typed on the split
   const companion = coSplit ? await companionOf(budget.inputs, coSplit, lines, Number(budget.year), String(budget.property_code), rosterLink) : null;
+  const coTo = coSplit ? String(coSplit.to).toLowerCase() : '';
+  const companionDraft = annual && coSplit && !companion && coSplit.gls.includes('6112')
+    ? await companionOf({ ...(budget.inputs || {}), companion: { ...companionDefaults(coTo, Number(budget.inputs?.startMonth) || 1), code: coTo } }, coSplit, lines, Number(budget.year), String(budget.property_code), rosterLink).catch(() => null)
+    : null;
   const companionNoi: LoadedBudget['companionNoi'] = !coSplit ? null
     : typedCo ? { amount: typedCo, from: 'typed', to: coSplit.to }
     : companion ? { amount: companion.build.noiTotal, from: 'built', to: companion.code }
     : await companionT12Noi(coSplit.to);
-  return { budget, lines, coa, coaMap, uw, comps, catShapes, payrollWages, leases, companionNoi, companion, rollAsOf, rollMarket, sellerUtil, charges, sellerRows, defaultRules, timingDefaults, savePoints, payrollTpl, rosterLink, acquisition, y1Plan, uwBasisLatest, burdenSrc, burdenGlSrc, shapeGlSrc, guidance, guideT12, refKey,
+  return { budget, lines, coa, coaMap, uw, comps, catShapes, payrollWages, leases, companionNoi, companion, companionDraft, rollAsOf, rollMarket, sellerUtil, charges, sellerRows, defaultRules, timingDefaults, savePoints, payrollTpl, rosterLink, acquisition, y1Plan, uwBasisLatest, burdenSrc, burdenGlSrc, shapeGlSrc, guidance, guideT12, refKey,
            annual, stmtActual, stmtBudget, template, actualCal, budgetCal, budgetRefCal, fyBudget, lastMonth, t12Missing, t12Dead, t12Live, t12Startup, t12Early, noiTrend, t12End, t12Basis, ref, refLabel, refs, priorT12, calc };
 }
 
@@ -2446,14 +2454,18 @@ function feeBasisOf(lb: LoadedBudget, inputs: BudgetInputs, lines: BudgetLine[])
 }
 /** The parent's fee on its own income + the companion's, at the fixed point (only a % of income fee that is not typed). */
 function solveFeeWithCompanion(lb: LoadedBudget, inputs: BudgetInputs, lines: BudgetLine[]): { lines: BudgetLine[]; iterations: number; solved: boolean } {
-  const cfg = (inputs as any).companion as CompanionInputs | undefined;
+  // the built book's settings, else the TPNDC tab's draft (not built: its income still belongs in the fee basis)
+  const draft = !(inputs as any).companion && lb.companionDraft ? lb.companionDraft : null;
+  const cfg = ((inputs as any).companion || draft?.cfg) as CompanionInputs | undefined;
+  const co = draft || lb.companion;
   const split = allocOutFor(inputs, lb.budget.property_code);
   const fb = cfg && split && split.gls.includes('6112') ? feeBasisOf(lb, inputs, lines) : null;
   if (!cfg || !split || !fb) return { lines, iterations: 0, solved: false };
-  const wages = lb.companion?.wages ?? null;
-  const t12 = lb.companion?.hist?.t12Stmt;
+  const wages = co?.wages ?? null;
+  const t12 = co?.hist?.t12Stmt;
   const ownT12 = t12 ? { cal: t12.cal, years: t12.years, period: t12.period } : null;
-  const r = solveCompanionFee(lines, (ls) => buildCompanion({ tpnd: ls, split, cfg, startMonth: Number(inputs.startMonth) || 1, wages, ownT12, parentWages: lb.companion?.parentWages ?? null }), (ls) => mgmtFeeOnIncome(ls, fb.rates, fb.before));
+  const r = solveCompanionFee(lines, (ls) => buildCompanion({ tpnd: ls, split, cfg, startMonth: Number(inputs.startMonth) || 1, wages, ownT12, parentWages: co?.parentWages ?? null }), (ls) => mgmtFeeOnIncome(ls, fb.rates, fb.before));
+  if (draft) r.lines = r.lines.map((l) => (l.gl_code === '6112' && (l.driver as any)?.feeExtra ? { ...l, driver: { ...(l.driver as any), feeExtraDraft: true } as any } : l));
   return r;
 }
 
@@ -3314,7 +3326,7 @@ router.put('/budgets/:id/lines/:gl', h(async (req, res) => {
   }
   // a companion book (TPNDC on TPND): the edit can move the companion's income (a split line moves its CAM), and the fee
   // bills on both — re-solved on the saved lines now, as the fee follows an income edit above (only 6112 moves)
-  if (lb.annual && (lb.budget.inputs as any)?.companion && gl !== '6112') {
+  if (lb.annual && ((lb.budget.inputs as any)?.companion || lb.companionDraft) && gl !== '6112') {
     const cur = (await loadBudget(id))!;
     const f0 = cur.lines.find((l) => l.gl_code === '6112');
     const f1 = solveFeeWithCompanion(cur, cur.budget.inputs, cur.lines).lines.find((l) => l.gl_code === '6112');
