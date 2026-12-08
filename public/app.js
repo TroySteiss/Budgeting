@@ -9123,6 +9123,10 @@ function summaryPanelHtml(title, s, opts = {}) {
   const xe = ext.map((x) => `<td class="${x.cls}"></td>`).join('');
   const xc = (k, ro = {}) => ext.map((x) => `<td class="${x.cls}${ro.dbl ? ' xs-dbl' : ''}${ro.dtop ? ' xs-dtop' : ''}">${ro.noF && x.gr ? '' : x.cell(k)}</td>`).join('');
   const xp = (fn) => ext.map((x) => `<td class="${x.cls} xs-r xs-bold">${x.k === 'cy' ? fn(x) : ''}</td>`).join('');
+  // WITH TOGGLED COLUMNS (Troy 2026-12-08: "Fix the formatting issues with toggled categories"): GR% over the T12 heads
+  // the header row beside them and is framed top to bottom like them, instead of starting a row lower on its own
+  const FX = ext.length ? ' xs-fx' : '';
+  const f0 = `<td class="xs-f0${FX}"></td>`;
   // right-hand notes: label on one row, the green / blue figure on the next (the workbook's column G)
   const G = {};
   const note = (labelRow, text, valueRow, value, cls, dp = 1) => { G[labelRow] = `<td class="xs-g xs-glabel">${esc(text)}</td>`; G[valueRow] = `<td class="xs-g xs-gval ${cls}">${xsPct(value, dp)}</td>`; };
@@ -9134,27 +9138,28 @@ function summaryPanelHtml(title, s, opts = {}) {
   note(25, `Total NOI Growth over ${T4}`, 26, E && D ? xsGr(E.noi, D.noi) : null, 'xs-green');
   note(31, `NOI Growth Excluding RE Tax (${T4})`, 32, E && D && (D.noi + (D.tax - E.tax)) ? (E.noi - (D.noi + (D.tax - E.tax))) / (D.noi + (D.tax - E.tax)) : null, 'xs-green');
   note(33, `NOI Growth Excluding RE Tax & MGMT FEE (${RN})`, 34, E && C && C.noi ? ((E.noi + (E.tax - C.tax + E.fee - C.fee)) - C.noi) / C.noi : null, 'xs-blue', 2);
+  if (o.maint) { G.m1 = G[22]; delete G[22]; }
   const g = (r) => G[r] || '<td class="xs-g"></td>';
   // a data row: T12 on light blue, T4 on light green, the draft plain
-  const fpct = (k, extra = '') => `<td class="xs-f xs-blue ${extra}">${xsPct(E && C ? xsGr(v(E, k), v(C, k)) : null)}</td>`;
+  const fpct = (k, extra = '') => `<td class="xs-f xs-blue${FX} ${extra}">${xsPct(E && C ? xsGr(v(E, k), v(C, k)) : null)}</td>`;
   const line = (r, code, label, k, o = {}) => `<tr class="${o.tr || ''}">
     <td class="xs-a">${code || ''}</td><td class="xs-b">${label}</td>
     <td class="xs-c ${o.plain ? '' : 'xs-blue'} ${o.dbl ? 'xs-dbl' : ''} ${o.dtop ? 'xs-dtop' : ''}">${xsAcct(v(C, k))}</td>
     <td class="xs-d2 ${o.plain ? '' : o.dBlue ? 'xs-blue' : 'xs-green'} ${o.dbl ? 'xs-dbl' : ''} ${o.dtop ? 'xs-dtop' : ''}">${o.noD ? '' : xsAcct(v(D, k))}</td>
-    <td class="xs-e ${o.dbl ? 'xs-dbl' : ''}">${xsAcct(v(E, k))}</td>${xc(k, o)}
-    ${o.noF ? '<td class="xs-f0"></td>' : fpct(k, o.f || '')}${g(r)}</tr>`;
+    <td class="xs-e ${o.dbl ? 'xs-dbl' : ''} ${o.dtop ? 'xs-dtop' : ''}">${xsAcct(v(E, k))}</td>${xc(k, o)}
+    ${o.noF ? f0 : fpct(k, o.f || '')}${g(r)}</tr>`;
   // a row outside the outline: the gap between the panel and its blocks underneath (workbook rows 35, 40)
   const gap = `<tr class="xs-gap"><td colspan="${7 + ext.length}"></td></tr>`;
-  const blank = (r) => `<tr class="xs-blank"><td class="xs-a"></td><td class="xs-b"></td><td class="xs-c"></td><td class="xs-d2"></td><td class="xs-e"></td>${xe}<td class="xs-f0"></td>${g(r)}</tr>`;
+  const blank = (r) => `<tr class="xs-blank"><td class="xs-a"></td><td class="xs-b"></td><td class="xs-c"></td><td class="xs-d2"></td><td class="xs-e"></td>${xe}${f0}${g(r)}</tr>`;
   const hdr = (k, cls) => `<td class="${cls} xs-h" ${opts.budgetId ? `data-xslabel="${k}" title="Click to rename this column header — for example the T12 you are comparing to"` : ''}>${esc(s.labels[k])}</td>`;
   return `<div class="xsum"><table>
     <tr><td class="xs-a"></td><td class="xs-b xs-title" colspan="${6 + ext.length}">${esc(title)}</td></tr>
     <tr class="xs-blank"><td class="xs-a"></td><td class="xs-basis" colspan="${6 + ext.length}">${esc(s.basis || '')}</td></tr>
-    <tr class="xs-hrow"><td class="xs-a"></td><td class="xs-b"></td>${hdr('t12', 'xs-c')}${hdr('t4', 'xs-d2 xs-left')}${hdr('draft', 'xs-e')}${xh}<td class="xs-f0"></td><td class="xs-g"></td></tr>
-    <tr class="xs-blank"><td class="xs-a"></td><td class="xs-b"></td><td class="xs-c"></td><td class="xs-d2"></td><td class="xs-e"></td>${xe}<td class="xs-f0"></td><td class="xs-g"></td></tr>
-    <tr><td class="xs-a"></td><td class="xs-b">Capital Contributed</td><td class="xs-c">${xsAcct(cap || null)}</td><td class="xs-d2">${xsAcct(cap || null)}</td><td class="xs-e">${xsAcct(cap || null)}</td>${xp(() => xsAcct(cap || null))}<td class="xs-f0"></td><td class="xs-g"></td></tr>
-    <tr><td class="xs-a"></td><td class="xs-b">Unit Count</td><td class="xs-c xs-r">${xsNum(s.units)}</td><td class="xs-d2 xs-r">${xsNum(s.units)}</td><td class="xs-e xs-r">${xsNum(s.units)}</td>${xp(() => xsNum(s.units))}<td class="xs-f xs-fhead" rowspan="2">GR% Over ${esc(RN)}</td><td class="xs-g"></td></tr>
-    <tr class="xs-blank"><td class="xs-a"></td><td class="xs-b"></td><td class="xs-c"></td><td class="xs-d2"></td><td class="xs-e"></td>${xe}${g(7)}</tr>
+    <tr class="xs-hrow"><td class="xs-a"></td><td class="xs-b"></td>${hdr('t12', 'xs-c')}${hdr('t4', 'xs-d2 xs-left')}${hdr('draft', 'xs-e')}${xh}${FX ? `<td class="xs-f xs-h xs-fx">GR% Over ${esc(RN)}</td>` : '<td class="xs-f0"></td>'}<td class="xs-g"></td></tr>
+    <tr class="xs-blank"><td class="xs-a"></td><td class="xs-b"></td><td class="xs-c"></td><td class="xs-d2"></td><td class="xs-e"></td>${xe}${f0}<td class="xs-g"></td></tr>
+    <tr><td class="xs-a"></td><td class="xs-b">Capital Contributed</td><td class="xs-c">${xsAcct(cap || null)}</td><td class="xs-d2">${xsAcct(cap || null)}</td><td class="xs-e">${xsAcct(cap || null)}</td>${xp(() => xsAcct(cap || null))}${f0}<td class="xs-g"></td></tr>
+    <tr><td class="xs-a"></td><td class="xs-b">Unit Count</td><td class="xs-c xs-r">${xsNum(s.units)}</td><td class="xs-d2 xs-r">${xsNum(s.units)}</td><td class="xs-e xs-r">${xsNum(s.units)}</td>${xp(() => xsNum(s.units))}${FX ? f0 : `<td class="xs-f xs-fhead" rowspan="2">GR% Over ${esc(RN)}</td>`}<td class="xs-g"></td></tr>
+    <tr class="xs-blank"><td class="xs-a"></td><td class="xs-b"></td><td class="xs-c"></td><td class="xs-d2"></td><td class="xs-e"></td>${xe}${FX ? f0 : ''}${g(7)}</tr>
     ${line(8, '5070', 'Total Rental Income', 'rental', { f: 'xs-ftop' })}
     ${line(9, '5190', 'Total Other Income', 'other', { dbl: true, f: 'xs-fbot' })}
     ${line(10, '', 'Total Income', 'income', { plain: true, f: 'xs-fbox' })}
@@ -9182,12 +9187,12 @@ function summaryPanelHtml(title, s, opts = {}) {
     ${blank(31)}
     ${line(32, '', 'Cash Flow', 'cashFlow', { plain: true, f: 'xs-fbox' })}
     ${blank(33)}
-    <tr class="xs-ret"><td class="xs-a"></td><td class="xs-b">${co ? `Return (incl. ${esc(co.short)} NOI)` : 'Return'}</td><td class="xs-c xs-bold xs-r">${xsPct(ret(C), 2)}</td><td class="xs-d2 xs-bold xs-r">${xsPct(ret(D), 2)}</td><td class="xs-e xs-bold xs-r">${xsPct(ret(E), 2)}</td>${xp(() => xsPct(ret(CY), 2))}<td class="xs-f0"></td>${g(34)}</tr>
+    <tr class="xs-ret"><td class="xs-a"></td><td class="xs-b">${co ? `Return (incl. ${esc(co.short)} NOI)` : 'Return'}</td><td class="xs-c xs-bold xs-r">${xsPct(ret(C), 2)}</td><td class="xs-d2 xs-bold xs-r">${xsPct(ret(D), 2)}</td><td class="xs-e xs-bold xs-r">${xsPct(ret(E), 2)}</td>${xp(() => xsPct(ret(CY), 2))}${f0}${g(34)}</tr>
     ${s.sp ? `${gap}
     ${co ? line('co', '', esc(co.label), 'co', { noF: true, tr: 'xs-boxtop' }) : ''}
     ${line('s1', '7500', 'Special Projects', 'sp', { f: 'xs-ftop xs-fl', tr: co ? '' : 'xs-boxtop' })}
     ${line('s2', '', 'Cash Flow after SP', 'cfsp', { plain: true, f: 'xs-fbot xs-fl', tr: 'xs-thintop' })}
-    <tr class="xs-ret"><td class="xs-a"></td><td class="xs-b">Return after SP</td><td class="xs-c xs-bold xs-r">${xsPct(retSp(C), 2)}</td><td class="xs-d2 xs-bold xs-r">${xsPct(retSp(D), 2)}</td><td class="xs-e xs-bold xs-r">${xsPct(retSp(E), 2)}</td>${xp(() => xsPct(retSp(CY), 2))}<td class="xs-f0"></td><td class="xs-g"></td></tr>` : ''}
+    <tr class="xs-ret"><td class="xs-a"></td><td class="xs-b">Return after SP</td><td class="xs-c xs-bold xs-r">${xsPct(retSp(C), 2)}</td><td class="xs-d2 xs-bold xs-r">${xsPct(retSp(D), 2)}</td><td class="xs-e xs-bold xs-r">${xsPct(retSp(E), 2)}</td>${xp(() => xsPct(retSp(CY), 2))}${f0}<td class="xs-g"></td></tr>` : ''}
     ${Array.isArray(s.quarters) && s.quarters.length === 4 ? `${gap}
     ${s.quarters.map((qv, i) => `<tr class="xs-q${i === 0 ? ' xs-qtop' : ''}${i === 3 ? ' xs-qbot' : ''}"><td class="xs-a"></td><td class="xs-b"></td><td class="xs-qlab" colspan="2">Q${i + 1} Return (annualized)</td><td class="xs-e xs-r">${xsPct(qv, 2)}</td>${ext.map(() => '<td></td>').join('')}<td class="xs-f0"></td><td class="xs-g"></td></tr>`).join('')}` : ''}
   </table></div>`;
