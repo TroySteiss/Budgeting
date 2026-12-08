@@ -18,6 +18,9 @@ up the request's region (PROJECT_MAP.md → Regions).
   UW tie-out, distributed by Minot-comp per-GL weights (`T12_SHAPE_PCODES`).
 - The Yardi budget CSV export is byte-exact against a real upload file; keep it that way.
 - TPNDC is built inside the TPND budget (`inputs.companion`, `shared/companion.ts`), rebuilt from TPND's lines on
-  every read; never store its lines. PROJECT_MAP.md → Journal split → Companion book.
+  every read. Build TPNDC also makes TPNDC's own budget (`inputs.companionOf` = TPND's id), shown in the normal grid:
+  its linked lines are TPND's companion build on every read (the stored rows are only a cache); only lines Troy
+  types there (override) are its own, and they feed back into the build (CAM, NOI, TPND's fee). Never let the
+  engine build a linked budget's lines. PROJECT_MAP.md → Journal split → Companion book.
 - The Pay-rates tab holds compensation data. Never copy figures into docs, commits or the KB.
 - Workspace guide and KB pointer: `C:\SP Automation\CLAUDE.md`.

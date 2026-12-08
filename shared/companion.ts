@@ -156,6 +156,10 @@ export interface CompanionArgs {
   /** the PARENT's wages on the Payroll tab, by wage GL, CALENDAR month order (its RosterLink.monthly): TPNDC's wages
       carry TPND's budget ÷ these, so TPND's position vacancy and typed wage lines apply to TPNDC too */
   parentWages?: Record<string, number[]> | null;
+  /** lines typed on the companion's OWN budget (the linked TPNDC budget, Troy 2026-12-08: "It should show exactly like
+      the normal grid once created"), GL → budget-month order: they replace the formula's line (shown MAN, the formula
+      kept as `linked`), and CAM, income and NOI read them. Typed 5183 / 5185 replace the recoveries too. */
+  typed?: Record<string, { months: number[]; note?: string | null }> | null;
 }
 
 /** The companion's lines, totals, recoveries, the tenant billing block and the checks. Pure. */
@@ -360,6 +364,19 @@ export function buildCompanion(a: CompanionArgs): CompanionBuild {
     spParts.push({ gl: '7490', source: 'trueUp', months: m, amount: sum(m), cam: false, note: cfg.trueUp.note || null });
   }
 
+  /* ---- lines typed on the companion's own budget: they stand in for the formula (recoveries come after) ---- */
+  const typed = a.typed || {};
+  const RECOVERY = new Set(['5183', '5185']);
+  const typeOver = (gl: string): void => {
+    const t = typed[gl];
+    if (!t || !Array.isArray(t.months)) return;
+    const prev = out.get(gl);
+    const linked = prev ? { ...(prev.driver as any), months: prev.months } : null;
+    out.set(gl, { gl_code: gl, months: m12(t.months), driver: { method: 'manual', ...(linked ? { linked } : {}), ...(linked && (linked as any).recoverable === false ? { recoverable: false } : {}) } as any,
+      override: true, note: t.note ?? prev?.note ?? null, round: 0 } as BudgetLine);
+  };
+  for (const gl of Object.keys(typed)) if (!RECOVERY.has(gl)) typeOver(gl);
+
   /* ---- recoveries: CAM = recoverable opex (no RE tax) ÷ 12; tax = 6116 ÷ 12 ---- */
   const items: CompanionBuild['recoverable']['items'] = [];
   for (const l of out.values()) {
@@ -377,7 +394,8 @@ export function buildCompanion(a: CompanionArgs): CompanionBuild {
   const spCam = new Map<string, number>();
   for (const x of spParts) {
     if (!x.cam || !isSp(x.gl) || x.gl === '7490' || x.gl === '7491' || x.gl === '7499') continue;
-    spCam.set(x.gl, r2((spCam.get(x.gl) || 0) + x.amount));
+    // a typed SP line: the pool carries what was typed
+    spCam.set(x.gl, typed[x.gl] ? sum(out.get(x.gl)!.months) : r2((spCam.get(x.gl) || 0) + x.amount));
   }
   for (const [gl, v] of [...spCam].sort(([x], [y]) => n(x) - n(y))) if (v) items.push({ gl, amount: v, from: 'sp' });
   const recTotal = r2(items.reduce((s, x) => s + x.amount, 0));
@@ -385,6 +403,7 @@ export function buildCompanion(a: CompanionArgs): CompanionBuild {
   const camM = r2(recTotal / 12), taxM = r2(tax / 12);
   if (recTotal) put('5183', Array(12).fill(camM) as Months, { kind: 'cam', basis: cfg.camBasis === 'pool' ? 'pool' : 'gl', pool: recTotal, spInCam: spCam.size > 0 });
   if (tax) put('5185', Array(12).fill(taxM) as Months, { kind: 'taxRecovery', of: '6116' });
+  for (const gl of RECOVERY) typeOver(gl);
 
   /* ---- totals ---- */
   const lines = [...out.values()].sort((x, y) => n(x.gl_code) - n(y.gl_code));
@@ -508,6 +527,13 @@ export function companionDefaults(code: string, startMonth = 1): CompanionInputs
 
 /** How a companion line is built, in words (the panel's grid and the Excel TPNDC tab). */
 export function companionDriverLabel(l: BudgetLine, b: Pick<CompanionBuild, 'pct' | 'recoverable'>, monthName: (budgetIdx: number) => string = (i) => `month ${i + 1}`): string {
+  // a line typed on the companion's budget: what was typed, and the formula it stands in for
+  if (l.override && (l.driver as any)?.linked) {
+    const lk = (l.driver as any).linked;
+    const f = companionDriverLabel({ ...l, override: false, months: lk.months || l.months, driver: lk } as BudgetLine, b, monthName);
+    return `Typed on the TPNDC budget; the formula would be ${f} ($${Math.round(sum(m12(lk.months))).toLocaleString('en-US')}). Unlock to go back to it.`;
+  }
+  if (l.override && (l.driver as any)?.method === 'manual' && !(l.driver as any)?.kind) return 'Typed on the TPNDC budget (no formula for this GL).';
   const d: any = l.driver || {};
   const p = Math.round(b.pct * 10000) / 100, k = Math.round((1 - b.pct) * 10000) / 100;
   const $ = (v: number, c = false): string => `$${Number(v || 0).toLocaleString('en-US', c ? { minimumFractionDigits: 2, maximumFractionDigits: 2 } : { maximumFractionDigits: 0 })}`;

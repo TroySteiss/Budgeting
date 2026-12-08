@@ -121,10 +121,10 @@ router.get('/state', h(async (_req, res) => {
   const uwData = new Map<number, any>();
   if (acqUwIds.length) for (const r of (await query('select id, data from uw_snapshots where id = any($1)', [acqUwIds])).rows) uwData.set(r.id, r.data);
   for (const b of budgets.rows as any[]) {
-    const ls = byBudget.get(b.id) || [];
+    const ls = b.inputs?.companionOf ? ((await loadBudget(Number(b.id)).catch(() => null))?.lines || byBudget.get(b.id) || []) : byBudget.get(b.id) || [];
     const monthsMap = new Map(ls.map((l: any) => [l.gl_code, l.months]));
     const coSplitB = b.budget_type === 'annual' ? allocOutFor(b.inputs, b.property_code) : null;
-    const builtCo = coSplitB && !companionNoiOf(b.inputs) ? await companionOf(b.inputs, coSplitB, ls as BudgetLine[], Number(b.year), String(b.property_code)) : null;
+    const builtCo = coSplitB && !companionNoiOf(b.inputs) ? await companionOf(b.inputs, coSplitB, ls as BudgetLine[], Number(b.year), String(b.property_code), undefined, Number(b.id)) : null;
     const k = kpis(monthsMap as any, Number(b.inputs?.capital) || 0, companionNoiOf(b.inputs) || builtCo?.build.noiTotal || (coSplitB ? (await companionT12Noi(coSplitB.to))?.amount || 0 : 0));
     let uw: any = b.uw_snapshot_id ? uwById.get(b.uw_snapshot_id) : null;
     let refLabel = 'UW';
@@ -971,7 +971,13 @@ interface LoadedBudget {
   /** the companion NOI cash on cash counts (TPNDC on TPND) and where it came from */
   companionNoi: { amount: number; from: 'typed' | 't12' | 'built'; to: string; period?: string } | null;
   /** the companion book built on this budget's lines (inputs.companion: TPNDC on TPND), with the Payroll tab's wages for it */
-  companion: { cfg: CompanionInputs; build: CompanionBuild; wages: Record<string, number[]> | null; code: string; hist?: CompanionHist; parentWages?: Record<string, number[]> | null } | null;
+  companion: { cfg: CompanionInputs; build: CompanionBuild; wages: Record<string, number[]> | null; code: string; hist?: CompanionHist; parentWages?: Record<string, number[]> | null;
+    /** the companion's own budget (built by Build TPNDC) and the lines typed on it */
+    budgetId?: number | null; typed?: CompanionTyped | null } | null;
+  /** A LINKED COMPANION BUDGET (TPNDC's own budget, Troy 2026-12-08: "It should show exactly like the normal grid once
+      created"): its parent, and each line's formula in words. Its lines are the parent's companion build on every read;
+      only typed lines (override) are its own. `removed` = the parent no longer has the book: the lines as last saved. */
+  linkedTo?: { id: number; code: string; year: number; labels: Record<string, string>; removed?: boolean } | null;
   /** the companion's DRAFT (the TPNDC tab before Build: companionDefaults) when it is not built and 6112 is split: its
       income goes in the parent's fee basis (Troy 2026-12-08: "you literally have income in the TPNDC tab/draft, even if
       not generated"). Only the fee reads it; everything else still sees the companion as not built. */
@@ -1044,10 +1050,12 @@ export async function loadBudget(id: number, opts: { extraActual?: StmtData | nu
     query('select gl_code, months, driver, override, note, round from budget_lines where budget_id=$1', [id]),
     loadCoa(),
   ]);
-  const lines: BudgetLine[] = lineRows.rows.map((r: any) => ({
+  let lines: BudgetLine[] = lineRows.rows.map((r: any) => ({
     gl_code: r.gl_code, months: r.months as Months, driver: r.driver, override: r.override, note: r.note,
     round: Number(r.round) || 0,
   }));
+  const linked = budget.inputs?.companionOf ? await linkedCompanionLines(budget, lines) : null;
+  if (linked && !linked.removed) lines = linked.lines;
   let uw: UwSnapshotData | null = null;
   if (budget.uw_snapshot_id) {
     const u = (await query('select data from uw_snapshots where id=$1', [budget.uw_snapshot_id])).rows[0];
@@ -1583,7 +1591,7 @@ export async function loadBudget(id: number, opts: { extraActual?: StmtData | nu
   const typedCo = companionNoiOf(budget.inputs);
   // THE COMPANION BOOK (TPNDC on TPND, Troy 2026-12-04): built from this budget's lines on every read, so it never goes stale;
   // its NOI is what cash on cash counts unless a figure is typed on the split
-  const companion = coSplit ? await companionOf(budget.inputs, coSplit, lines, Number(budget.year), String(budget.property_code), rosterLink) : null;
+  const companion = coSplit ? await companionOf(budget.inputs, coSplit, lines, Number(budget.year), String(budget.property_code), rosterLink, Number(budget.id)) : null;
   const coTo = coSplit ? String(coSplit.to).toLowerCase() : '';
   const companionDraft = annual && coSplit && !companion && coSplit.gls.includes('6112')
     ? await companionOf({ ...(budget.inputs || {}), companion: { ...companionDefaults(coTo, Number(budget.inputs?.startMonth) || 1), code: coTo } }, coSplit, lines, Number(budget.year), String(budget.property_code), rosterLink).catch(() => null)
@@ -1592,7 +1600,7 @@ export async function loadBudget(id: number, opts: { extraActual?: StmtData | nu
     : typedCo ? { amount: typedCo, from: 'typed', to: coSplit.to }
     : companion ? { amount: companion.build.noiTotal, from: 'built', to: companion.code }
     : await companionT12Noi(coSplit.to);
-  return { budget, lines, coa, coaMap, uw, comps, catShapes, payrollWages, leases, companionNoi, companion, companionDraft, rollAsOf, rollMarket, sellerUtil, charges, sellerRows, defaultRules, timingDefaults, savePoints, payrollTpl, rosterLink, acquisition, y1Plan, uwBasisLatest, burdenSrc, burdenGlSrc, shapeGlSrc, guidance, guideT12, refKey,
+  return { budget, lines, coa, coaMap, uw, comps, catShapes, payrollWages, leases, companionNoi, companion, companionDraft, linkedTo: linked ? linked.to : null, rollAsOf, rollMarket, sellerUtil, charges, sellerRows, defaultRules, timingDefaults, savePoints, payrollTpl, rosterLink, acquisition, y1Plan, uwBasisLatest, burdenSrc, burdenGlSrc, shapeGlSrc, guidance, guideT12, refKey,
            annual, stmtActual, stmtBudget, template, actualCal, budgetCal, budgetRefCal, fyBudget, lastMonth, t12Missing, t12Dead, t12Live, t12Startup, t12Early, noiTrend, t12End, t12Basis, ref, refLabel, refs, priorT12, calc };
 }
 
@@ -2042,6 +2050,9 @@ function budgetView(lb: LoadedBudget) {
     // the companion book built on this budget (TPNDC on TPND): its lines, checks and billing block; else what setting one
     // up would start from (only where a journal split is in force)
     companionBook: companionView(lb),
+    // the companion's own budget (Build TPNDC), and on that budget its parent with each line's formula in words
+    companionBudgetId: lb.companion?.budgetId ?? null,
+    linkedTo: lb.linkedTo || null,
     companionSetup: lb.annual && !lb.companion && allocOutFor(lb.budget.inputs, lb.budget.property_code)
       ? { defaults: companionDefaults(String(allocOutFor(lb.budget.inputs, lb.budget.property_code)!.to).toLowerCase(), Number(lb.budget.inputs?.startMonth) || 1), typedNoi: companionNoiOf(lb.budget.inputs) || null } : null,
     t12Missing: lb.annual ? lb.t12Missing : [],
@@ -2247,6 +2258,8 @@ export function engineView(lb: LoadedBudget, w?: NonNullable<LoadedBudget['calc'
     y1Plan: lb.y1Plan ? { ...lb.y1Plan, t12Filled: c.t12Filled || undefined } : lb.y1Plan };
 }
 export function buildLines(lb: LoadedBudget, inputs: BudgetInputs, existing?: BudgetLine[]): { lines: BudgetLine[] } {
+  // a linked companion budget (TPNDC): its lines are the parent's companion build (loadBudget), typed lines its own
+  if ((lb.budget.inputs as any)?.companionOf) return { lines: existing || lb.lines };
   const worlds = lb.calc?.worlds || [];
   const lbLoaded = lb;
   lb = engineView(lb);
@@ -2464,7 +2477,7 @@ function solveFeeWithCompanion(lb: LoadedBudget, inputs: BudgetInputs, lines: Bu
   const wages = co?.wages ?? null;
   const t12 = co?.hist?.t12Stmt;
   const ownT12 = t12 ? { cal: t12.cal, years: t12.years, period: t12.period } : null;
-  const r = solveCompanionFee(lines, (ls) => buildCompanion({ tpnd: ls, split, cfg, startMonth: Number(inputs.startMonth) || 1, wages, ownT12, parentWages: co?.parentWages ?? null }), (ls) => mgmtFeeOnIncome(ls, fb.rates, fb.before));
+  const r = solveCompanionFee(lines, (ls) => buildCompanion({ tpnd: ls, split, cfg, startMonth: Number(inputs.startMonth) || 1, wages, ownT12, parentWages: co?.parentWages ?? null, typed: co?.typed ?? null }), (ls) => mgmtFeeOnIncome(ls, fb.rates, fb.before));
   if (draft) r.lines = r.lines.map((l) => (l.gl_code === '6112' && (l.driver as any)?.feeExtra ? { ...l, driver: { ...(l.driver as any), feeExtraDraft: true } as any } : l));
   return r;
 }
@@ -2486,9 +2499,19 @@ export function ownT12Rows(stmt: StmtData | null, cal: Record<string, Months> | 
 
 /** The companion book on a parent's lines (inputs.companion; null when not set up). The Payroll tab's wages for the
     companion property come with it (people ticked to TPNDC); payroll data stays server-side apart from the built lines. */
-async function companionOf(inputs: any, split: AllocOutT, lines: BudgetLine[], year: number, parentCode: string, parentLink?: RosterLink | null): Promise<LoadedBudget['companion']> {
+type CompanionTyped = Record<string, { months: number[]; note?: string | null }>;
+/** The companion's own budget, linked to parent budget `parentId` (inputs.companionOf), and the lines typed on it. */
+async function companionBudgetOf(parentId: number | null | undefined): Promise<{ id: number; typed: CompanionTyped } | null> {
+  if (!parentId) return null;
+  const b = (await query(`select id from budgets where inputs->>'companionOf' = $1 order by id limit 1`, [String(parentId)]).catch(() => ({ rows: [] }))).rows[0];
+  if (!b) return null;
+  const rows = (await query('select gl_code, months, note from budget_lines where budget_id=$1 and override', [b.id])).rows as any[];
+  return { id: Number(b.id), typed: Object.fromEntries(rows.map((r) => [String(r.gl_code), { months: r.months, note: r.note ?? null }])) };
+}
+async function companionOf(inputs: any, split: AllocOutT, lines: BudgetLine[], year: number, parentCode: string, parentLink?: RosterLink | null, parentId?: number | null): Promise<LoadedBudget['companion']> {
   const cfg = inputs?.companion as CompanionInputs | undefined;
   if (!cfg || !split) return null;
+  const own = await companionBudgetOf(parentId);
   const code = String(cfg.code || split.to).toLowerCase();
   const wl = cfg.payroll?.mode === 'none' ? null : await rosterWagesFor(code, year).catch(() => null);
   const wages = wl?.monthly || null;
@@ -2498,10 +2521,63 @@ async function companionOf(inputs: any, split: AllocOutT, lines: BudgetLine[], y
   // its own statements: the T12 builds the GLs in cfg.ownHistory (Troy 2026-12-07) and feeds the history comparison
   const hist = await companionHistOf(code);
   const ownT12 = hist.t12Stmt ? { cal: hist.t12Stmt.cal, years: hist.t12Stmt.years, period: hist.t12Stmt.period } : null;
-  const build = buildCompanion({ tpnd: lines, split, cfg, startMonth: Number(inputs?.startMonth) || 1, wages, ownT12, parentWages });
-  return { cfg, build, wages, code, hist, parentWages };
+  const typed = own?.typed || null;
+  const build = buildCompanion({ tpnd: lines, split, cfg, startMonth: Number(inputs?.startMonth) || 1, wages, ownT12, parentWages, typed });
+  return { cfg, build, wages, code, hist, parentWages, budgetId: own?.id ?? null, typed };
 }
 type AllocOutT = NonNullable<ReturnType<typeof allocOutFor>>;
+
+/** A linked companion budget's lines: the parent's companion build as it stands (typed lines included, they come from
+    this budget's own rows), with the notes typed on this budget. A GL the build has that this budget has no row for gets
+    one (so a line can be typed over). The parent gone, or its book removed: the lines as last saved (`removed`). */
+async function linkedCompanionLines(budget: any, stored: BudgetLine[]): Promise<{ lines: BudgetLine[]; removed: boolean; to: NonNullable<LoadedBudget['linkedTo']> }> {
+  const pid = Number(budget.inputs.companionOf);
+  const parent = await loadBudget(pid).catch(() => null);
+  const code = String(parent?.budget.property_code || '').toLowerCase();
+  if (!parent || !parent.companion || parent.companion.budgetId !== Number(budget.id)) {
+    return { lines: stored, removed: true, to: { id: pid, code, year: Number(parent?.budget.year) || Number(budget.year), labels: {}, removed: true } };
+  }
+  const b = parent.companion.build;
+  const notes = new Map(stored.map((l) => [l.gl_code, l.note]));
+  const lines = b.lines.map((l) => ({ ...l, months: [...l.months] as Months, note: l.override ? l.note : (notes.get(l.gl_code) ?? l.note ?? null) }));
+  const have = new Set(stored.map((l) => l.gl_code));
+  const missing = lines.filter((l) => !have.has(l.gl_code));
+  for (const l of missing) {
+    await query(`insert into budget_lines(budget_id, gl_code, months, driver, override, note, round) values($1,$2,$3,$4,false,$5,0) on conflict do nothing`,
+      [budget.id, l.gl_code, JSON.stringify(l.months), JSON.stringify(l.driver), l.note || '']).catch((e) => console.warn('[linked budget] row', l.gl_code, (e as Error).message));
+  }
+  const ml = monthLabels(Number(budget.year), Number(budget.inputs?.startMonth) || 1);
+  const labels = Object.fromEntries(lines.map((l) => [l.gl_code, companionDriverLabel(l, b, (i) => ml[i] || '')]));
+  return { lines, removed: false, to: { id: pid, code, year: Number(parent.budget.year), labels } };
+}
+/** Build TPNDC (Troy 2026-12-08): the companion's own budget, linked to the parent, made once. Its T12 is the
+    companion's newest actual statement, so the grid compares to it like any other budget. Returns its id. */
+async function ensureCompanionBudget(lb: LoadedBudget, code: string, user: string): Promise<number> {
+  const have = await companionBudgetOf(Number(lb.budget.id));
+  if (have) return have.id;
+  const stmt = (await query(`select id from stmt_snapshots where property_code=$1 and kind='actual' order by created_at desc limit 1`, [code])).rows[0];
+  const parentCode = String(lb.budget.property_code).toUpperCase();
+  const inputs = { companionOf: Number(lb.budget.id), startMonth: Number(lb.budget.inputs?.startMonth) || 1, units: 0, capital: 0 };
+  const id = (await query(
+    `insert into budgets(property_code, year, label, budget_type, inputs, created_by, py_stmt_id) values($1,$2,$3,'annual',$4,$5,$6) returning id`,
+    [code, lb.budget.year, `${code.toUpperCase()} ${lb.budget.year} Annual Budget (linked to ${parentCode})`, JSON.stringify(inputs), user, stmt?.id ?? null]
+  )).rows[0].id;
+  logChange(user, 'create budget', { id, propertyCode: code, year: lb.budget.year, linkedTo: lb.budget.id });
+  await loadBudget(id);   // writes its rows (linkedCompanionLines)
+  return Number(id);
+}
+/** The parent's fee re-solved on its companion as it now stands (a line typed on the companion's budget moves the
+    companion's income, and the parent's fee bills on both). Only 6112 moves, and only a % of income fee not typed. */
+async function resolveParentFee(parentId: number): Promise<void> {
+  const cur = await loadBudget(parentId);
+  if (!cur || !cur.annual) return;
+  const f0 = cur.lines.find((l) => l.gl_code === '6112');
+  const f1 = solveFeeWithCompanion(cur, cur.budget.inputs, cur.lines).lines.find((l) => l.gl_code === '6112');
+  if (f0 && f1 && f1 !== f0 && (JSON.stringify(f1.months) !== JSON.stringify(f0.months) || JSON.stringify(f1.driver) !== JSON.stringify(f0.driver))) {
+    await query('update budget_lines set months=$3, driver=$4 where budget_id=$1 and gl_code=$2', [parentId, '6112', JSON.stringify(f1.months), JSON.stringify(f1.driver)]);
+    if (JSON.stringify(f1.months) !== JSON.stringify(f0.months)) noteLineDiffs(parentId, diffLines([f0], [f1]));
+  }
+}
 
 /** The companion property's statements on file: its newest T12 and newest budget as SP totals by GL (the SP review's
     history columns), the newest T12 as calendar months by GL, and the budget statement that holds the December after
@@ -3335,6 +3411,8 @@ router.put('/budgets/:id/lines/:gl', h(async (req, res) => {
       if (JSON.stringify(f1.months) !== JSON.stringify(f0.months)) noteLineDiffs(id, diffLines([f0], [f1]));
     }
   }
+  // a line on a linked companion budget (TPNDC): the parent's fee bills on its income
+  if (lb.linkedTo && !lb.linkedTo.removed) await resolveParentFee(lb.linkedTo.id);
   await query('update budgets set updated_at=now() where id=$1', [id]);
   if (orig) { const fin = new Map(lb.lines.map((l) => [l.gl_code, l])); for (const l of passed) fin.set(l.gl_code, l); noteLineDiffs(id, diffLines(orig, [...fin.values()])); }
   logChange(req.session.username || '', 'edit line', { id, gl, annual: sum(existing.months) });
@@ -4674,6 +4752,15 @@ const companionNames = new Map<string, string>([['tpndc', 'The Plaza Commercial'
    else is rebuilt: the companion is built on read. The parent's fee carries the companion's income in its basis, so a
    % of income fee that is not typed is re-solved on the stored lines (only 6112 moves). `replaceTypedNoi` drops a typed
    companion NOI on the split so the return reads the built one (the setup dialog's tick). */
+/* A book built before the linked budget existed (2026-12-08): make the companion's own budget now. */
+router.post('/budgets/:id/companion/budget', h(async (req, res) => {
+  const id = Number(req.params.id);
+  const lb = await loadBudget(id);
+  if (!lb) return res.status(404).json({ error: 'Not found' });
+  if (!lb.companion) return res.status(400).json({ error: 'Build the companion book first.' });
+  await ensureCompanionBudget(lb, lb.companion.code, req.session.username || '');
+  res.json(budgetView((await loadBudget(id))!));
+}));
 router.put('/budgets/:id/companion', h(async (req, res) => {
   const id = Number(req.params.id);
   const lb = await loadBudget(id);
@@ -4689,6 +4776,8 @@ router.put('/budgets/:id/companion', h(async (req, res) => {
   delete next.contracts;   // the register's, loaded on read
   await query('update budgets set inputs=$2, updated_at=now() where id=$1', [id, JSON.stringify(next)]);
   logChange(req.session.username || '', cfg === null ? 'companion removed' : 'companion settings', { id, code: split.to }, id);
+  // Build makes the companion's own budget (once): the normal grid, linked to this one
+  if (cfg !== null) await ensureCompanionBudget(lb, String(next.companion.code), req.session.username || '');
   const lb2 = (await loadBudget(id))!;
   const fee = lb2.lines.find((l) => l.gl_code === '6112');
   if (fee) {
@@ -4712,7 +4801,7 @@ router.post('/budgets/:id/companion/preview', h(async (req, res) => {
   const cfg = req.body?.companion;
   if (!split || !cfg || typeof cfg !== 'object' || !cfg.lease) return res.status(400).json({ error: 'companion settings and a journal split are required' });
   const inputs = { ...(lb.budget.inputs || {}), companion: { ...cfg, code: String(cfg.code || split.to).toLowerCase() } };
-  const co = await companionOf(inputs, split, lb.lines, Number(lb.budget.year), String(lb.budget.property_code), lb.rosterLink);
+  const co = await companionOf(inputs, split, lb.lines, Number(lb.budget.year), String(lb.budget.property_code), lb.rosterLink, Number(lb.budget.id));
   if (!co) return res.status(400).json({ error: 'Could not build the companion book' });
   res.json({ companionBook: companionView({ ...lb, companion: co }) });
 }));
