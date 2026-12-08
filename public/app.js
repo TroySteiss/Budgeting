@@ -10342,6 +10342,9 @@ function renderSummary(el) {
       try {
         await PUT(`/budgets/${s.dataset.bst}`, { status: s.value });
         if (p) { p.status = s.value; p.updatedAt = new Date().toISOString(); }
+        // the Budgets tab reads S.state (Troy 2026-12-08: "Why arent status chips carrying over to Budgets Tab?")
+        const sb = S.state && (S.state.budgets || []).find((x) => String(x.id) === s.dataset.bst);
+        if (sb) sb.status = s.value;
         toastMsg(`${p ? String(p.code).toUpperCase() : 'Budget'}: ${bstLabel(s.value)}`);
       } catch (err) { alert(err.message); }
       render();
