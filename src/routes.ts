@@ -5009,6 +5009,59 @@ router.get('/export/drafts.zip', h(async (req, res) => {
   res.send(buf);
 }));
 
+/** A budget's Yardi upload CSVs, one per calendar year it touches: the same bytes as its own export.csv (csvLines, the
+    calendar slice, the pre-start actuals, the CSV_FOLD in buildBudgetCsv). The bundle and the CSV-only zip share it. */
+function yardiCsvFiles(lb: LoadedBudget, ini: string, stamp: string, cutoff: number): { calYear: number; name: string; csv: string }[] {
+  const code = lb.budget.property_code.toUpperCase();
+  const start = lb.budget.inputs?.startMonth || 1;
+  return (start > 1 ? [lb.budget.year, lb.budget.year + 1] : [lb.budget.year]).map((calYear) => {
+    let sliced: BudgetLine[] = csvLines(lb).map((l) => ({ ...l, months: calendarSlice(l.months, lb.budget.year, start, calYear) }));
+    sliced = injectPreStartActuals(sliced, lb.coa, lb.budget.inputs?.actuals, lb.budget.year, start, calYear);
+    const kind = cutoff > 0 || (calYear === lb.budget.year && start > 1) ? 'Revision' : 'Upload';
+    const csv = buildBudgetCsv(lb.coa, sliced, {
+      propertyId: lb.budget.property_code, year: calYear,
+      description: `${lb.budget.property_code} ${calYear} Budget ${kind} ${ini} ${stamp}`,
+      cutoffMonth: calYear === lb.budget.year ? cutoff : 0,
+    });
+    return { calYear, name: `${code} ${calYear} Budget ${kind} ${ini} ${stamp}.csv`, csv };
+  });
+}
+
+/* YARDI CSVs ONLY for the ticked budgets (Troy 2026-12-08: "Why isnt there a Yardi CSV option in the export"): the
+   same files as the All exports zip's Yardi Uploads folders, without the drafts. One file downloads as the CSV itself;
+   several come as a zip, a folder per region with its "<year> Yardi Uploads". Each budget is captured as a save point. */
+router.get('/export/csvs.zip', h(async (req, res) => {
+  const ids = String(req.query.ids || '').split(',').map(Number).filter(Boolean);
+  if (!ids.length) return res.status(400).json({ error: 'ids required (comma-separated budget ids)' });
+  const cutoff = Math.max(0, Math.min(11, Number(req.query.cutoff) || 0));
+  const user = req.session.username || '';
+  const ini = initialsOf(user);
+  const stamp = mmddyyyy();
+  const files: { path: string; name: string; csv: string }[] = [];
+  for (const id of ids) {
+    const lb = await loadBudget(id);
+    if (!lb) continue;
+    const prop = (await query('select market from properties where code=$1', [lb.budget.property_code])).rows[0];
+    const folder = regionFolder(prop?.market);
+    for (const f of yardiCsvFiles(lb, ini, stamp, cutoff)) files.push({ path: `${folder}/${f.calYear} Yardi Uploads/${f.name}`, name: f.name, csv: f.csv });
+    await captureExportPoint(lb, user);
+  }
+  if (!files.length) return res.status(404).json({ error: 'No budgets to export' });
+  logChange(user, 'yardi csv export', { ids, cutoff });
+  if (files.length === 1) {
+    res.setHeader('Content-Type', 'text/csv');
+    res.setHeader('Content-Disposition', `attachment; filename="${files[0].name}"`);
+    return res.send(files[0].csv);
+  }
+  const { default: JSZip } = await import('jszip');
+  const zip = new JSZip();
+  for (const f of files) zip.file(f.path, f.csv);
+  const buf = await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
+  res.setHeader('Content-Type', 'application/zip');
+  res.setHeader('Content-Disposition', `attachment; filename="Yardi Uploads ${ini} ${stamp}.zip"`);
+  res.send(buf);
+}));
+
 /* Bundle: ALL exports for the selected budgets in one zip, organized by
    report type — "<year> Yardi Uploads/", "Budget Drafts/" — each subfolder
    holding every selected site's file under the standard names. */
@@ -5025,21 +5078,9 @@ router.get('/export/bundle.zip', h(async (req, res) => {
     const lb = await loadBudget(id);
     if (!lb) continue;
     const code = lb.budget.property_code.toUpperCase();
-    const start = lb.budget.inputs?.startMonth || 1;
     const prop = (await query('select * from properties where code=$1', [lb.budget.property_code])).rows[0];
     const folder = regionFolder(prop?.market);   // Minot / Williston-Watford / Bismarck-Jamestown, each with its uploads and drafts
-    for (const calYear of start > 1 ? [lb.budget.year, lb.budget.year + 1] : [lb.budget.year]) {
-      let sliced: BudgetLine[] = csvLines(lb).map((l) => ({ ...l, months: calendarSlice(l.months, lb.budget.year, start, calYear) }));
-      sliced = injectPreStartActuals(sliced, lb.coa, lb.budget.inputs?.actuals, lb.budget.year, start, calYear);
-      const isRevision = cutoff > 0 || (calYear === lb.budget.year && start > 1);
-      const kind = isRevision ? 'Revision' : 'Upload';
-      const csv = buildBudgetCsv(lb.coa, sliced, {
-        propertyId: lb.budget.property_code, year: calYear,
-        description: `${lb.budget.property_code} ${calYear} Budget ${kind} ${ini} ${stamp}`,
-        cutoffMonth: calYear === lb.budget.year ? cutoff : 0,
-      });
-      zip.file(`${folder}/${calYear} Yardi Uploads/${code} ${calYear} Budget ${kind} ${ini} ${stamp}.csv`, csv);
-    }
+    for (const f of yardiCsvFiles(lb, ini, stamp, cutoff)) zip.file(`${folder}/${f.calYear} Yardi Uploads/${f.name}`, f.csv);
     let compName = '';
     if (lb.budget.comp_set_id) compName = (await query('select name from comp_sets where id=$1', [lb.budget.comp_set_id])).rows[0]?.name || '';
     const wbBuf = await buildReviewWorkbook(reviewArgs(lb, prop, compName));

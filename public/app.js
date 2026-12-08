@@ -769,6 +769,7 @@ function renderDash(el) {
     popMenu(e.currentTarget, `
       <div class="rm-head">${n ? `${n} ticked budget${n === 1 ? '' : 's'}` : `All ${yearBudgets.length} of ${year}'s budgets`}</div>
       <button data-x="pf" title="One Budget Draft workbook per property — the same file each budget's own export gives. One budget downloads as its workbook; several come as a zip of separate files in one folder per region (never one combined workbook)">⬇ Budget Draft workbooks (one per property)</button>
+      <button data-x="csv" title="The Yardi budget upload CSV for each budget, the same file its own export gives (5160 folded into 5161, HAP out of GPR where its lines are $0). One budget downloads as its CSV; several come as a zip, a folder per region with its Yardi Uploads">⬇ Yardi CSVs (one per property)</button>
       <button data-x="imp" title="Bring edited Budget Draft workbooks back in, several at once: pick or drop the .xlsx files (or the drafts zip). Each goes to its budget's import review, where every GL is accepted, flagged or denied — nothing changes before that.">⇪ Import edited drafts…</button>
       <button data-x="zip" title="ZIP of every export: one folder per region (Minot, Williston-Watford, Bismarck-Jamestown), each with its Yardi Uploads per year + Budget Drafts — each budget saved as an iteration">⬇ All exports (zip)</button>
       <button data-x="recalc" title="Re-run every formula on the ticked budgets (when none is ticked: all of the year's but those Submitted or Approved — tick one to include it), so a changed default or formula reaches each one. Shows NOI before and after per budget first; hand-typed lines stay; each budget gets a save point.">↻ Recalculate…</button>
@@ -780,6 +781,8 @@ function renderDash(el) {
         if (!ids.length) return;
         window.open(rUrl(ids.length === 1 ? `/api/budgets/${ids[0]}/export.xlsx` : `/api/export/drafts.zip?ids=${ids.join(',')}`), '_blank');
       });
+      // Yardi CSVs only (Troy 2026-12-08: "Why isnt there a Yardi CSV option in the export")
+      menu.querySelector('[data-x="csv"]').addEventListener('click', () => { const ids = selectedIds().length ? selectedIds() : shownIds(); if (ids.length) window.open(rUrl(`/api/export/csvs.zip?ids=${ids.join(',')}`), '_blank'); });
       menu.querySelector('[data-x="zip"]').addEventListener('click', () => { const ids = selectedIds(); const all = ids.length ? ids : shownIds(); if (all.length) window.open(rUrl(`/api/export/bundle.zip?ids=${all.join(',')}`), '_blank'); });
       menu.querySelector('[data-x="act"]').addEventListener('click', () => openActualizeCsv());
       menu.querySelector('[data-x="imp"]').addEventListener('click', () => openImportDrafts());
