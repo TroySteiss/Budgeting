@@ -220,7 +220,7 @@ router.get('/state', h(async (_req, res) => {
 /* ---- budget review checklist (Troy 2026-11-12, the "Budget Review" workbook): per region, null = the region's
    built-in rules (shared/review.ts). The Summary tab's Review view checks every budget against them. ---- */
 async function loadReviewRules(): Promise<{ rules: ReviewRule[]; isDefault: boolean }> {
-  const region = currentRegion() === 'kc' ? 'kc' : 'nd';
+  const region = currentRegion();
   try {
     const v = (await query('select review_rules from app_meta where id=1')).rows[0]?.review_rules;
     const r = normalizeReviewRules(v);
@@ -253,7 +253,7 @@ router.post('/review-na', h(async (req, res) => {
 }));
 router.get('/review-rules', h(async (_req, res) => {
   const r = await loadReviewRules();
-  res.json({ ...r, kinds: REVIEW_KINDS, defaults: DEFAULT_REVIEW_RULES[currentRegion() === 'kc' ? 'kc' : 'nd'] });
+  res.json({ ...r, kinds: REVIEW_KINDS, defaults: DEFAULT_REVIEW_RULES[currentRegion()] });
 }));
 /* ONE MONTH, ONE CLICK (Troy 2026-11-25: "Make it easier to adjust the checklist for rebates and other things"): any
    signed-in user can move a 'peak' check's month (vendor rebates to March, dues to the region's own month…) from the

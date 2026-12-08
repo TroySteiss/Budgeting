@@ -29,6 +29,7 @@ function wantSSL(conn: string): boolean {
 export const REGIONS = {
   nd: { label: 'North Dakota', short: 'ND', schema: 'public' },
   kc: { label: 'KC East', short: 'KC East', schema: 'kc' },
+  copeka: { label: 'Copeka', short: 'Copeka', schema: 'copeka' },   // Troy 2026-12-08
 } as const;
 export type Region = keyof typeof REGIONS;
 export const REGION_KEYS = Object.keys(REGIONS) as Region[];

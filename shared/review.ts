@@ -93,7 +93,7 @@ const ND_REVIEW: ReviewRule[] = [
   { id: 'tax-bill', gl: '6116', label: 'RE taxes: the real bill from the property accountant, discounted one-time payment, no penalties', kind: 'note' },
   { id: 'lender', gl: '7325', label: 'Lender corrective items with 2027 deadlines budgeted', kind: 'note' },
 ];
-export const DEFAULT_REVIEW_RULES: Record<'nd' | 'kc', ReviewRule[]> = {
+export const DEFAULT_REVIEW_RULES: Record<'nd' | 'kc' | 'copeka', ReviewRule[]> = {
   nd: [
     { id: 'cable', gl: '5115', label: 'Cable income: monthly revenue share (Minot; Midco 4% at BCND / ECND)', kind: 'every' },
     ...COMMON.filter((r) => r.id !== 'consult-425'),   // ND consulting is the corporate rate (the ND review sheet)
@@ -105,6 +105,8 @@ export const DEFAULT_REVIEW_RULES: Record<'nd' | 'kc', ReviewRule[]> = {
     { id: 'healthy-homes', gl: '6324', label: 'Licenses: December $20/unit for Healthy Homes (KC only)', kind: 'perUnitMonth', month: 12, amount: 20, props: ['pwmo', 'wlmo', 'fpmo', 'trmo'] },
     { id: 'rover', gl: '6407', label: "Payroll maint rover: decrease for Betty's with Eric gone", kind: 'note' },
   ],
+  // Copeka (Troy 2026-12-08): the rules every region shares; add its own in Settings
+  copeka: [...COMMON],
 };
 
 /** Clean rules typed in Settings: known kinds only, GL four digits, numbers finite, codes lower-case. */

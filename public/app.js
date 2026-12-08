@@ -2,7 +2,7 @@
    State flows: /api/state (lists) + /api/budgets/:id (editor payload). */
 'use strict';
 
-const REGIONS_UI = { nd: 'North Dakota', kc: 'KC East' };   // keys mirror REGIONS in src/db.ts
+const REGIONS_UI = { nd: 'North Dakota', kc: 'KC East', copeka: 'Copeka' };   // keys mirror REGIONS in src/db.ts
 const S = {
   auth: null,          // {authed, username, isAdmin, appTitle}
   state: null,         // {coa, portfolios, properties, budgets, uwSnapshots, compSets, rentSnapshots}

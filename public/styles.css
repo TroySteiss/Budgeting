@@ -600,6 +600,7 @@ td.m.drv-drop input { color: var(--dim); }
 .topbar .region-toggle button.on { background: #f3ead8; color: #1d2421; font-weight: 700; }
 /* KC East gets a blue rule under the banner so the region in use is never in doubt */
 body.monarch[data-region="kc"] .topbar { border-bottom-color: #4a90c2; }
+body.monarch[data-region="copeka"] .topbar { border-bottom-color: #8e6bbf; }   /* Copeka: a purple rule (Troy 2026-12-08) */
 
 /* 2027 notes pass dialogs (contracts, one-time items, fee schedule, journal split) */
 #contracts-dlg, #onetime-dlg { width: min(1180px, 96vw); max-width: 96vw; }
