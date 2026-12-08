@@ -51,9 +51,10 @@ const KC_PORTFOLIOS: SeedPortfolio[] = [
   ] },
 ];
 /* Copeka (Troy 2026-12-08: "a new region toggle, just call it Copeka"). Like KC East: names and unit counts are
-   placeholders until a rent roll / template drop or Settings > Properties fills them. */
+   placeholders until a rent roll / template drop or Settings > Properties fills them. VGCO added 2026-12-08
+   (migration 023 adds it to a database already seeded). */
 const COPEKA_PORTFOLIOS: SeedPortfolio[] = [
-  { name: 'Copeka', kind: 'subject', props: ['ps', 'rw', 'bvks', 'ftks', 'myks', 'ccks', 'mpks', 'swks', 'vwks'].map((c): [string, string, number, string] => [c, c.toUpperCase(), 0, 'Copeka']) },
+  { name: 'Copeka', kind: 'subject', props: ['ps', 'rw', 'bvks', 'ftks', 'myks', 'ccks', 'mpks', 'swks', 'vwks', 'vgco'].map((c): [string, string, number, string] => [c, c.toUpperCase(), 0, 'Copeka']) },
 ];
 const PORTFOLIOS_BY_REGION: Record<Region, SeedPortfolio[]> = { nd: ND_PORTFOLIOS, kc: KC_PORTFOLIOS, copeka: COPEKA_PORTFOLIOS };
 
