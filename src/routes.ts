@@ -1637,6 +1637,10 @@ export async function saveLines(budgetId: number, lines: BudgetLine[], fullBuild
     if (fullBuild) await c.query('update budgets set updated_at=now(), calc_version=$2, calc_at=now() where id=$1', [budgetId, ENGINE_VERSION]);
     else await c.query('update budgets set updated_at=now() where id=$1', [budgetId]);
   });
+  // a linked companion budget (TPNDC): whatever saved its lines (undo, a save point, a tie, an import, a paste) can move
+  // its income, and the parent's fee bills on both, so the parent's fee is re-solved here as after a line edit
+  const parent = Number((await query(`select inputs->>'companionOf' as p from budgets where id=$1`, [budgetId])).rows[0]?.p) || 0;
+  if (parent) await resolveParentFee(parent).catch((e) => console.warn(`parent fee after saving budget ${budgetId}:`, e?.message || e));
 }
 
 /** Run `fn` over `items` with at most `n` at a time, results in order (the Summary loads its budgets this way). */
@@ -2546,6 +2550,11 @@ async function linkedCompanionLines(budget: any, stored: BudgetLine[]): Promise<
     await query(`insert into budget_lines(budget_id, gl_code, months, driver, override, note, round) values($1,$2,$3,$4,false,$5,0) on conflict do nothing`,
       [budget.id, l.gl_code, JSON.stringify(l.months), JSON.stringify(l.driver), l.note || '']).catch((e) => console.warn('[linked budget] row', l.gl_code, (e as Error).message));
   }
+  // its lines are the parent's build on today's formulas every read: never "on older formulas" (no banner, no Summary ⚠)
+  if (budget.calc_version !== ENGINE_VERSION) {
+    await query('update budgets set calc_version=$2, calc_at=now() where id=$1', [budget.id, ENGINE_VERSION]).catch(() => null);
+    budget.calc_version = ENGINE_VERSION;
+  }
   const ml = monthLabels(Number(budget.year), Number(budget.inputs?.startMonth) || 1);
   const labels = Object.fromEntries(lines.map((l) => [l.gl_code, companionDriverLabel(l, b, (i) => ml[i] || '')]));
   return { lines, removed: false, to: { id: pid, code, year: Number(parent.budget.year), labels } };
@@ -2570,7 +2579,8 @@ async function ensureCompanionBudget(lb: LoadedBudget, code: string, user: strin
     companion's income, and the parent's fee bills on both). Only 6112 moves, and only a % of income fee not typed. */
 async function resolveParentFee(parentId: number): Promise<void> {
   const cur = await loadBudget(parentId);
-  if (!cur || !cur.annual) return;
+  // the book removed on the parent: nothing of the linked budget is in its fee any more
+  if (!cur || !cur.annual || !cur.companion) return;
   const f0 = cur.lines.find((l) => l.gl_code === '6112');
   const f1 = solveFeeWithCompanion(cur, cur.budget.inputs, cur.lines).lines.find((l) => l.gl_code === '6112');
   if (f0 && f1 && f1 !== f0 && (JSON.stringify(f1.months) !== JSON.stringify(f0.months) || JSON.stringify(f1.driver) !== JSON.stringify(f0.driver))) {

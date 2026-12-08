@@ -128,11 +128,14 @@ export function projectShare(total: number, pct: number, shape: Months, fallback
   return m;
 }
 
-export interface CompanionSplit { gl: string; tpnd: number; tpndc: number; gross: number; how: 'engine' | 'history' | 'typed'; driverGross?: number | null }
+export interface CompanionSplit { gl: string; tpnd: number; tpndc: number; gross: number; how: 'engine' | 'history' | 'typed'; driverGross?: number | null;
+  /** typed on the companion's own budget: the split's TPNDC amount it stands in for */
+  onBudget?: number }
 export interface CompanionCheck { key: string; ok: boolean; label: string; detail: string }
 export interface BillingSegment { from: number; to: number; rent: number; parking: number; cam: number; tax: number; total: number }
 /** One SP amount TPNDC carries, by where it came from (the SP review lists these; CAM reads `cam`). */
-export interface SpPart { gl: string; source: 'tpnd' | 'own' | 'minimum' | 'trueUp'; how?: SpProject['how']; idx?: number; months: Months; amount: number; cam: boolean; note?: string | null }
+/** typed = a line typed on the companion's own budget, standing in for every other part on its GL (`formula` = their total) */
+export interface SpPart { gl: string; source: 'tpnd' | 'own' | 'minimum' | 'trueUp' | 'typed'; how?: SpProject['how']; idx?: number; months: Months; amount: number; cam: boolean; note?: string | null; formula?: number }
 export interface CompanionBuild {
   code: string; pct: number; startMonth: number;
   spParts: SpPart[];
@@ -376,6 +379,23 @@ export function buildCompanion(a: CompanionArgs): CompanionBuild {
       override: true, note: t.note ?? prev?.note ?? null, round: 0 } as BudgetLine);
   };
   for (const gl of Object.keys(typed)) if (!RECOVERY.has(gl)) typeOver(gl);
+  /* A typed SP line stands in for every SP amount the formula put on its GL (Troy 2026-12-08: "TPNDC Changes are not
+     flowing through to SP"): one 'typed' part replaces them, so the SP review, its totals and the CAM pool all read what
+     was typed. It keeps the formula's total to show beside it, and the row's CAM tick (D4 when the GL had none). */
+  for (const gl of Object.keys(typed)) {
+    if (!isSp(gl) || !out.get(gl)?.override) continue;
+    const was = spParts.filter((x) => x.gl === gl);
+    for (let i = spParts.length - 1; i >= 0; i--) if (spParts[i].gl === gl) spParts.splice(i, 1);
+    const m = out.get(gl)!.months;
+    spParts.push({ gl, source: 'typed', months: m, amount: sum(m), formula: r2(was.reduce((s, x) => s + x.amount, 0)),
+      cam: gl === '7490' ? false : (plan[gl]?.cam ?? was[0]?.cam ?? camDefault), note: out.get(gl)!.note || null });
+  }
+  // a split GL typed on the companion's budget: TPND + TPNDC is what was typed, the split's own figure kept beside it
+  for (const s of splits) {
+    const t = typed[s.gl];
+    if (!t || !Array.isArray(t.months)) continue;
+    s.onBudget = s.tpndc; s.tpndc = sum(m12(t.months)); s.gross = r2(s.tpnd + s.tpndc);
+  }
 
   /* ---- recoveries: CAM = recoverable opex (no RE tax) ÷ 12; tax = 6116 ÷ 12 ---- */
   const items: CompanionBuild['recoverable']['items'] = [];
@@ -394,8 +414,7 @@ export function buildCompanion(a: CompanionArgs): CompanionBuild {
   const spCam = new Map<string, number>();
   for (const x of spParts) {
     if (!x.cam || !isSp(x.gl) || x.gl === '7490' || x.gl === '7491' || x.gl === '7499') continue;
-    // a typed SP line: the pool carries what was typed
-    spCam.set(x.gl, typed[x.gl] ? sum(out.get(x.gl)!.months) : r2((spCam.get(x.gl) || 0) + x.amount));
+    spCam.set(x.gl, r2((spCam.get(x.gl) || 0) + x.amount));
   }
   for (const [gl, v] of [...spCam].sort(([x], [y]) => n(x) - n(y))) if (v) items.push({ gl, amount: v, from: 'sp' });
   const recTotal = r2(items.reduce((s, x) => s + x.amount, 0));
@@ -427,9 +446,11 @@ export function buildCompanion(a: CompanionArgs): CompanionBuild {
   checks.unshift({ key: 'lease', ok: rentTot > 0, label: `Rent ${money(rentTot)}`, detail: stepIdx < 12 ? `${money(base)}/mo, ${money(stepTo)}/mo from budget month ${stepIdx + 1}.` : `${money(base)}/mo, no step this year.` });
   // TPND + TPNDC = gross holds by construction; what can differ is an engine-built TPND line typed over after its split
   // (its gross no longer the formula's): TPNDC follows TPND's line as it stands, and the gap is shown
-  const off = splits.filter((s) => s.how === 'engine' && s.driverGross && Math.abs(s.gross - s.driverGross) >= 1);
+  const off = splits.filter((s) => s.how === 'engine' && s.onBudget == null && s.driverGross && Math.abs(s.gross - s.driverGross) >= 1);
+  const onB = splits.filter((s) => s.onBudget != null);
   checks.push({ key: 'split', ok: !off.length, label: 'Split GLs: TPND + TPNDC = gross',
-    detail: `Every split GL, every month (TPNDC = TPND × ${Math.round(pct * 10000) / 100}/${Math.round((1 - pct) * 10000) / 100})${[...ownUsed].filter((gl) => (a.split.gls || []).includes(gl)).length ? `, except ${[...ownUsed].filter((gl) => (a.split.gls || []).includes(gl)).sort().join(', ')} from ${code.toUpperCase()}'s own T12` : ''}.` + off.map((s) => ` ${s.gl}: TPND's line was changed after its split, so the gross is ${money(s.gross)} against its formula's ${money(s.driverGross!)}; TPNDC follows TPND's line (${money(s.tpndc)}).`).join('') });
+    detail: `Every split GL, every month (TPNDC = TPND × ${Math.round(pct * 10000) / 100}/${Math.round((1 - pct) * 10000) / 100})${[...ownUsed].filter((gl) => (a.split.gls || []).includes(gl)).length ? `, except ${[...ownUsed].filter((gl) => (a.split.gls || []).includes(gl)).sort().join(', ')} from ${code.toUpperCase()}'s own T12` : ''}.` + off.map((s) => ` ${s.gl}: TPND's line was changed after its split, so the gross is ${money(s.gross)} against its formula's ${money(s.driverGross!)}; TPNDC follows TPND's line (${money(s.tpndc)}).`).join('')
+      + onB.map((s) => ` ${s.gl}: typed on the ${code.toUpperCase()} budget (${money(s.tpndc)}; the split would be ${money(s.onBudget!)}), so TPND + ${code.toUpperCase()} = ${money(s.gross)}.`).join('') });
   const recGap = r2(sum(g('5183')) + sum(g('5185')) - recTotal - tax);
   checks.push({ key: 'recovery', ok: Math.abs(recGap) < 1, label: 'Recoveries = recoverable opex + RE tax',
     detail: `CAM ${money(sum(g('5183')))} + tax ${money(sum(g('5185')))} vs pool ${money(recTotal)} + RE tax ${money(tax)}${Math.abs(recGap) >= 1 ? ` (off ${money(recGap)})` : ''}.` });
@@ -571,8 +592,9 @@ export interface SpHistory { label: string; period?: string; by: Record<string, 
 export interface SpReviewRow {
   key: string; gl: string;
   /** tpnd = a TPND SP line (or one with a saved treatment); own = typed at TPNDC (`idx` into cfg.sp); minimum = D6 top-up;
-      trueUp = D3; history = no budget in either book this year, only history */
-  kind: 'tpnd' | 'own' | 'minimum' | 'trueUp' | 'history';
+      trueUp = D3; history = no budget in either book this year, only history; typed = typed on the companion's own
+      budget on a GL no other row carries */
+  kind: 'tpnd' | 'own' | 'minimum' | 'trueUp' | 'history' | 'typed';
   idx?: number;
   how: SpProject['how'] | null;
   /** budget-month indexes TPND's / TPNDC's amount lands in */
@@ -587,6 +609,10 @@ export interface SpReviewRow {
   about: string; note: string | null;
   /** what to do next, in words ('' = nothing) */
   todo: string;
+  /** the companion's amount was typed on its own budget: what the formula would be (null = not typed) */
+  typedFormula?: number | null;
+  /** the companion's months (budget order) */
+  tpndcM?: number[];
 }
 export interface SpReview {
   pct: number; rows: SpReviewRow[]; histLabels: { label: string; period?: string }[];
@@ -618,7 +644,8 @@ export function companionSpReview(a: {
     const t = m12(tp.get(gl)?.months);
     const p = plan[gl] || { how: 'none' as const };
     const part = b.spParts.find((x) => x.source === 'tpnd' && x.gl === gl);
-    const co = part ? part.months : zero12();
+    const ty = b.spParts.find((x) => x.source === 'typed' && x.gl === gl);
+    const co = ty ? ty.months : part ? part.months : zero12();
     const tpTot = sum(t), coTot = sum(co);
     const total = p.how === 'project' ? r2(Number(p.total) || 0) : null;
     const should = p.how === 'project' ? r2((total || 0) * k) : null;
@@ -626,10 +653,11 @@ export function companionSpReview(a: {
     const money = (v: number): string => `$${Math.round(v).toLocaleString('en-US')}`;
     let todo = '';
     if (p.how === 'project' && Math.abs(gap) >= 1) todo = `TPND's line is ${money(tpTot)}; its ${Math.round(k * 10000) / 100}% share is ${money(should!)}.`;
-    else if (p.how === 'share' && !tpTot) todo = 'TPND has no line here, so TPNDC carries nothing.';
-    rows.push({ key: `tpnd:${gl}`, gl, kind: 'tpnd', how: p.how, tpnd: tpTot, tpndMonths: idxs(t), tpndc: coTot, tpndcMonths: idxs(co),
-      plaza: p.how === 'none' ? tpTot : p.how === 'project' ? r2(total || 0) : r2(tpTot + coTot), total, tpndShould: should, gap,
-      cam: p.how === 'none' ? false : (p.cam ?? camDefault), camExplicit: p.cam != null, hist: hOf(gl), about: (a.about || {})[gl] || '', note: p.note || null, todo });
+    else if (p.how === 'share' && !tpTot && !ty) todo = 'TPND has no line here, so TPNDC carries nothing.';
+    rows.push({ key: `tpnd:${gl}`, gl, kind: 'tpnd', how: p.how, tpnd: tpTot, tpndMonths: idxs(t), tpndc: coTot, tpndcMonths: idxs(co), tpndcM: [...co],
+      plaza: p.how === 'project' ? r2(total || 0) : r2(tpTot + coTot), total, tpndShould: should, gap,
+      cam: ty ? ty.cam : p.how === 'none' ? false : (p.cam ?? camDefault), camExplicit: p.cam != null, hist: hOf(gl), about: (a.about || {})[gl] || '', note: p.note || null, todo,
+      typedFormula: ty ? ty.formula ?? 0 : null });
     seen.add(gl);
   }
   // typed at TPNDC
@@ -640,9 +668,17 @@ export function companionSpReview(a: {
     seen.add(x.gl);
   }
   // typed rows with no amount yet are not in spParts: show them so they can be filled in
+  const typedPart = (gl: string): SpPart | undefined => b.spParts.find((x) => x.source === 'typed' && x.gl === gl);
   (cfg.sp || []).forEach((ln, idx) => {
     if (b.spParts.some((x) => x.source === 'own' && x.idx === idx)) return;
     const gl = String(ln.gl || '').trim();
+    // its GL typed on the companion's budget: that line stands in for this one (shown on its own row below)
+    const ty = gl ? typedPart(gl) : undefined;
+    if (ty) {
+      rows.push({ key: `own:${idx}`, gl, kind: 'own', idx, how: null, tpnd: 0, tpndMonths: [], tpndc: 0, tpndcMonths: [], plaza: 0, total: null, tpndShould: null, gap: 0,
+        cam: ln.cam ?? camDefault, camExplicit: ln.cam != null, hist: hOf(gl), about: '', note: ln.note || null, todo: '', typedFormula: r2(sum(m12(ln.months))) });
+      return;
+    }
     rows.push({ key: `own:${idx}`, gl, kind: 'own', idx, how: null, tpnd: 0, tpndMonths: [], tpndc: 0, tpndcMonths: [], plaza: 0, total: null, tpndShould: null, gap: 0,
       cam: ln.cam ?? camDefault, camExplicit: ln.cam != null, hist: gl ? hOf(gl) : hist.map(() => null), about: '', note: ln.note || null, todo: gl ? 'Type the amount.' : 'Pick the GL and type the amount.' });
   });
@@ -655,6 +691,14 @@ export function companionSpReview(a: {
     rows.push({ key: 'trueUp', gl: '7490', kind: 'trueUp', how: null, tpnd: 0, tpndMonths: [], tpndc: x.amount, tpndcMonths: idxs(x.months), plaza: x.amount, total: null,
       tpndShould: null, gap: 0, cam: false, camExplicit: false, hist: hOf('7490'), about: 'Prior-year true-up (D3): + refund paid to Chevron, − received', note: x.note || null, todo: '' });
     seen.add('7490');
+  }
+  // typed on the companion's own budget, on a GL no TPND row shows: its own row (it replaced any own / minimum / true-up)
+  for (const x of b.spParts.filter((s) => s.source === 'typed')) {
+    if (rows.some((r) => r.kind === 'tpnd' && r.gl === x.gl)) continue;
+    rows.push({ key: `typed:${x.gl}`, gl: x.gl, kind: 'typed', how: null, tpnd: 0, tpndMonths: [], tpndc: x.amount, tpndcMonths: idxs(x.months), tpndcM: [...x.months],
+      plaza: x.amount, total: null, tpndShould: null, gap: 0, cam: x.cam, camExplicit: plan[x.gl]?.cam != null, hist: hOf(x.gl), about: '', note: x.note || null, todo: '',
+      typedFormula: x.formula ?? 0 });
+    seen.add(x.gl);
   }
   // history only: spent at either book (or budgeted last year), nothing budgeted this year
   const hGls = new Set<string>();

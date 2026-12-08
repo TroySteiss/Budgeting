@@ -9493,16 +9493,17 @@ function renderCompanion(main) {
     const camBox = (key, r, can) => can ? `<label class="co-sp-cam" title="${r.camExplicit ? 'Set by hand on this row' : `The default for SP (D4): ${R.camDefault ? 'in CAM' : 'not in CAM'}`}"><input type="checkbox" data-spcam="${esc(key)}" ${r.cam ? 'checked' : ''}> ${r.cam ? 'yes' : 'no'}</label>` : '<span class="muted">—</span>';
     const detail = (r) => {
       if (!open(r)) return '';
-      const part = shown.build.spParts.filter((x) => x.gl === r.gl && (r.kind === 'tpnd' ? x.source === 'tpnd' : r.kind === 'own' ? x.source === 'own' && x.idx === r.idx : r.kind === 'minimum' ? x.source === 'minimum' : r.kind === 'trueUp' ? x.source === 'trueUp' : false));
+      const part = shown.build.spParts.filter((x) => x.gl === r.gl && (r.kind === 'tpnd' ? x.source === 'tpnd' : r.kind === 'own' ? x.source === 'own' && x.idx === r.idx : r.kind === 'minimum' ? x.source === 'minimum' : r.kind === 'trueUp' ? x.source === 'trueUp' : r.kind === 'typed' ? x.source === 'typed' : false));
       const tm = r.kind === 'tpnd' && tpLine(r.gl) ? tpLine(r.gl).months : null;
-      const cm = part.length ? part[0].months : null;
+      // a line typed on the TPNDC budget: its months (the row carries them)
+      const cm = r.tpndcM && r.tpndcM.some((v) => v) ? r.tpndcM : part.length ? part[0].months : null;
       const row = (t, m) => `<tr><td>${t}</td>${m.map((v) => `<td class="n">${v ? money(v) : ''}</td>`).join('')}<td class="n b">${money(m.reduce((a, v) => a + v, 0))}</td></tr>`;
       const hist = H.map((h, i) => `${esc(h.label)}${h.period ? ` <span class="muted">(${esc(h.period)})</span>` : ''}: <b>${r.hist[i] == null ? '—' : $0(r.hist[i])}</b>`).join(' · ');
       return `<tr class="co-sp-detail"><td colspan="${ncol}"><table class="co-sp-mini"><tr><th></th>${lab.map((m) => `<th class="n">${esc(m)}</th>`).join('')}<th class="n">Total</th></tr>
         ${tm ? row(`${P} line`, tm) : ''}${cm ? row(`${code} share`, cm) : ''}${tm && cm ? row('Both books', tm.map((v, i) => Math.round((v + cm[i]) * 100) / 100)) : ''}${!tm && !cm ? `<tr><td colspan="14" class="muted">Nothing budgeted in ${b.year}.</td></tr>` : ''}</table>
         <div class="co-sp-histline">${hist || 'No history on file.'}</div></td></tr>`;
     };
-    const gT = R.rows.filter((r) => r.kind === 'tpnd'), gO = R.rows.filter((r) => r.kind === 'own'), gR = R.rows.filter((r) => r.kind === 'minimum' || r.kind === 'trueUp'), gH = R.rows.filter((r) => r.kind === 'history');
+    const gT = R.rows.filter((r) => r.kind === 'tpnd'), gO = R.rows.filter((r) => r.kind === 'own'), gY = R.rows.filter((r) => r.kind === 'typed'), gR = R.rows.filter((r) => r.kind === 'minimum' || r.kind === 'trueUp'), gH = R.rows.filter((r) => r.kind === 'history');
     const howSel = (r) => `<select data-sphow="${r.gl}" class="co-sp-how co-how-${r.how}">
         <option value="none" ${r.how === 'none' ? 'selected' : ''}>${P} only</option>
         <option value="share" ${r.how === 'share' ? 'selected' : ''}>Shared: ${P}'s line is its ${kp}%</option>
@@ -9512,9 +9513,9 @@ function renderCompanion(main) {
         <td>${howSel(r)}</td>
         <td class="n">${r.how === 'project' ? `<input data-sptotal="${r.gl}" value="${r.total || ''}" style="width:84px; text-align:right" title="The whole project for the Plaza: ${code} carries ${pp}% of it">` : r.plaza ? money(r.plaza) : '<span class="muted">—</span>'}</td>
         ${amt(r.tpnd)}${amt(r.tpndc, true)}
-        <td>${camBox(`tpnd:${r.gl}`, r, r.how !== 'none')}</td>
+        <td>${camBox(`tpnd:${r.gl}`, r, r.how !== 'none' || r.typedFormula != null)}</td>
         ${r.hist.map(hc).join('')}
-        <td class="co-sp-st">${status(r, r.how === 'none' ? `<span class="muted">${P} pays all of it</span>` : `<span class="co-sp-ok">✓ ${code} pays ${pp}%</span>`)}${r.how === 'project' && Math.abs(r.gap) >= 1 ? ` <button class="btn sub co-sp-fix" data-spfix="${r.gl}" title="Changes only ${P}'s ${r.gl} line, keeping its months">Set ${P} ${r.gl} to $${money(r.tpndShould)}</button>` : ''}</td></tr>${detail(r)}`;
+        <td class="co-sp-st">${status(r, r.typedFormula != null ? typedOk(r) : r.how === 'none' ? `<span class="muted">${P} pays all of it</span>` : `<span class="co-sp-ok">✓ ${code} pays ${pp}%</span>`)}${r.how === 'project' && Math.abs(r.gap) >= 1 ? ` <button class="btn sub co-sp-fix" data-spfix="${r.gl}" title="Changes only ${P}'s ${r.gl} line, keeping its months">Set ${P} ${r.gl} to $${money(r.tpndShould)}</button>` : ''}</td></tr>${detail(r)}`;
     const oRow = (r) => {
       const ln = c.sp[r.idx] || {};
       const spread = ln.spread || 'once';
@@ -9527,11 +9528,17 @@ function renderCompanion(main) {
         <td class="n"><input data-spown="${r.idx}:annual" value="${ln.annual || ''}" style="width:84px; text-align:right" placeholder="annual $"></td>
         <td>${camBox(`own:${r.idx}`, r, true)}</td>
         ${r.hist.map(hc).join('')}
-        <td class="co-sp-st">${status(r, `<span class="co-sp-ok">✓ typed here</span>`)} <button class="btn sub" data-spdel="${r.idx}" title="Remove this line">×</button></td></tr>${detail(r)}`;
+        <td class="co-sp-st">${r.typedFormula != null ? `<span class="muted">The ${code} budget's typed ${esc(r.gl)} line stands in for this one (shown below)</span>` : status(r, `<span class="co-sp-ok">✓ typed here</span>`)} <button class="btn sub" data-spdel="${r.idx}" title="Remove this line">×</button></td></tr>${detail(r)}`;
     };
     const rRow = (r) => `<tr class="co-sp-r co-sp-rule">${glCell(r, esc(r.about || ''))}<td>${when(r.tpndcMonths)}</td>
         <td><span class="co-sp-tag">${r.kind === 'minimum' ? 'D6 minimum' : 'D3 true-up'}</span></td><td class="n"><span class="muted">—</span></td><td class="n"><span class="muted">—</span></td>${amt(r.tpndc, true)}
         <td>${camBox(`min:${r.gl}`, r, r.kind === 'minimum')}</td>${r.hist.map(hc).join('')}<td class="co-sp-st"><span class="muted">${r.kind === 'minimum' ? 'from SP minimums (D6) above' : 'from True-up (D3) above'}</span></td></tr>${detail(r)}`;
+    // a line typed on the TPNDC budget itself (Troy 2026-12-08: TPNDC changes flow to SP): what was typed, and what the
+    // formula would be; unlock it on that budget to go back
+    const typedOk = (r) => `<span class="co-sp-ok">✓ typed on the ${code} budget</span>${Math.abs((r.typedFormula || 0) - r.tpndc) >= 1 ? ` <span class="muted">(the formula: ${$0(r.typedFormula || 0)})</span>` : ''}`;
+    const yRow = (r) => `<tr class="co-sp-r co-sp-own">${glCell(r, esc(r.note || ''))}<td>${when(r.tpndcMonths)}</td>
+        <td><span class="co-sp-tag">${code} only</span></td><td class="n"><span class="muted">—</span></td><td class="n"><span class="muted">—</span></td>${amt(r.tpndc, true)}
+        <td>${camBox(`tpnd:${r.gl}`, r, r.gl !== '7490')}</td>${r.hist.map(hc).join('')}<td class="co-sp-st">${typedOk(r)}</td></tr>${detail(r)}`;
     const hRow = (r) => `<tr class="co-sp-r co-sp-hist">${glCell(r, '')}<td><span class="muted">—</span></td><td><span class="muted">not budgeted in ${b.year}</span></td><td></td><td></td><td></td><td></td>
         ${r.hist.map(hc).join('')}<td class="co-sp-st">${r.gl === '7490' ? '<span class="muted">the true-up: budget it with True-up (D3) above</span>' : `<button class="btn sub" data-sphist="${r.gl}" title="Adds a ${code} line on ${r.gl}; type the amount and month">+ Budget at ${code}</button>`}</td></tr>${detail(r)}`;
     const sec = (t, sub) => `<tr class="co-sp-sec"><td colspan="${ncol}">${t}${sub ? ` <span class="muted">${sub}</span>` : ''}</td></tr>`;
@@ -9560,7 +9567,7 @@ function renderCompanion(main) {
       </div>
       <div class="co-sp-wrap"><table class="co-sptbl">${head}
         ${sec(`${P}'s ${b.year} projects`, gT.length ? `· choose who pays each one` : `· ${P} has no SP budgeted`)}${gT.map(tRow).join('')}
-        ${sec(`${code} only`, gO.length ? '' : '· none yet')}${gO.map(oRow).join('')}
+        ${sec(`${code} only`, gO.length || gY.length ? '' : '· none yet')}${gO.map(oRow).join('')}${gY.map(yRow).join('')}
         <tr class="co-sp-addrow"><td colspan="${ncol}"><button class="btn sub" id="co-addsp">+ ${code} SP line</button></td></tr>
         ${gR.length ? sec('Rules', '· from D6 and D3 above') + gR.map(rRow).join('') : ''}
         ${gH.length ? sec(`History only`, `· spent before, nothing budgeted in ${b.year}`) + gH.map(hRow).join('') : ''}
