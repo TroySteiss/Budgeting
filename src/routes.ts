@@ -3,7 +3,8 @@ import { contractsFor, contractsForYear, contractYears, saveContract, deleteCont
 import { contractMonths as contractMonthsOf } from '../shared/annual.js';
 import { Router, type Request, type Response, type NextFunction } from 'express';
 import multer from 'multer';
-import { query, tx, inRegion, regionOfRequest, currentRegion } from './db.js';
+import { query, tx, inRegion, regionOfRequest, currentRegion, REGIONS } from './db.js';
+import { buildContractsWorkbook } from './contracts-xlsx.js';
 import { logChange, withChangeCtx, changeLabel, noteLineDiffs, trackingChanges, diffLines, flushChangeLog } from './change-log.js';
 import { requireAuth, requireAdmin, login, logout, status } from './auth.js';
 import { parseUwBook, parseUad, parseComparison, parseSellerT12, parsePayrollModel, parseReviewDraft, parseReviewDrafts, type ReviewDraft, parseComparisonActuals, type ComparisonActualsParsed, parseBudgetCsvBlocks, budgetCsvBlockText, parseMonarchStatement, parseYardiBudgetTemplate, parsePayrollTemplate, detectUploadKind, parseReviewApply, type BudgetCsvParsed } from './importers.js';
@@ -3608,6 +3609,17 @@ async function contractsPayload(year: number) {
 router.get('/contracts', h(async (req, res) => {
   const year = Number(req.query.year) || new Date().getFullYear() + 1;
   res.json(await contractsPayload(year));
+}));
+// everything on the Contracts page for the year, as Excel (Troy 2026-12-10: "Add in an export button for everything in the
+// contracts section"): src/contracts-xlsx.ts. Read-only, so no save point.
+router.get('/contracts/export.xlsx', h(async (req, res) => {
+  const year = Number(req.query.year) || new Date().getFullYear() + 1;
+  const d = await contractsPayload(year);
+  const region = REGIONS[currentRegion()];
+  const buf = await buildContractsWorkbook({ year, regionLabel: region.label, exportedBy: req.session.username || '', properties: d.properties, rows: d.rows as any });
+  res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+  res.setHeader('Content-Disposition', `attachment; filename="Contracts ${year} ${region.short} ${mmddyyyy()}.xlsx"`);
+  res.send(buf);
 }));
 router.post('/contracts', h(async (req, res) => {
   const user = req.session.username || '';

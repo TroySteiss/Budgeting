@@ -5190,6 +5190,7 @@ function renderContracts(el) {
           <input id="ct-q" value="${esc(S.ct.q || '')}" placeholder="search vendor, GL, note" style="width:180px">
           <select id="ct-prop"><option value="">all properties</option>${props.filter((p) => p.budgeted || d.rows.some((r) => r.property === p.code)).map((p) => `<option value="${esc(p.code)}" ${p.code === flt ? 'selected' : ''}>${esc(p.code.toUpperCase())} · ${esc(p.name || '')}</option>`).join('')}</select>
           <label class="muted" style="font-size:12px">Budget year</label><select id="ct-year">${d.years.map((y) => `<option value="${y}" ${y === d.year ? 'selected' : ''}>${y}</option>`).join('')}</select>
+          <button class="btn sub" id="ct-xlsx" title="Every ${d.year} contract in this region as Excel: each row's fields, its months and year total, a total per property and overall (search and the property filter don't narrow it). Raw Data sheet = the register as stored.">⬇ Excel</button>
           <button class="btn sub" id="ct-csv" title="This year's contracts in the repo file's columns (data/contracts/&lt;region&gt;/${d.year}.csv)">⬇ CSV</button>
           <button class="btn" id="ct-new">+ Contract</button>
         </div>
@@ -5261,6 +5262,7 @@ function renderContracts(el) {
   el.querySelector('#ct-year').addEventListener('change', (e) => { S.ct.drafts = []; loadContracts(Number(e.target.value)); });
   el.querySelector('#ct-prop').addEventListener('change', (e) => { S.ct.prop = e.target.value; render(); });
   { const qb = el.querySelector('#ct-q'); qb.addEventListener('change', () => { S.ct.q = qb.value; render(); }); qb.addEventListener('keydown', (e) => { if (e.key === 'Enter') { S.ct.q = qb.value; render(); } }); }
+  el.querySelector('#ct-xlsx').addEventListener('click', () => window.open(rUrl(`/api/contracts/export.xlsx?year=${d.year}`), '_blank'));
   el.querySelector('#ct-csv').addEventListener('click', () => {
     const cell = (v) => { const t = v == null ? '' : String(v); return /[",\n]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t; };
     const lines = ['property,gl,vendor,kind,amount,per,months,bill_month,step_month,step_pct,mode,note'];
